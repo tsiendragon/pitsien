@@ -17,6 +17,25 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
+/**
+ * Environment variables that must not leak into component test runs.
+ *
+ * They are set when this repo is checked from inside a pi subagent: the component tests then see a
+ * child-agent context instead of a root one, and assertions about being the root session fail.
+ * CI never sets them, so removing them locally makes the local run match CI. Everything else in
+ * `process.env` is passed through untouched, so the tests keep the caller's PATH, HOME and tokens.
+ */
+const inheritedAgentEnv = ["PI_SUBAGENT_WORKBENCH_CHILD", "PI_SUBAGENT_PARENT_PID", "PI_TRACE_CONTEXT"];
+
+/** Child environment: `process.env` minus `inheritedAgentEnv`. */
+function componentEnv() {
+	const env = { ...process.env };
+	for (const name of inheritedAgentEnv) {
+		delete env[name];
+	}
+	return env;
+}
+
 /** Component directories and the package script that verifies each of them. */
 const components = [
 	{ name: "extensions", directory: "extensions", script: "check" },
@@ -38,7 +57,7 @@ for (const component of components) {
 	const result = spawnSync(npmCommand, ["run", component.script], {
 		cwd: component.directory,
 		stdio: "inherit",
-		env: process.env,
+		env: componentEnv(),
 	});
 
 	if (result.error) {
