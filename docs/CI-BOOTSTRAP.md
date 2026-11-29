@@ -8,7 +8,8 @@ reviewable rather than implied.
 
 ## Why a bootstrap step exists at all
 
-Three things are missing from a clean checkout of this repository:
+Three things are missing from a clean checkout of this repository (plus a fourth that must be built,
+not installed):
 
 1. **Two installs the root `npm ci` does not reach.** `extensions/` and `apps/dashboard/` (plus
    `apps/dashboard/frontend/`) are independent projects with their own lockfile. They are not root
@@ -25,6 +26,16 @@ Three things are missing from a clean checkout of this repository:
    backend tests mock it), but starting the dashboard — including the health smoke in
    FINAL-CHECKS — does, so leaving it broken turns a passing check into a server that dies at
    import time.
+4. **`apps/dashboard/frontend/dist/` does not exist.** It is gitignored, and
+   `backend/server.ts` serves the SPA from it (`express.static(DIST_DIR)` and
+   `sendFile(DIST_DIR/index.html)`), so on a clean checkout
+   `backend/__tests__/server-routes.test.js` returns `404` where its SPA-fallback tests expect
+   `200`. Measured: on a clean clone before the fix, 2 of 1000 dashboard backend tests failed
+   (`expected 404 to be 200`); after `npm run build --prefix apps/dashboard/frontend`, the same
+   file passes 50 tests with 1 skipped. The root `npm run build` does not build the dashboard, so
+   `npm run check` 
+   fails on a clean clone while passing on a machine that built the frontend by hand. Bootstrap
+   therefore builds the SPA (only when `dist/index.html` is absent).
 
 ## Why the pinned catalog, not live generation
 
@@ -72,13 +83,33 @@ Install idempotence uses the same idea with lockfile bytes: `<project>/node_modu
 holds the sha256 of that project's `package-lock.json`, written after `npm ci`. `npm ci` deletes
 `node_modules`, so the marker always describes the install that exists.
 
+## Verification (measured on a clean clone)
+
+Everything below is a re-run of the committed tree, not a plan:
+
+| Step | Result |
+| --- | --- |
+| `npm run bootstrap` on a fresh `git clone` of the branch | exit 0 |
+| `npm run bootstrap` again, same tree | exit 0, every step reported `skipping` |
+| `npm run bootstrap -- --force` on the work tree | exit 0; resulting model-data digest unchanged (`099f4811…`) |
+| `npm run check` on the work tree after bootstrap | exit 0, 2792 log lines, dashboard backend 999 passed / 1 skipped |
+| `npm run check` on the fresh clone after bootstrap | exit 0, same passes |
+| Clean clone **before** the SPA build was added | `npm run check` exit 1, 2 dashboard backend tests failed (`expected 404 to be 200`) |
+| `npm run bootstrap` on a clone of the final commit | exit 0, nothing skipped (all four installs, SPA build, catalog download) |
+| `npm run bootstrap` again on that clone | exit 0, all six steps skipped |
+| `npm run check` on that clone | exit 0 |
+
+`npm run bootstrap` on the fresh clone downloaded the pinned catalog and verified its sha256 against
+`nix/model-catalog.json`; the second run took the cache path. The model data digest after the first
+hydration equals the digest after a forced re-hydration, which is the property the skip test relies on.
+
 ## CI step order
 
 Both `build-check` and every `test` matrix job follow the same order:
 
 ```
 npm ci --ignore-scripts          # root install only
-npm run bootstrap                # extensions + apps/dashboard + frontend, node-pty, pinned model data
+npm run bootstrap                # extends + apps/dashboard + frontend installs, node-pty, SPA bundle, pinned model data
 npm run build                    # NOTE: runs pi-ai `generate-models` against the live catalog
 npm run bootstrap:model-data     # re-pin: undoes the live regeneration
 ```
@@ -128,7 +159,7 @@ not something bootstrap introduces.
 ## Manual run
 
 ```bash
-npm run bootstrap                 # full: installs, node-pty, pinned model data
+npm run bootstrap                 # full: installs, node-pty, SPA bundle, pinned model data
 npm run bootstrap -- --force      # ignore the lock/digest markers
 npm run bootstrap:model-data      # model data only (what CI runs after `npm run build`)
 node scripts/bootstrap.mjs --skip-model-data   # installs only

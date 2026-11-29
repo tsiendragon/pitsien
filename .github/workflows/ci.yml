@@ -31,8 +31,9 @@ jobs:
 
       # Root `npm ci` does not install extensions/ or apps/dashboard (they have their own lockfiles),
       # and the checkout has no packages/ai/src/providers/data (gitignored). This installs the
-      # components, rebuilds node-pty (no linux prebuild) and hydrates the model data from the
-      # catalog revision pinned in nix/model-catalog.json. See docs/CI-BOOTSTRAP.md.
+      # components, rebuilds node-pty (no linux prebuild), builds the dashboard SPA bundle the
+      # backend tests serve from frontend/dist (also gitignored) and hydrates the model data from
+      # the catalog revision pinned in nix/model-catalog.json. See docs/CI-BOOTSTRAP.md.
       - name: Bootstrap components and model data
         run: npm run bootstrap
 
@@ -107,8 +108,8 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      # Same bootstrap as build-check: the packages/ai test suite imports src/providers/data, which the
-      # checkout does not contain. node-pty is rebuilt here too, but no test imports it.
+      # Same bootstrap as build-check: the packages/ai test suite imports src/providers/data, and the
+      # dashboard backend tests serve the SPA from frontend/dist; neither is in the checkout.
       - name: Bootstrap components and model data
         run: npm run bootstrap
 

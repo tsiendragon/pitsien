@@ -13,7 +13,8 @@
  *
  * 1. `npm ci --ignore-scripts` in the root and every component that has a lockfile;
  * 2. rebuild `node-pty` in `apps/dashboard` when the platform has no prebuild (Linux) or the built
- *    binding does not load;
+ *    binding does not load, and build `apps/dashboard/frontend` when its gitignored `dist/` is absent
+ *    (the dashboard backend tests serve the SPA from it);
  * 3. hydrate `packages/ai/src/providers/data/` from the catalog revision pinned in
  *    `nix/model-catalog.json`, verified against the pin's sha256, then validate it with the package's
  *    own `check:model-data`. The pinned catalog is used instead of `npm run generate:models` because
@@ -165,6 +166,36 @@ function ensureNodePty(dashboard, force) {
 		);
 	}
 	log("dashboard: node-pty loads after rebuild");
+}
+
+/**
+ * Builds `apps/dashboard/frontend` when its bundle is absent.
+ *
+ * `frontend/dist/` is gitignored, and `backend/server.ts` serves the SPA from it
+ * (`express.static(DIST_DIR)` + `res.sendFile(DIST_DIR/index.html)`), so on a fresh checkout
+ * `backend/__tests__/server-routes.test.js` gets 404 where it expects `200` from the SPA fallback.
+ * The root `npm run build` does not cover the dashboard, so without this step `npm run check` fails
+ * on a clean clone while passing on a machine that once built the frontend by hand.
+ *
+ * The bundle is only rebuilt when it is missing: a stale bundle is the frontend's own concern.
+ */
+function ensureDashboardFrontend(force) {
+	const frontend = join(repoRoot, "apps", "dashboard", "frontend");
+	if (!existsSync(join(frontend, "package.json"))) {
+		log("dashboard-frontend: no package.json, skipping the SPA build");
+		return;
+	}
+	if (!force && existsSync(join(frontend, "dist", "index.html"))) {
+		log("dashboard-frontend: dist/index.html present, skipping the SPA build");
+		return;
+	}
+
+	log("dashboard-frontend: building the SPA bundle that backend tests serve from dist/");
+	run(npmCommand, ["run", "build", "--no-audit", "--no-fund"], { cwd: frontend });
+	if (!existsSync(join(frontend, "dist", "index.html"))) {
+		throw new Error("dashboard-frontend build finished without producing dist/index.html");
+	}
+	log("dashboard-frontend: SPA bundle built");
 }
 
 /** The `tsx` ESM loader bundled in a component's install, or `undefined`. */
@@ -357,6 +388,7 @@ async function main() {
 			installProject(project.name, join(repoRoot, project.directory), options.force);
 		}
 		ensureNodePty(join(repoRoot, "apps", "dashboard"), options.force);
+		ensureDashboardFrontend(options.force);
 	}
 
 	if (!options.skipModelData) await ensureModelData(options.force);
