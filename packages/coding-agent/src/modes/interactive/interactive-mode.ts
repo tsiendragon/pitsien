@@ -3218,8 +3218,11 @@ export class InteractiveMode {
 			if (previousMode !== "fullscreen" && !this.switchTuiMode("fullscreen")) {
 				throw new Error("Unable to switch to fullscreen TUI mode");
 			}
-			if (!TuiLayouts.isViewportTUI(this.renderer)) {
-				if (previousMode !== this.renderer.mode) this.switchTuiMode(previousMode);
+			// Bind to the widened TUI type: both concrete renderers implement ViewportTUI, so
+			// narrowing `this.renderer` negatively collapses it to `never` (tsien fork guard).
+			const renderer: TUI = this.renderer;
+			if (!TuiLayouts.isViewportTUI(renderer)) {
+				if (previousMode !== renderer.mode) this.switchTuiMode(previousMode);
 				throw new Error("Fullscreen extension UI requires a viewport TUI");
 			}
 		}
