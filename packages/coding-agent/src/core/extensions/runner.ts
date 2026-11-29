@@ -445,7 +445,6 @@ export class ExtensionRunner {
 		this.runtime.getActiveTools = actions.getActiveTools;
 		this.runtime.getAllTools = actions.getAllTools;
 		this.runtime.getSettings = actions.getSettings;
-		this.runtime.executeTool = actions.executeTool;
 		this.runtime.setActiveTools = actions.setActiveTools;
 		this.runtime.refreshTools = actions.refreshTools;
 		this.runtime.getCommands = actions.getCommands;
@@ -454,6 +453,12 @@ export class ExtensionRunner {
 		this.runtime.setThinkingLevel = actions.setThinkingLevel;
 		this.runtime.createContext = () => this.createContext();
 		this.runtime.respondExtensionUi = (id, response) => this.respondUi(id, response);
+		this.runtime.executeTool = async (toolName, args, options = {}) => {
+			this.assertActive();
+			const toolCallId = options.toolCallId ?? crypto.randomUUID();
+			const toolContext = this.createToolContext(toolCallId, options.signal);
+			return toolContext.executeTool(toolName, args, options);
+		};
 
 		// Context actions (required)
 		this.getModel = contextActions.getModel;
