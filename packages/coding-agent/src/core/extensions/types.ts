@@ -1890,8 +1890,8 @@ export interface ExtensionAPI {
 	getSettings(): Settings;
 
 	/**
-	 * Execute one currently active tool through Pi's validation, policy hooks, lifecycle events, and result normalization.
-	 * Intended for higher-order tools; callers must prevent recursive self-invocation.
+	 * Execute another tool from a higher-order extension tool through Pi's validation, policy hooks,
+	 * lifecycle events, and result normalization. `options.toolCallId` must be the calling tool's ID.
 	 */
 	executeTool(
 		toolName: string,
@@ -2249,7 +2249,7 @@ export type GetActiveToolsHandler = () => string[];
 /** Tool info with name, description, parameter schema, prompt guidelines, and source metadata. */
 export type ToolInfo = Pick<
 	ToolDefinition,
-	"name" | "description" | "parameters" | "promptGuidelines" | "reachesTools" | "executionMode"
+	"name" | "description" | "parameters" | "promptGuidelines" | "reachesTools"
 > & {
 	exposure: ToolExposure;
 	namespace?: ToolNamespace;
@@ -2261,8 +2261,9 @@ export type GetAllToolsHandler = () => ToolInfo[];
 
 export type GetSettingsHandler = () => Settings;
 
-export interface ExtensionToolExecutionOptions {
-	/** Stable nested tool-call ID used in lifecycle events. */
+/** Options for {@link ExtensionAPI.executeTool}, for calls from a higher-order extension tool. */
+export interface ExtensionToolExecutionOptions extends ExecuteToolOptions {
+	/** The calling tool's ID. Nested events and result records are attached to this call. */
 	toolCallId?: string;
 	/** Abort signal propagated to the nested tool. */
 	signal?: AbortSignal;

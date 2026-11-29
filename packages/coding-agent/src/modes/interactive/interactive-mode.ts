@@ -1129,9 +1129,9 @@ export class InteractiveMode {
 			this.widgetContainerAboveStatus,
 			this.statusContainer,
 			this.widgetContainerAbove,
-			this.footerContainer,
 			this.editorContainer,
 			this.widgetContainerBelow,
+			this.footerContainer,
 		]);
 		// Accept text while startup completes, but only enable interrupt, exit, and submission feedback.
 		this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
@@ -2385,7 +2385,8 @@ export class InteractiveMode {
 		this.bugReportHintShown = true;
 		this.chatContainer.addChild(
 			new ThemedText(
-				() => theme.fg("muted", `If this looks like a ${APP_NAME} bug, /bug sends a report to the developers.`),
+				() =>
+					theme.fg("muted", `If this looks like a ${APP_NAME} bug, use /bug to send a report to the developers.`),
 				this.outputPad,
 				0,
 			),
@@ -3217,11 +3218,17 @@ export class InteractiveMode {
 			if (previousMode !== "fullscreen" && !this.switchTuiMode("fullscreen")) {
 				throw new Error("Unable to switch to fullscreen TUI mode");
 			}
+			if (!TuiLayouts.isViewportTUI(this.renderer)) {
+				if (previousMode !== this.renderer.mode) this.switchTuiMode(previousMode);
+				throw new Error("Fullscreen extension UI requires a viewport TUI");
+			}
 		}
 
 		const restoreFullscreen = () => {
 			if (!previousMode) throw new Error("Fullscreen route has no previous TUI mode");
-			this.renderer.setLayoutRoot(this.fullscreenLayoutRoot);
+			if (TuiLayouts.isViewportTUI(this.renderer)) {
+				this.renderer.setLayoutRoot(this.fullscreenLayoutRoot);
+			}
 			if (this.renderer.mode !== previousMode && !this.switchTuiMode(previousMode)) {
 				throw new Error(`Unable to restore ${previousMode} TUI mode`);
 			}
@@ -3307,6 +3314,9 @@ export class InteractiveMode {
 						// Expose handle to caller for visibility control
 						options?.onHandle?.(overlayHandle);
 					} else if (isFullscreen) {
+						if (!TuiLayouts.isViewportTUI(this.renderer)) {
+							throw new Error("Fullscreen extension UI lost its viewport TUI");
+						}
 						this.disposeActiveSelector();
 						this.renderer.setLayoutRoot(c);
 						this.ui.setFocus(c);
