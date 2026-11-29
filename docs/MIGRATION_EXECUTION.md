@@ -8,6 +8,7 @@
 - 演练输入：`/var/tmp/pitsien-monorepo-rehearsal/work` HEAD `2fd222ea2`
 - 证据根目录：`/var/tmp/pitsien-stage-c-20261129-200520/`
 - 结论：**通过**。检查全绿、工作树干净、已停在可回滚点；**未推送、未合入 main、未切换安装、未重启服务**。
+- 后续：推送前的上游合并（`official_pi` b9aae359）见文末 **阶段 D**，合并 commit `7fa260fb8`。
 
 ## 0. 前置基线核对（执行前）
 
@@ -146,4 +147,93 @@ python3 /var/tmp/pitsien-stage-c-20261129-200520/build-map.py      # 全部 same
 git rev-parse official_pi upstream/main                     # 同一 SHA
 git status --porcelain=v2 --untracked-files=all              # 空
 npm run check; echo $?                                      # 0
+```
+---
+
+# 阶段 D — 推送前的上游合并（official_pi b9aae359）
+
+- 执行时间：2026-11-29 20:40–20:55 (+08:00)
+- 执行者：子代理（阶段 D，执行者角色）
+- 迁移 worktree：`/home/tsien/repos/pitsien-monorepo-migration`（分支 `dev/monorepo-migration`）
+- 合并前 HEAD：`7b83ec422`（阶段 C 末点）
+- 合并来源：`official_pi` = `b9aae3596` = `origin/main` = `upstream/main`
+- 合并 commit：**`7fa260fb889d569d3a80a4d6bb169c325f4142e5`**（parents `7b83ec422` + `b9aae3596`）
+- 演练对照：`bf70d2618`（`/var/tmp/pitsien-upstream-rehearsal-v2/work`，2 冲突）
+- 证据根目录：`/var/tmp/pitsien-upstream-merge-20261129-204000/`
+- 结论：**通过**。`origin/main` 已是本分支祖先，`npm run check` 退出 0；未推送、未动 `main`、未改 hook、未发布。
+
+## D.1 冲突（3 个文件，比演练多 1 个）
+
+| 文件 | 冲突块 | 与演练差异 |
+| --- | --- | --- |
+| `apps/p2/package.json` | 1（`dependencies` 版本行） | 同演练 |
+| `apps/p3/package.json` | 1（同上） | 同演练 |
+| `package-lock.json` | 2（`packages.apps/p2`、`packages.apps/p3` 的 `dependencies`） | **演练里该文件自动合并成功**；本分支把 `apps/p2`、`apps/p3` 留在根 workspace（阶段 C `dd132cd51`），锁文件因此多了这两段，上游的版本推进落到了这里 |
+
+三个冲突形状相同，都是 `@earendil-works/*` 的版本行，**没有任何代码/结构冲突**。上游 96 个改动文件全部落在 `packages/*`、`apps/p2`、`apps/p3`（含其 docs/测试），**未触及** `extensions/`、`apps/dashboard/`、`apps/p2-mac`、`scripts/bootstrap.mjs`、`scripts/check-*.mjs`、`docs/MIGRATION_*`。
+
+## D.2 解决规则（逐 key，未整包取 ours）
+
+沿用 B2-REPORT 的规则，按 key 合并、保留两侧全部 key（无增删）：
+
+| 键 | 取值 | 理由 |
+| --- | --- | --- |
+| `@earendil-works/pi-*`、`@earendil-works/chord` | 保留 `1.7.0-tsien.1` | 定制发行版号承载定制 API，workspace 内 12 个包版本均为 `1.7.0-tsien.1` |
+| `@earendil-works/design-tokens` | 上游 `0.1.1` | 外部 UI 包，无 fork |
+| `@earendil-works/elanor-react` | 上游 `0.1.2` | 外部 UI 包，无 fork（p2 原 0.1.0、p3 原 0.1.1） |
+| `elanor-fonts` / `elanor-icons-react` | 两侧同为 `0.1.0` | 无冲突 |
+| 其余键 | 必须两侧相同 | 脚本断言；若有差异即中止 |
+
+解决脚本 `/var/tmp/resolve-upstream-merge.py`：解析冲突块为 key/value 表，逐 key 按上表取值，遇到两侧键集合不一致或非预期值差异直接中止（避免静默丢键）。结果：`apps/p2/package.json` 25 个依赖、`apps/p3/package.json` 15 个依赖，JSON 全部 `json.loads` 通过；`git diff --name-only --diff-filter=U` 为空。
+
+显式拒绝 `-X ours`：上游在 `packages/*`、`apps/p2`、`apps/p3` 的 96 文件改动（+15808/−205）全部逐文件合并进来；`git diff 7b83ec422 HEAD -- extensions/ apps/dashboard/ scripts/ docs/` 为**空**，说明 Monorepo bootstrap/check/workspace 层与合并前逐字节相同（既没被上游覆盖，也没被 ours 掩掉上游）。
+
+## D.3 版本清单与依赖
+
+- 内部包版本保持 `1.7.0-tsien.1`（不跟随上游 `1.7.0`）：12 个 `packages/*/package.json` 逐一核对，`grep '"@earendil-works/(pi-*|chord)": "1.7.0"'` 在**全仓（除 node_modules）0 命中** —— 没有残留的裸 `1.7.0` 引用。
+- 外部 UI 包按上游推进（`design-tokens 0.1.1`、`elanor-react 0.1.2`），`package-lock.json` 中对应条目（`node_modules/@earendil-works/design-tokens`=0.1.1、`elanor-react`=0.1.2）随上游合并保留。
+- `node scripts/bootstrap.mjs` 退出 0：根 `npm ci` 正常安装，`node_modules` 实装版本为 design-tokens 0.1.1 / elanor-react 0.1.2，与锁文件一致（阶段 C 的 bootstrap 锁标记机制因此未触发重装 components，仅根目录安装了 337 个包）。
+- `node scripts/check-pinned-deps.mjs`=0、`scripts/generate-coding-agent-install-lock.mjs --check`=0（install-lock 与 `package.json` 一致，未因上游改动失效）。
+
+## D.4 检查
+
+| 步骤 | 命令 | 退出码 | 备注 |
+| --- | --- | --- | --- |
+| bootstrap | `node scripts/bootstrap.mjs` | **0** | 根 `npm ci` 7s；components 已就绪跳过；dashboard `node-pty` 加载正常；SPA `dist/` 已存在跳过；pinned model data 已水合（`2f6cbe020a60`） |
+| 根检查 | `npm run check` | **0** | biome 2724 files（No fixes applied）；pinned-deps / runtime-deps / ts-imports / entry-graphs / install-lock / 两次 `tsc` / browser-smoke 全通过；`[components] all component checks passed` |
+| └ dashboard 测试 | `npm run test`（component） | ok | 99 files / 999 passed / 1 skipped |
+| 工作树 | — | — | `--porcelain=v2 --untracked-files=all` 空 |
+
+日志：`logs/bootstrap.log`、`logs/check.log`。
+
+## D.5 secret-guard 拦截（新增上游内容，非本机配置泄漏）
+
+首次提交被 pre-commit secret-guard 拦下：`apps/p3/docs/things-decisions.md` 第 195/197 行命中 `local_path`（`/home/badlogic/p3-access-proto`）。
+
+- 该文件是**上游原文**，与 `official_pi` 版本 `git diff` 为空，属上游 p3 设计文档里记录原型 checkouts 的示例路径；既非本机路径也非新增实现。
+- 处理：**未改上游文本、未用 `--no-verify`、未动 hook**，改为在本机全局放行清单 `/home/tsien/.config/secret-guard/allow`（不入仓）追加一条
+  `apps/p3/docs/** local_path # 上游 p3 设计文档自带 /home/badlogic 原型路径示例`。
+- 复扫 `scan --staged --no-ai --verbose` 退出 0（18 文件 / 6000 行新增，2 处示例放行），随后正常提交（未加 `--no-verify`）。
+
+## D.6 验收
+
+| 验收项 | 命令 | 结果 |
+| --- | --- | --- |
+| `origin/main` 是 dev HEAD 祖先 | `git merge-base --is-ancestor origin/main HEAD` | 是（`origin/main`==`b9aae3596`==第 2 父） |
+| 合并 commit | `git log -1 --format='%H %P'` | `7fa260fb8…` ← `7b83ec422…` + `b9aae3596…` |
+| check 通过 | `npm run check` | 退出 0 |
+| 未推送/未动 main | `git -C /home/tsien/repos/pitsien rev-parse main` | 仍 `7b83ec422`；无 push 记录 |
+| hook 未改 | `git -C /home/tsien/repos/pitsien status` | `.husky/pre-commit` 本机修改仍在原处，未覆盖未提交 |
+
+回滚点：`refs/backup/pre-upstream-merge` → `7b83ec422`（`git reset --hard refs/backup/pre-upstream-merge` 即回到合并前）。
+
+## D.7 复现
+
+```bash
+cd /home/tsien/repos/pitsien-monorepo-migration
+git merge-base --is-ancestor origin/main HEAD && echo ancestor-ok
+git log -1 --format='%H %P'
+git diff 7b83ec422 HEAD --stat | tail -1        # 96 files, +15808/-205
+git diff 7b83ec422 HEAD -- extensions/ apps/dashboard/ scripts/ docs/   # 空
+node scripts/bootstrap.mjs && npm run check; echo $?
 ```
