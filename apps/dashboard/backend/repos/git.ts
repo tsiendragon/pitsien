@@ -3,12 +3,15 @@
  *
  * Every call is `git -C <path> ...` through execFile (no shell), so the repo path and revision
  * strings are never interpreted. Nothing here writes to a repo except `fetchRepo`, which only
- * updates remote-tracking refs.
+ * updates remote-tracking refs. Both exec sites pass `gitEnv(process.env)`: an inherited
+ * `GIT_DIR`/`GIT_WORK_TREE` would otherwise outrank `-C` and answer every query for the
+ * caller's repository instead of the requested path.
  */
 import { promisify } from 'util'
 import type {
   RepoCommit, RepoCommitDetail, RepoCommitFile, RepoFileDiff, RepoGitStatus, RepoGraphPage, RepoRef,
 } from '../../shared/src/repos.js'
+import { gitEnv } from '../git-env.js'
 
 const GIT_TIMEOUT_MS = 10_000
 /** `git status` scans the work tree; on a cold network mount a large checkout takes tens of seconds. */
@@ -24,7 +27,7 @@ async function git(cwd: string, args: string[], timeout = GIT_TIMEOUT_MS): Promi
   const { stdout } = await run('git', ['-C', cwd, ...args], {
     timeout,
     maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+    env: gitEnv(process.env, { GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }),
   })
   return stdout
 }
@@ -188,7 +191,7 @@ export async function repoFileDiff(cwd: string, sha: string, filePath: string): 
     const result = await run('git', ['-C', cwd, ...args], {
       timeout: FILE_DIFF_TIMEOUT_MS,
       maxBuffer: FILE_DIFF_MAX_BYTES,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' },
+      env: gitEnv(process.env, { GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' }),
       encoding: 'buffer',
     })
     stdout = Buffer.from(result.stdout)

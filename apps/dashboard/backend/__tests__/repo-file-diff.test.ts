@@ -1,29 +1,29 @@
-import { execFileSync } from 'child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs'
-import os from 'os'
+import { mkdirSync, writeFileSync } from 'fs'
 import path from 'path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { repoCommit, repoFileDiff } from '../repos/git.js'
+import { createGitSandbox, type GitSandbox } from './helpers/git-isolation.js'
 
-const dirs: string[] = []
+// Every git call goes through the sandbox: an inherited GIT_DIR would otherwise redirect
+// `git -C <tmp>` into the caller's repo (config writes, `side` branch, commits).
+let sandbox: GitSandbox
+let repos = 0
 
-afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
-})
+beforeEach(() => { sandbox = createGitSandbox() })
+afterEach(() => { sandbox.cleanup() })
 
 function makeRepo(): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'repo-file-diff-'))
-  dirs.push(dir)
-  execFileSync('git', ['init', '-q', dir])
-  execFileSync('git', ['-C', dir, 'config', 'user.name', 'Test'])
-  execFileSync('git', ['-C', dir, 'config', 'user.email', 'test@example.com'])
+  const dir = sandbox.dir(`repo-${++repos}`)
+  sandbox.git(dir, 'init', '-q', '-b', 'main')
+  sandbox.git(dir, 'config', 'user.name', 'Test')
+  sandbox.git(dir, 'config', 'user.email', 'test@example.com')
   return dir
 }
 
 function commit(dir: string, message: string): string {
-  execFileSync('git', ['-C', dir, 'add', '.'])
-  execFileSync('git', ['-C', dir, 'commit', '-qm', message])
-  return execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  sandbox.git(dir, 'add', '.')
+  sandbox.git(dir, 'commit', '-qm', message)
+  return sandbox.git(dir, 'rev-parse', 'HEAD').trim()
 }
 
 describe('repoFileDiff', () => {
@@ -41,7 +41,7 @@ describe('repoFileDiff', () => {
     const dir = makeRepo()
     writeFileSync(path.join(dir, 'gone.txt'), 'old line\n')
     commit(dir, 'add')
-    execFileSync('git', ['-C', dir, 'rm', '-q', 'gone.txt'])
+    sandbox.git(dir, 'rm', '-q', 'gone.txt')
     const sha = commit(dir, 'delete')
 
     await expect(repoFileDiff(dir, sha, 'gone.txt')).resolves.toEqual({
@@ -53,14 +53,14 @@ describe('repoFileDiff', () => {
     const dir = makeRepo()
     writeFileSync(path.join(dir, 'base.txt'), 'base\n')
     commit(dir, 'base')
-    execFileSync('git', ['-C', dir, 'checkout', '-qb', 'side'])
+    sandbox.git(dir, 'checkout', '-qb', 'side')
     writeFileSync(path.join(dir, 'side.txt'), 'side\n')
     commit(dir, 'side change')
-    execFileSync('git', ['-C', dir, 'checkout', '-q', '-'])
+    sandbox.git(dir, 'checkout', '-q', '-')
     writeFileSync(path.join(dir, 'main.txt'), 'main\n')
     commit(dir, 'main change')
-    execFileSync('git', ['-C', dir, 'merge', '-q', '--no-ff', 'side', '-m', 'merge'])
-    const sha = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+    sandbox.git(dir, 'merge', '-q', '--no-ff', 'side', '-m', 'merge')
+    const sha = sandbox.git(dir, 'rev-parse', 'HEAD').trim()
 
     await expect(repoFileDiff(dir, sha, 'side.txt')).resolves.toEqual({
       oldContent: '', newContent: 'side', isBinary: false,
@@ -99,7 +99,7 @@ describe('repoFileDiff', () => {
     const dir = makeRepo()
     writeFileSync(path.join(dir, 'before.txt'), 'same content\n')
     commit(dir, 'before rename')
-    execFileSync('git', ['-C', dir, 'mv', 'before.txt', 'after.txt'])
+    sandbox.git(dir, 'mv', 'before.txt', 'after.txt')
     const sha = commit(dir, 'rename')
 
     await expect(repoFileDiff(dir, sha, 'before.txt')).resolves.toEqual({

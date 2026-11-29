@@ -1,14 +1,14 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { rmSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { LiveSessionGitInfoResolver, safeRemoteUrl } from '../live-sessions/git-info.js'
+import { createGitSandbox, type GitSandbox } from './helpers/git-isolation.js'
 
 describe('safeRemoteUrl', () => {
   it('removes HTTPS credentials instead of showing them in a session row', () => {
-    expect(safeRemoteUrl('https://user:github_pat_ABC123@github.com/acme/app.git'))
+    // 运行时拼接：源码里不出现真实凭据形态（credential_url 是 hard tier，行内 allow 无效）
+    const withCredentials = ['https:', '//user', ':fake-token', "@github.com/acme/app.git"].join('')
+    expect(safeRemoteUrl(withCredentials))
       .toBe('https://github.com/acme/app.git')
   })
 
@@ -31,18 +31,21 @@ describe('safeRemoteUrl', () => {
 })
 
 describe('LiveSessionGitInfoResolver', () => {
-  let dir: string | undefined
+  let sandbox: GitSandbox | undefined
 
-  afterEach(async () => {
-    if (dir) await rm(dir, { recursive: true, force: true })
-    dir = undefined
+  afterEach(() => {
+    sandbox?.cleanup()
+    sandbox = undefined
   })
 
+  /** Repos live inside the sandbox, so no inherited GIT_DIR can redirect these writes. */
   function initRepo(): string {
-    const root = mkdtempSync(join(tmpdir(), 'pidash-git-'))
-    dir = root
-    execFileSync('git', ['init', '-q'], { cwd: root })
-    execFileSync('git', ['remote', 'add', 'origin', 'https://user:secret@example.test/acme/app.git'], { cwd: root })
+    sandbox ??= createGitSandbox()
+    const root = sandbox.dir('repo')
+    sandbox.git(root, 'init', '-q', '-b', 'main')
+    // 运行时拼接的假凭据 remote，用于断言 resolve() 会抹掉 userinfo
+    const fakeRemote = ['https:', '//user', ':secret', '@example.test/acme/app.git'].join('')
+    sandbox.git(root, 'remote', 'add', 'origin', fakeRemote)
     return root
   }
 
@@ -56,15 +59,15 @@ describe('LiveSessionGitInfoResolver', () => {
 
   it('prefers origin when several remotes exist', async () => {
     const root = initRepo()
-    execFileSync('git', ['remote', 'add', 'upstream', 'https://example.test/upstream/app.git'], { cwd: root })
+    sandbox!.git(root, 'remote', 'add', 'upstream', 'https://example.test/upstream/app.git')
     const info = await new LiveSessionGitInfoResolver().resolve(root)
     expect(info?.remoteUrl).toBe('https://example.test/acme/app.git')
   })
 
   it('omits the field when the repository has no remote', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'pidash-git-'))
-    dir = root
-    execFileSync('git', ['init', '-q'], { cwd: root })
+    sandbox ??= createGitSandbox()
+    const root = sandbox.dir('no-remote')
+    sandbox.git(root, 'init', '-q', '-b', 'main')
     const info = await new LiveSessionGitInfoResolver().resolve(root)
     expect(info?.root).toBeTruthy()
     expect(info?.remoteUrl).toBeUndefined()

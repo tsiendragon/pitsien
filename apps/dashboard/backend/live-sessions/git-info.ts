@@ -1,3 +1,5 @@
+import { gitEnv } from '../git-env.js'
+
 export interface LiveSessionGitInfo {
   root?: string
   branch?: string
@@ -57,10 +59,17 @@ export class LiveSessionGitInfoResolver {
   private async exec(args: string[]): Promise<string> {
     const { execFile } = await import('node:child_process')
     return new Promise((resolve, reject) => {
-      execFile('git', args, { encoding: 'utf8', timeout: 1_500, maxBuffer: 64 * 1024 }, (error, stdout) => {
-        if (error) reject(error)
-        else resolve(stdout)
-      })
+      // Inherited GIT_DIR/GIT_WORK_TREE (e.g. when the dashboard runs from a git hook)
+      // would override `-C`, so repository selection must come only from the argument.
+      execFile(
+        'git',
+        args,
+        { encoding: 'utf8', timeout: 1_500, maxBuffer: 64 * 1024, env: gitEnv(process.env) },
+        (error, stdout) => {
+          if (error) reject(error)
+          else resolve(stdout)
+        },
+      )
     })
   }
 

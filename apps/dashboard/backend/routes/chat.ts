@@ -13,6 +13,7 @@ import { PiRpcSession } from '../pi-manager.js'
 import type { PiSession, PiTransport } from '../pi-session.js'
 import * as piEnv from '../pi-env.js'
 import { filterEnabledModels, readPiModelSettings } from '../model-match.js'
+import { gitEnv } from '../git-env.js'
 
 type ModelInfo = {
   provider?: string
@@ -520,8 +521,11 @@ export function registerChatRoutes(deps: RouteDeps): void {
     if (!pi) return res.status(404).json({ error: 'slot not found' })
     const cwd = pi.cwd
     if (!cwd) return res.json({ isRepo: false })
+    // `cwd` is the only repository selector: keep an inherited GIT_DIR/GIT_WORK_TREE from
+    // overriding it (a dashboard started from a git hook would report the hook's repo).
+    const env = gitEnv(process.env)
     const run = (cmd: string): string | null => {
-      try { return execSync(cmd, { cwd, encoding: 'utf-8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] }).trim() } catch { return null }
+      try { return execSync(cmd, { cwd, encoding: 'utf-8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'], env }).trim() } catch { return null }
     }
     const insideWorktree = run('git rev-parse --is-inside-work-tree')
     if (insideWorktree !== 'true') return res.json({ isRepo: false })

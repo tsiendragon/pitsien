@@ -1,10 +1,14 @@
 /**
  * Session diff — git diff enrichment for files changed by a session.
+ *
+ * The git calls use `cwd` for repository selection, so they must also drop the inherited
+ * repository-selection variables: a `GIT_DIR` from a hook would otherwise diff the wrong repo.
  */
 import { readFileSync, existsSync } from 'fs'
 import { resolve, relative, isAbsolute } from 'path'
 import { execSync } from 'child_process'
 import type { FileDiffEntry } from '@shared/diff-types.js'
+import { gitEnv } from './git-env.js'
 
 /**
  * Get git diffs for a list of file paths relative to cwd.
@@ -27,13 +31,13 @@ function getGitDiff(cwd: string, filePath: string): string | null {
   try {
     // Try tracked file diff first
     const diff = execSync(`git diff HEAD -- ${JSON.stringify(filePath)}`, {
-      cwd, encoding: 'utf-8', timeout: 10_000, stdio: ['pipe', 'pipe', 'pipe'],
+      cwd, encoding: 'utf-8', timeout: 10_000, stdio: ['pipe', 'pipe', 'pipe'], env: gitEnv(process.env),
     }).trim()
     if (diff) return diff
 
     // Check for untracked/new files
     const status = execSync(`git status --porcelain -- ${JSON.stringify(filePath)}`, {
-      cwd, encoding: 'utf-8', timeout: 5_000, stdio: ['pipe', 'pipe', 'pipe'],
+      cwd, encoding: 'utf-8', timeout: 5_000, stdio: ['pipe', 'pipe', 'pipe'], env: gitEnv(process.env),
     }).trim()
 
     if (status.startsWith('??') || status.startsWith('A')) {
@@ -67,7 +71,7 @@ function normalizePath(rawPath: string, cwd: string): string | null {
 function isGitRepo(cwd: string): boolean {
   try {
     execSync('git rev-parse --is-inside-work-tree', {
-      cwd, encoding: 'utf-8', timeout: 3_000, stdio: ['pipe', 'pipe', 'pipe'],
+      cwd, encoding: 'utf-8', timeout: 3_000, stdio: ['pipe', 'pipe', 'pipe'], env: gitEnv(process.env),
     })
     return true
   } catch { return false }

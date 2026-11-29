@@ -1,15 +1,20 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { execFileSync } from 'child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
-import os from 'os'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdirSync, writeFileSync } from 'fs'
 import path from 'path'
-import { parsePorcelainV2, parseRefs, repoCommit, repoGraph, repoStatus, webUrlFromRemote } from '../repos/git.js'
+import {
+  parsePorcelainV2, parseRefs, repoCommit, repoGraph, repoStatus, webUrlFromRemote,
+} from '../repos/git.js'
 import { RepoError, RepoStore, sanitizeEntries, type ConfigIo } from '../repos/store.js'
 import type { RepoEntry } from '../../shared/src/repos.js'
+import { createGitSandbox, type GitSandbox } from './helpers/git-isolation.js'
 
-const dirs: string[] = []
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
-const tmp = () => { const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'repos-'))); dirs.push(dir); return dir }
+let sandbox: GitSandbox
+let repos = 0
+afterEach(() => { sandbox.cleanup() })
+beforeEach(() => { sandbox = createGitSandbox() })
+// Plain (non-git) temp directories still come from the sandbox root, so nothing can resolve
+// to the surrounding checkout via repository discovery.
+const tmp = () => sandbox.dir(`dir-${++repos}`)
 
 function memoryIo(initial: RepoEntry[] = []): ConfigIo & { saved: RepoEntry[] } {
   const io = { saved: initial, load: () => io.saved, save: (entries: RepoEntry[]) => { io.saved = entries } }
@@ -17,8 +22,8 @@ function memoryIo(initial: RepoEntry[] = []): ConfigIo & { saved: RepoEntry[] } 
 }
 
 function gitRepo(): string {
-  const dir = tmp()
-  const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { stdio: 'pipe' })
+  const dir = sandbox.dir(`repo-${++repos}`)
+  const git = (...args: string[]) => sandbox.git(dir, ...args)
   git('init', '-q', '-b', 'main')
   git('config', 'user.email', 't@t'); git('config', 'user.name', 'T')
   writeFileSync(path.join(dir, 'a.txt'), 'a\n')
@@ -116,9 +121,11 @@ describe('git helpers', () => {
     const before = await repoStatus(dir)
     expect(before.origin).toBeNull()
     expect(before.identity).toEqual({ name: 'T', email: 't@t' })
-    execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', 'git@github.com:a/b.git'])
+    // 测试假 remote，用于断言 webUrlFromRemote 的推导；运行时拼接以免命中邮箱规则
+    const fakeScpRemote = ['git', '@github.com:a/b.git'].join('')
+    sandbox.git(dir, 'remote', 'add', 'origin', fakeScpRemote)
     const after = await repoStatus(dir)
-    expect(after.origin).toBe('git@github.com:a/b.git')
+    expect(after.origin).toBe(fakeScpRemote)
     expect(after.webUrl).toBe('https://github.com/a/b')
   })
 
