@@ -4,7 +4,9 @@
 	"type": "module",
 	"workspaces": [
 		"packages/*",
-		"apps/*",
+		"apps/p2",
+		"apps/p2-mac",
+		"apps/p3",
 		"packages/chord/test/examples/61-tutorial",
 		"packages/coding-agent/examples/extensions/with-deps",
 		"packages/coding-agent/examples/extensions/custom-provider-anthropic",
