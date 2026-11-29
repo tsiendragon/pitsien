@@ -43,15 +43,21 @@ export function decodeGitPath(raw: string): string {
 }
 
 /**
- * 解析 unified diff，返回带新文件行号的每一行。
+ * 逐行解析 unified diff，产出带新文件行号的每一行。
  * 保留上下文行是为了识别「上一行写了 secret-guard:allow」这种放行标记。
+ *
+ * 用生成器而不是先 split 成数组：一份大 patch 拆成字符串数组本身就要几倍于原文的堆。
  */
-export function parseDiffLines(diff: string): ParsedLine[] {
-  const out: ParsedLine[] = [];
+export function* iterateDiffLines(diff: string): Generator<ParsedLine> {
   let file: string | undefined;
   let newLine = 0;
   let skipping = false;
-  for (const raw of diff.split("\n")) {
+  let cursor = 0;
+  while (cursor < diff.length) {
+    const breakAt = diff.indexOf("\n", cursor);
+    const end = breakAt < 0 ? diff.length : breakAt;
+    const raw = diff.slice(cursor, end);
+    cursor = end + 1;
     if (raw.startsWith("diff --git ")) {
       file = undefined;
       skipping = false;
@@ -74,25 +80,28 @@ export function parseDiffLines(diff: string): ParsedLine[] {
       continue;
     }
     if (raw.startsWith("+")) {
-      out.push({ file, line: newLine, text: raw.slice(1), added: true });
+      yield { file, line: newLine, text: raw.slice(1), added: true };
       newLine += 1;
       continue;
     }
     if (raw.startsWith("-") || raw.startsWith("\\")) continue;
     if (raw.startsWith(" ")) {
-      out.push({ file, line: newLine, text: raw.slice(1), added: false });
+      yield { file, line: newLine, text: raw.slice(1), added: false };
       newLine += 1;
     }
   }
-  return out;
+}
+
+/** 同 iterateDiffLines，但收集成数组。 */
+export function parseDiffLines(diff: string): ParsedLine[] {
+  return [...iterateDiffLines(diff)];
 }
 
 const INLINE_MARKER = /secret-guard:\s*allow/i;
 
-function hasInlineAllowance(lines: ParsedLine[], index: number): boolean {
-  const current = lines[index];
+/** 判断某一行的命中能不能被行内（或上一行）的 secret-guard:allow 放行。 */
+function hasInlineAllowance(previous: ParsedLine | undefined, current: ParsedLine): boolean {
   if (INLINE_MARKER.test(current.text)) return true;
-  const previous = lines[index - 1];
   return Boolean(previous && previous.file === current.file && !previous.added && INLINE_MARKER.test(previous.text));
 }
 
@@ -111,19 +120,52 @@ export interface ScanDiffOptions {
   signal?: AbortSignal;
 }
 
-export async function scanDiff(options: ScanDiffOptions): Promise<ScanReport> {
-  const { diff, allowRules, config, reviewer, signal } = options;
-  const lines = parseDiffLines(diff);
+type ChunkOptions = Omit<ScanDiffOptions, "diff">;
+
+interface ReportParts {
+  blocked: Finding[];
+  rescued: Finding[];
+  pending: Finding[];
+  files: Set<string>;
+  scannedLines: number;
+  skippedLines: number;
+  warnings: string[];
+  /** 每个 chunk 各自为自己保留 maxLines 预算，这里记的是各 chunk 实际扫描量之和 */
+  chunks: number;
+}
+
+function emptyParts(): ReportParts {
+  return {
+    blocked: [],
+    rescued: [],
+    pending: [],
+    files: new Set<string>(),
+    scannedLines: 0,
+    skippedLines: 0,
+    warnings: [],
+    chunks: 0,
+  };
+}
+
+/**
+ * 扫描单个 diff 文本，把结果累加进 parts。
+ *
+ * 每个 chunk（一次 push 里的每个 ref）都拿到独立的 config.maxLines 预算：
+ * 这样几十个 ref 不会互相挤占，也不会因为「拼起来太大」而整段没扫。
+ * 单份 diff 的文本在函数返回后即可被回收，堆占用只跟单份大小相关。
+ */
+function scanChunk(diff: string, options: ChunkOptions, parts: ReportParts): void {
+  if (diff.trim().length === 0) return;
+  parts.chunks += 1;
+  const { allowRules, config } = options;
   const scanLine = createLineScanner(config);
-  const blocked: Finding[] = [];
-  const rescued: Finding[] = [];
   let scannedLines = 0;
   let skippedLines = 0;
-  const files = new Set<string>();
-  const pending: Finding[] = [];
+  let previous: ParsedLine | undefined;
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const parsed = lines[index];
+  for (const parsed of iterateDiffLines(diff)) {
+    const prev = previous;
+    previous = parsed;
     if (!parsed.added) continue;
     if (isSkippedPath(parsed.file, config.skipPaths)) {
       skippedLines += 1;
@@ -134,27 +176,36 @@ export async function scanDiff(options: ScanDiffOptions): Promise<ScanReport> {
       continue;
     }
     scannedLines += 1;
-    files.add(parsed.file);
+    parts.files.add(parsed.file);
     const hits = scanLine(parsed.file, parsed.text, parsed.line);
     if (hits.length === 0) continue;
 
     for (const hit of hits) {
-      if (hasInlineAllowance(lines, index)) {
-        rescued.push({ ...hit, rescuedBy: "allowlist-inline", reason: "行内 secret-guard:allow 标记" });
+      if (hasInlineAllowance(prev, parsed)) {
+        parts.rescued.push({ ...hit, rescuedBy: "allowlist-inline", reason: "行内 secret-guard:allow 标记" });
         continue;
       }
       const rule = matchesAllowRule(hit, allowRules);
       if (rule) {
-        rescued.push({ ...hit, rescuedBy: "allowlist-file", reason: `${rule.glob} → ${rule.reason}` });
+        parts.rescued.push({ ...hit, rescuedBy: "allowlist-file", reason: `${rule.glob} → ${rule.reason}` });
         continue;
       }
       if (config.downgrade[hit.category] === "notice") {
-        rescued.push({ ...hit, rescuedBy: "config-downgrade", reason: "配置里把该类降级为只提示" });
+        parts.rescued.push({ ...hit, rescuedBy: "config-downgrade", reason: "配置里把该类降级为只提示" });
         continue;
       }
-      pending.push(hit);
+      parts.pending.push(hit);
     }
   }
+
+  parts.scannedLines += scannedLines;
+  parts.skippedLines += skippedLines;
+}
+
+/** AI 复核 + 汇总成最终报告。先合并各 chunk 的命中再问模型，避免重复调用。 */
+async function finalizeReport(parts: ReportParts, options: ChunkOptions): Promise<ScanReport> {
+  const { config, reviewer, signal } = options;
+  const { blocked, rescued, pending } = parts;
 
   const soft = pending.filter((hit) => hit.tier === "soft");
   const rescuable = soft.filter((hit) => config.aiRescueCategories.includes(hit.category));
@@ -187,7 +238,6 @@ export async function scanDiff(options: ScanDiffOptions): Promise<ScanReport> {
     }
   }
 
-  // AI 跑不起来时不能把整条提交链路卡死：可救回的软线索降级为提示，其余照样阻断。
   if (aiStatus === "failed" && config.onAiFailure === "notice") {
     for (const hit of rescuable) {
       rescues.push({ ...hit, rescuedBy: "config-downgrade", reason: "AI 复核不可用，按提示放行" });
@@ -211,13 +261,30 @@ export async function scanDiff(options: ScanDiffOptions): Promise<ScanReport> {
   return {
     blocked,
     rescued,
-    scannedLines,
-    scannedFiles: files.size,
+    scannedLines: parts.scannedLines,
+    scannedFiles: parts.files.size,
     aiStatus,
     aiError,
-    skippedLines,
-    warnings: [],
+    skippedLines: parts.skippedLines,
+    warnings: [...parts.warnings],
   };
+}
+
+export async function scanDiff(options: ScanDiffOptions): Promise<ScanReport> {
+  const parts = emptyParts();
+  scanChunk(options.diff, options, parts);
+  return finalizeReport(parts, options);
+}
+
+/**
+ * 逐个扫描一批 diff（例如 pre-push 时的一批 ref）。
+ * 每份 diff 独立解析、独立结算，扫完即释放；不把它们拼成一个字符串，
+ * 因为迁移仓库一次推送上百个 ref 时，拼接后的 patch 文本用 8GB 堆也不够。
+ */
+export async function scanDiffChunks(diffs: Iterable<string>, options: ChunkOptions): Promise<ScanReport> {
+  const parts = emptyParts();
+  for (const diff of diffs) scanChunk(diff, options, parts);
+  return finalizeReport(parts, options);
 }
 
 /** 按文件聚合成便于人读的文本。 */

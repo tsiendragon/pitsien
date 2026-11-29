@@ -1,9 +1,9 @@
 import type { LoadedConfig, SecretGuardConfig } from "./config.ts";
 import { loadConfig, matchesGlob } from "./config.ts";
 import { createCliReviewer } from "./ai.ts";
-import { readStagedDiff, readUnpushedDiff } from "./git.ts";
-import { parseDiffLines, scanDiff } from "./scan.ts";
-import type { AiReviewer, Finding, ScanReport } from "./types.ts";
+import { readStagedDiff, readStagedFileNames, readUnpushedDiffChunks, readUnpushedFileNames } from "./git.ts";
+import { parseDiffLines, scanDiffChunks } from "./scan.ts";
+import type { AiReviewer, AiReviewItem, AiVerdict, Finding, ScanReport } from "./types.ts";
 
 export type GitAction = "commit" | "push";
 
@@ -24,29 +24,51 @@ export interface RunScanResult {
   report: ScanReport;
 }
 
+/**
+ * AI 复核后端按需创建：没有可复核的软线索时不该白起一个 CLI 进程。
+ * 顺带解决一个老问题——原来要靠「先读完整个 diff 再判断非空」来决定建不建 reviewer，
+ * 现在不需要为了这个判断去读 diff 了。
+ */
+function lazyReviewer(options: RunScanOptions, loaded: LoadedConfig): AiReviewer | undefined {
+  if (options.noAi) return undefined;
+  let inner: AiReviewer | undefined;
+  let resolved = false;
+  return async (items: AiReviewItem[], signal?: AbortSignal): Promise<AiVerdict[]> => {
+    if (!resolved) {
+      resolved = true;
+      inner = options.reviewerFactory?.(loaded.config);
+      if (!inner && loaded.config.aiReview) {
+        inner = createCliReviewer({
+          cwd: options.cwd,
+          model: loaded.config.aiModel,
+          timeoutMs: loaded.config.aiTimeoutMs,
+        });
+      }
+    }
+    if (!inner) return items.map(() => ({ verdict: "unclear" as const, reason: "没有可用的 AI 复核后端" }));
+    return inner(items, signal);
+  };
+}
+
 /** 采集 diff → 规则扫描 → AI 复核 → 出结论。扩展和 CLI 共用这一条路径。 */
 export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
   const loaded = loadConfig(options.cwd);
-  const scope = options.action === "commit"
-    ? readStagedDiff(options.cwd)
-    : readUnpushedDiff(options.cwd, options.stdin);
+  const staged = options.action === "commit" ? readStagedDiff(options.cwd) : undefined;
+  const scope = staged
+    ? { label: staged.label, count: 1, chunks: () => [staged.diff] }
+    : readUnpushedDiffChunks(options.cwd, options.stdin);
 
-  let reviewer = options.reviewerFactory?.(loaded.config);
-  if (!reviewer && loaded.config.aiReview && !options.noAi && scope.diff.trim()) {
-    reviewer = createCliReviewer({
-      cwd: options.cwd,
-      model: loaded.config.aiModel,
-      timeoutMs: loaded.config.aiTimeoutMs,
-    });
-  }
-
-  const report = await scanDiff({
-    diff: scope.diff,
+  const report = await scanDiffChunks(scope.chunks(), {
     allowRules: loaded.allowlist,
     config: loaded.config,
-    reviewer: options.noAi ? undefined : reviewer,
+    reviewer: loaded.config.aiReview ? lazyReviewer(options, loaded) : undefined,
   });
-  return { loaded, label: scope.label, report: applyConfigGuards(report, loaded, options.cwd, scope.diff) };
+
+  // 配置层守护只看文件名：不需要也不应该为了这个把 patch 正文再读一遍。
+  const touched = staged !== undefined
+    ? readStagedFileNames(options.cwd)
+    : readUnpushedFileNames(options.cwd, options.stdin);
+  return { loaded, label: scope.label, report: applyConfigGuards(report, loaded, options.cwd, touched) };
 }
 
 /**
@@ -54,7 +76,16 @@ export async function runScan(options: RunScanOptions): Promise<RunScanResult> {
  * .secret-guard.json，等于把内部资产清单一起推上去。
  * 这里把「放错层」变成一条真正的阻断项，而不是靠人记得。
  */
-export function applyConfigGuards(report: ScanReport, loaded: LoadedConfig, cwd: string, diff = ""): ScanReport {
+export function applyConfigGuards(
+  report: ScanReport,
+  loaded: LoadedConfig,
+  cwd: string,
+  touched: string[] | string = [],
+): ScanReport {
+  // 兼容旧调用：允许直接传一段 diff 文本，这里只取文件名，不保留正文。
+  const touchedFiles = typeof touched === "string"
+    ? [...new Set(parseDiffLines(touched).map((line) => line.file))]
+    : touched;
   const findings: Finding[] = loaded.sharedRuleLeaks.map((leak) => ({
     file: relativeTo(cwd, leak.path),
     line: 1,
@@ -66,10 +97,7 @@ export function applyConfigGuards(report: ScanReport, loaded: LoadedConfig, cwd:
     preview: `${leak.fields.join(" + ")}（关键词 ${leak.keywordCount} 条、自定义规则 ${leak.patternCount} 条）`,
   }));
 
-  // 私有配置正常不会进 diff；一旦出现，说明是 git add -f 强塞的
-  const stagedPrivate = diff
-    ? [...new Set(parseDiffLines(diff).map((line) => line.file))].filter((file) => file.endsWith(".secret-guard.local.json"))
-    : [];
+  const stagedPrivate = touchedFiles.filter((file) => file.endsWith(".secret-guard.local.json"));
   for (const file of stagedPrivate) {
     findings.push({
       file,

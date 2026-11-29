@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_CONFIG, loadConfig, matchesGlob, parseAllowlist } from "../src/config.ts";
 import { detectGitIntent } from "../src/index.ts";
-import { decodeGitPath, formatReport, parseDiffLines, scanDiff } from "../src/scan.ts";
+import { decodeGitPath, formatReport, iterateDiffLines, parseDiffLines, scanDiff, scanDiffChunks } from "../src/scan.ts";
 import { applyConfigGuards } from "../src/run.ts";
 import { createLineScanner, mask, scanLine } from "../src/rules.ts";
 import type { AiReviewer } from "../src/types.ts";
@@ -417,6 +417,59 @@ test("超出上限没扫到的行要在通过提示里说清楚", async () => {
   assert.match(text, /还有 7 行没检查/);
 });
 
+test("一次推送里的每个 ref 都被扫到，不会因为拼在一起超限而漏扫", async () => {
+  const refs = Array.from({ length: 40 }, (_, i) =>
+    diff([{ path: `src/f${i}.ts`, lines: [`const k = "AKIAZ7Q2XWPLM4RTY6NB"; // ref ${i}`] }]),
+  );
+  const report = await scanDiffChunks(refs, { allowRules: [], config });
+  assert.equal(report.blocked.length, 40, "40 个 ref 各自的命中都要报出来");
+  assert.equal(report.scannedFiles, 40);
+  assert.equal(report.scannedLines, 40);
+  assert.equal(report.skippedLines, 0);
+});
+
+test("每个 ref 独立结算 maxLines 预算，互不挤占", async () => {
+  const chunk = (name: string) =>
+    diff([{ path: `src/${name}.ts`, lines: ["line a", "line b", "line c"] }]);
+  const report = await scanDiffChunks([chunk("a"), chunk("b"), chunk("c")], {
+    allowRules: [],
+    config: { ...config, maxLines: 2 },
+  });
+  assert.equal(report.scannedLines, 6, "3 个 ref × 各自 2 行上限");
+  assert.equal(report.skippedLines, 3, "每个 ref 各超出 1 行");
+});
+
+test("空 chunk 不影响计数，也不会被当成扫过", async () => {
+  const report = await scanDiffChunks(["", "   \n", diff([{ path: "src/a.ts", lines: ["const h = '10.20.30.40';"] }])], {
+    allowRules: [],
+    config,
+  });
+  assert.equal(report.scannedLines, 1);
+  assert.equal(report.blocked.length, 1);
+});
+
+test("分块扫描与整体扫描结果一致", async () => {
+  const chunks = [
+    diff([{ path: "docs/a.md", lines: ["机器 10.20.30.40 secret-guard:allow"] }]),
+    diff([{ path: "src/a.ts", lines: ['const k = "AKIAZ7Q2XWPLM4RTY6NB";'] }]),
+  ];
+  const together = await scanDiff({ diff: chunks.join("\n"), allowRules: [], config });
+  const split = await scanDiffChunks(chunks, { allowRules: [], config });
+  assert.deepEqual(
+    split.blocked.map((hit) => [hit.file, hit.line, hit.category]),
+    together.blocked.map((hit) => [hit.file, hit.line, hit.category]),
+  );
+  assert.equal(split.rescued.length, together.rescued.length);
+});
+
+test("流式解析与一次性解析结果相同", () => {
+  const text = diff([
+    { path: "a.ts", lines: ["one", "two"] },
+    { path: "b.ts", lines: ["three"] },
+  ]);
+  assert.deepEqual([...iterateDiffLines(text)], parseDiffLines(text));
+});
+
 // ---- 规则误报回归：下面每组都同时验证「误报被放过」和「真实凭证仍被检出」 ----
 
 test("Kotlin package/import 的 com.*.data.local 不是内网主机", () => {
@@ -526,4 +579,78 @@ test("转义路径的 diff 也能命中 allowlist", async () => {
   });
   assert.equal(report.blocked.length, 0, "还原后的路径要能命中 docs/*.md 放行规则");
   assert.equal(report.rescued[0]?.rescuedBy, "allowlist-file");
+});
+
+// ---- 多 ref 真实 git 路径：每个 ref 独立扫描，读不到就必须报错而不是放过 ----
+
+async function makeRepo(): Promise<{ root: string; git: (args: string[]) => string }> {
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execFileSync } = await import("node:child_process");
+  const root = mkdtempSync(join(tmpdir(), "sg-refs-"));
+  const git = (args: string[]) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  git(["init", "-q"]);
+  git(["config", "user.email", "t@example.com"]);
+  git(["config", "user.name", "t"]);
+  git(["commit", "-q", "--allow-empty", "-m", "root"]);
+  return { root, git };
+}
+
+test("多个 ref 各自独立产出 diff，不会因为合并而漏掉任何一个", async () => {
+  const { writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { readUnpushedDiffChunks, readUnpushedFileNames } = await import("../src/git.ts");
+  const { root, git } = await makeRepo();
+
+  const shas: string[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    writeFileSync(join(root, `f${i}.ts`), `const k = "AKIAZ7Q2XWPLM4RTY6NB"; // ${i}\n`);
+    git(["add", "-A"]);
+    git(["commit", "-q", "-m", `c${i}`]);
+    shas.push(git(["rev-parse", "HEAD"]).trim());
+  }
+
+  // git 在 pre-push 里给的是 "<local ref> <local sha> <remote ref> <remote sha>"，新 ref 的 remote sha 全 0
+  const stdin = shas
+    .map((sha, i) => `refs/heads/b${i} ${sha} refs/heads/b${i} ${"0".repeat(40)}`)
+    .join("\n");
+
+  const scope = readUnpushedDiffChunks(root, stdin);
+  assert.equal(scope.count, 3, "三个 ref 都要被识别");
+
+  const chunks: string[] = [];
+  for (const chunk of scope.chunks()) chunks.push(chunk);
+  assert.equal(chunks.length, 3, "每个 ref 各产出一份 diff");
+  // 新 ref 的 `log --not --remotes` 会带上祖先提交，所以同一个文件可能出现在多份里；
+  // 这里要保证的是「没有哪个 ref 被整个跳过」。
+  const seen = new Set(
+    [...chunks.join("\n").matchAll(/^\+\+\+ b\/(.+)$/gm)].map((m) => m[1]),
+  );
+  assert.deepEqual([...seen].sort(), ["f0.ts", "f1.ts", "f2.ts"], "每个 ref 的改动都要单独扫到");
+
+  const names = readUnpushedFileNames(root, stdin);
+  assert.deepEqual(names.sort(), ["f0.ts", "f1.ts", "f2.ts"]);
+
+  const { scanDiffChunks } = await import("../src/scan.ts");
+  const report = await scanDiffChunks(chunks, { allowRules: [], config });
+  assert.deepEqual(
+    [...new Set(report.blocked.map((hit) => hit.file))].sort(),
+    ["f0.ts", "f1.ts", "f2.ts"],
+    "三个 ref 的硬凭证都要报出来",
+  );
+});
+
+test("某个 ref 的内容读不出来时直接报错，而不是当成干净", async () => {
+  const { readUnpushedDiffChunks, GitReadError } = await import("../src/git.ts");
+  const { root } = await makeRepo();
+  // 不存在的 sha 会让 git 报错；这正是「读失败」应有的行为
+  const stdin = `refs/heads/dead ${"a".repeat(40)} refs/heads/dead ${"0".repeat(40)}`;
+  const scope = readUnpushedDiffChunks(root, stdin);
+  assert.throws(
+    () => [...scope.chunks()],
+    (error: unknown) => error instanceof GitReadError,
+    "读不到就必须抛错，否则这个 ref 会被静默漏扫",
+  );
 });
