@@ -126,6 +126,28 @@ Re-pinning also restores the tree for the subsequent `npm run check`, whose `tsc
 step that actually catches the drift (`packages/ai/test/baseten-models.test.ts(18,30): error TS2345`
 with live data, 0 errors with pinned data).
 
+### Known gap: the re-pin does not refresh `dist/` (blocker, not fixed here)
+
+`bootstrap:model-data` runs `hydrate-model-catalog.ts`, which only stages and replaces
+`packages/ai/src/providers/data`. The `dist/providers/data` that `npm run build` already copied from
+the *live* catalog is left untouched, so in the current CI order the **packed tarball can still carry
+drifted model data** even though the tree and the type check are clean again.
+
+Measured on the work tree after a failed-in-`tsc` `npm --prefix packages/ai run build` followed by
+`npm run bootstrap:model-data`:
+
+```
+src/providers/data   099f481166580b48   <- pinned, matches .artifacts/bootstrap/model-data.json
+dist/providers/data  78eef67ae26244bb   <- still the live regeneration (44/44 files differ)
+```
+
+So the mitigation is partial: the `npm run check` that follows is correct, and `npm pack` of a fresh
+`dist` from a later build is correct, but `dist/` inside the same job is stale. The minimal fix is to
+re-copy `src/providers/data` into `dist/providers/data` (i.e. the `package-files.mjs copy` step of
+`build:offline`) after hydration, or to have CI run `npm run build:offline` after the re-pin. That
+changes the bootstrap contract beyond this task's scope, so it is recorded as a blocker instead of
+being patched here.
+
 ### Offline and Nix parity
 
 The Nix build (`nix/package.nix`) does the same thing with no npm-side script:
