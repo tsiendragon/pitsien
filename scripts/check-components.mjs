@@ -11,11 +11,16 @@
  * pi checkout does not ship `apps/`); a component that fails makes this script exit with the same
  * code, and the failing output is printed in full.
  *
+ * A component that is present but not installed fails this script instead of the component: the
+ * component's own command would die in `tsc: not found` / `Cannot find module`, which reads like a
+ * code defect. `scripts/component-deps.mjs` owns that distinction and the fix hint.
+ *
  * Usage: node scripts/check-components.mjs [--quiet]
  */
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { BOOTSTRAP_HINT, componentDependencyProblems, uncoveredComponentScripts } from "./component-deps.mjs";
 
 /**
  * Environment variables that must not leak into component test runs.
@@ -45,6 +50,24 @@ const components = [
 
 const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
 let failed = 0;
+
+/** Scripts a component's own gate runs but this file cannot, printed so the gap stays visible. */
+function reportUncoveredScripts() {
+	for (const entry of uncoveredComponentScripts) {
+		console.log(`[components] not covered: ${entry.component} \`${entry.script}\` (${entry.reason})`);
+	}
+}
+
+// Missing component installs would surface as `tsc: not found` from inside the component; fail here
+// with the reason and the fix instead. Absent directories are a different case and stay a skip.
+const dependencyProblems = componentDependencyProblems();
+if (dependencyProblems.length > 0) {
+	for (const problem of dependencyProblems) console.error(`[components] ${problem}`);
+	console.error(`[components] component dependencies are not installed; ${BOOTSTRAP_HINT}`);
+	process.exit(1);
+}
+
+reportUncoveredScripts();
 
 for (const component of components) {
 	if (!existsSync(join(component.directory, "package.json"))) {
