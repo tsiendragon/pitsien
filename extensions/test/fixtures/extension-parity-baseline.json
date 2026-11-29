@@ -1,0 +1,2205 @@
+{
+  "label": null,
+  "config": "config/extensions.standalone.json",
+  "entryCount": 25,
+  "entries": [
+    {
+      "index": 1,
+      "package": "pi-tsien-web-tools",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [
+        "WebFetch",
+        "WebSearch",
+        "arxiv_search",
+        "openreview_search"
+      ],
+      "commands": [],
+      "handlers": {
+        "session_start": 1
+      },
+      "callCount": 5,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Search the web and return a list…\",execute:fn,label:\"Web Search\",name:\"WebSearch\",parameters:{properties:{limit:{2},query:{2}},required:[\"query\"],type:\"object\"}}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Fetch a web page and extract its…\",execute:fn,label:\"Web Fetch\",name:\"WebFetch\",parameters:{properties:{prompt:{2},url:{2}},required:[\"url\"],type:\"object\"}}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Search arXiv through its officia…\",execute:fn,label:\"arXiv Search\",name:\"arxiv_search\",parameters:{properties:{category:{2},limit:{2},query:{2},sort:{2}},required:[\"query\"],type:\"object\"}}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Search OpenReview (conference su…\",execute:fn,label:\"OpenReview Search\",name:\"openreview_search\",parameters:{properties:{limit:{2},query:{2}},required:[\"query\"],type:\"object\"}}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 2,
+      "package": "pi-tsien-rtk-fork",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [
+        "rtk_configure"
+      ],
+      "commands": [
+        "rtk-clear",
+        "rtk-off",
+        "rtk-on",
+        "rtk-stats",
+        "rtk-toggle-ansiStripping",
+        "rtk-toggle-buildOutputFiltering",
+        "rtk-toggle-gitCompaction",
+        "rtk-toggle-linterAggregation",
+        "rtk-toggle-searchResultGrouping",
+        "rtk-toggle-smartTruncation",
+        "rtk-toggle-sourceCodeFiltering",
+        "rtk-toggle-testOutputAggregation",
+        "rtk-toggle-truncation",
+        "rtk-what"
+      ],
+      "handlers": {
+        "before_agent_start": 1,
+        "session_start": 1,
+        "tool_result": 1
+      },
+      "callCount": 18,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"before_agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-stats\"",
+            "{description:\"Show RTK token savings statistic…\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-on\"",
+            "{description:\"Enable RTK token reduction\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-off\"",
+            "{description:\"Disable RTK token reduction\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-toggle-ansiStripping\"",
+            "{description:\"Toggle the ansiStripping techniq…\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-toggle-testOutputAggregation\"",
+            "{description:\"Toggle the testOutputAggregation…\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-toggle-buildOutputFiltering\"",
+            "{description:\"Toggle the buildOutputFiltering …\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-toggle-gitCompaction\"",
+            "{description:\"Toggle the gitCompaction techniq…\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-toggle-searchResultGrouping\"",
+            "{description:\"Toggle the searchResultGrouping …\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-toggle-linterAggregation\"",
+            "{description:\"Toggle the linterAggregation tec…\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-toggle-truncation\"",
+            "{description:\"Toggle output truncation on/off\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-toggle-sourceCodeFiltering\"",
+            "{description:\"Toggle source code filtering on/…\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-toggle-smartTruncation\"",
+            "{description:\"Toggle smart truncation on/off\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-clear\"",
+            "{description:\"Clear RTK metrics history\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"rtk-what\"",
+            "{description:\"Show current RTK technique confi…\",handler:fn}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Configure RTK token-reduction te…\",execute:fn,label:\"RTK Configure\",name:\"rtk_configure\",parameters:{properties:{ansiStripping:{2},buildOutputFiltering:{2},gitCompaction:{2},linterAggregation:{2},searchResultGrouping:{2},smartTruncationEnabled:{2},smartTruncationMaxLines:{2},sourceCodeFilteringEnabled:{2},sourceCodeFilteringLevel:{3},testOutputAggregation:{2},truncationEnabled:{2},truncationMaxChars:{2}},type:\"object\"}}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_result\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 3,
+      "package": "pi-tsien-session-ui-fork",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [
+        "write"
+      ],
+      "commands": [
+        "ccstyle",
+        "context",
+        "powerline",
+        "transcript",
+        "vibe"
+      ],
+      "handlers": {
+        "agent_end": 3,
+        "agent_settled": 1,
+        "agent_start": 2,
+        "before_agent_start": 2,
+        "message_end": 1,
+        "message_update": 3,
+        "session_compact": 1,
+        "session_shutdown": 6,
+        "session_start": 4,
+        "thinking_level_select": 1,
+        "tool_call": 1,
+        "tool_execution_end": 1,
+        "tool_execution_start": 1,
+        "tool_execution_update": 1,
+        "tool_result": 1,
+        "turn_end": 2,
+        "turn_start": 2
+      },
+      "callCount": 41,
+      "calls": [
+        [
+          "on",
+          [
+            "\"before_agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"turn_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_update\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"turn_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"context\"",
+            "{description:\"Show the current context-window …\",handler:fn}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "getAllTools",
+          []
+        ],
+        [
+          "getAllTools.find",
+          [
+            "fn"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{constrainedSampling:{strict:\"prefer\",type:\"json_schema\"},description:\"Write content to a file. Creates…\",execute:fn,label:\"write\",name:\"write\",parameters:{properties:{content:{2},path:{2}},required:[\"path\",\"content\"],type:\"object\"},promptGuidelines:[\"Use write only for new files or …\"],promptSnippet:\"Create or overwrite files\",renderCall:fn,renderResult:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"ccstyle\"",
+            "{description:\"Configure Claude Code style, fix…\",getArgumentCompletions:fn,handler:fn}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_compact\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_update\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"turn_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_update\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"transcript\"",
+            "{description:\"Control transcript history windo…\",handler:fn}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_settled\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"thinking_level_select\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"before_agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_update\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"turn_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_call\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_result\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"vibe\"",
+            "{description:\"Set working message theme. Usage…\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"powerline\"",
+            "{description:\"Configure powerline status (on, …\",handler:fn}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 4,
+      "package": "pi-tsien-side-chat",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [
+        "btw"
+      ],
+      "handlers": {
+        "session_shutdown": 1,
+        "session_start": 1
+      },
+      "callCount": 3,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"btw\"",
+            "{description:\"打开读取主会话历史、仅可读文件的临时侧聊窗口\",handler:fn}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 5,
+      "package": "pi-tsien-auto-compact",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [
+        "compact_context"
+      ],
+      "commands": [],
+      "handlers": {
+        "agent_settled": 1,
+        "context": 1,
+        "model_select": 1,
+        "session_shutdown": 1,
+        "session_start": 1
+      },
+      "callCount": 6,
+      "calls": [
+        [
+          "registerTool",
+          [
+            "{description:\"Summarize older conversation con…\",execute:fn,label:\"Compact context\",name:\"compact_context\",parameters:{additionalProperties:false,properties:{instructions:{4}},type:\"object\"},promptGuidelines:[\"Call compact_context when the us…\"],promptSnippet:\"Schedule a context compaction at…\"}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"context\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_settled\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"model_select\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 6,
+      "package": "pi-tsien-compact-continue",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [],
+      "handlers": {
+        "session_compact": 1
+      },
+      "callCount": 1,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_compact\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 7,
+      "package": "pi-tsien-context-powerline",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [],
+      "handlers": {
+        "agent_settled": 1,
+        "context": 1,
+        "message_end": 1,
+        "model_select": 1,
+        "session_compact": 1,
+        "session_shutdown": 1,
+        "session_start": 1,
+        "thinking_level_select": 1
+      },
+      "callCount": 8,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"context\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_settled\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_compact\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"model_select\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"thinking_level_select\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 8,
+      "package": "pi-tsien-default-system-prompt",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [],
+      "handlers": {
+        "before_agent_start": 1
+      },
+      "callCount": 1,
+      "calls": [
+        [
+          "on",
+          [
+            "\"before_agent_start\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 9,
+      "package": "pi-tsien-thinking-level",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [
+        "effort"
+      ],
+      "handlers": {},
+      "callCount": 1,
+      "calls": [
+        [
+          "registerCommand",
+          [
+            "\"effort\"",
+            "{description:\"直接调整 thinking level：off|minimal|…\",getArgumentCompletions:fn,handler:fn}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 10,
+      "package": "pi-tsien-git-graph",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [
+        "git-graph"
+      ],
+      "handlers": {},
+      "callCount": 1,
+      "calls": [
+        [
+          "registerCommand",
+          [
+            "\"git-graph\"",
+            "{description:\"打开当前仓库的 Git 概览图（本地与远端引用，普通提交自动折叠…\",handler:fn}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 11,
+      "package": "pi-tsien-goal",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [
+        "complete_goal",
+        "create_goal",
+        "get_goal",
+        "pause_goal",
+        "propose_goal_draft",
+        "update_goal",
+        "update_goal_graph",
+        "update_goal_progress"
+      ],
+      "commands": [
+        "goal"
+      ],
+      "handlers": {
+        "agent_settled": 1,
+        "before_agent_start": 1,
+        "context": 1,
+        "input": 1,
+        "session_before_compact": 1,
+        "session_shutdown": 1,
+        "session_start": 1,
+        "session_tree": 1
+      },
+      "callCount": 19,
+      "calls": [
+        [
+          "registerCommand",
+          [
+            "\"goal\"",
+            "{description:\"Set or view the goal for a long-…\",getArgumentCompletions:fn,handler:fn}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Get the current long-running goa…\",execute:fn,label:\"Get Goal\",name:\"get_goal\",parameters:{additionalProperties:false,properties:{},type:\"object\"},promptSnippet:\"Use get_goal to read the current…\",renderCall:fn,renderResult:fn}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Create a goal only when explicit…\",execute:fn,label:\"Create Goal\",name:\"create_goal\",parameters:{additionalProperties:false,properties:{acceptance_criteria:{3},explicit_request:{2},objective:{2},source_paths:{3}},required:[\"objective\",\"explicit_request\"],type:\"object\"},promptSnippet:\"Use create_goal to persist a use…\",renderCall:fn,renderResult:fn}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Open a structured /goal draft fo…\",execute:fn,label:\"Propose Goal Draft\",name:\"propose_goal_draft\",parameters:{additionalProperties:false,properties:{acceptanceCriteria:{4},autoApprove:{2},commandId:{2},description:{2},draftId:{2},objective:{2},sourcePaths:{3},startImmediately:{2}},required:[\"objective\",\"acceptanceCriteria\"],type:\"object\"},promptSnippet:\"Use propose_goal_draft to draft …\",renderCall:fn,renderResult:fn}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Update the active goal's objecti…\",execute:fn,label:\"Update Goal\",name:\"update_goal\",parameters:{additionalProperties:false,properties:{acceptance_criteria:{3},constraints:{3},objective:{2},reason:{2},source_paths:{3}},required:[\"reason\"],type:\"object\"},promptSnippet:\"Use update_goal to keep the obje…\",renderCall:fn,renderResult:fn}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Mark the active goal complete on…\",execute:fn,label:\"Complete Goal\",name:\"complete_goal\",parameters:{additionalProperties:false,properties:{evidence:{2}},type:\"object\"},promptSnippet:\"Use complete_goal to mark the cu…\",renderCall:fn,renderResult:fn}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Pause the active goal only when …\",execute:fn,label:\"Pause Goal\",name:\"pause_goal\",parameters:{additionalProperties:false,properties:{reason:{2}},required:[\"reason\"],type:\"object\"},promptSnippet:\"Use pause_goal only when the use…\",renderCall:fn,renderResult:fn}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Update work items and structured…\",execute:fn,label:\"Update Goal Work Graph\",name:\"update_goal_graph\",parameters:{additionalProperties:false,properties:{attempt:{4},blockers:{3},workItems:{3}},type:\"object\"},promptSnippet:\"Use update_goal_graph to record …\",renderCall:fn,renderResult:fn}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Update execution progress for th…\",execute:fn,label:\"Update Goal Progress\",name:\"update_goal_progress\",parameters:{additionalProperties:false,minProperties:1,properties:{blocked:{3},current:{2},done:{3},summary:{2}},type:\"object\"},promptSnippet:\"Use update_goal_progress to upda…\",renderCall:fn,renderResult:fn}"
+          ]
+        ],
+        [
+          "registerFlag",
+          [
+            "\"goal-continuation\"",
+            "{default:true,description:\"Enable or disable automatic 20-m…\",type:\"boolean\"}"
+          ]
+        ],
+        [
+          "registerFlag",
+          [
+            "\"goal-continuation-interval-minut…\"",
+            "{default:\"20\",description:\"Minutes between automatic active…\",type:\"string\"}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"before_agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"context\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_before_compact\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"input\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_settled\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_tree\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 12,
+      "package": "pi-tsien-live-session",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [
+        "set_session_title"
+      ],
+      "commands": [
+        "dashboard-release",
+        "live-session-reload",
+        "ls-fork",
+        "ls-navigate"
+      ],
+      "handlers": {
+        "agent_end": 1,
+        "agent_settled": 1,
+        "agent_start": 1,
+        "extension_ui": 1,
+        "extension_ui_notify": 1,
+        "input": 1,
+        "message_end": 1,
+        "message_start": 1,
+        "message_update": 1,
+        "model_select": 1,
+        "session_compact": 1,
+        "session_info_changed": 1,
+        "session_shutdown": 1,
+        "session_start": 1,
+        "session_tree": 1,
+        "thinking_level_select": 1,
+        "tool_execution_end": 1,
+        "tool_execution_start": 1,
+        "tool_execution_update": 1,
+        "turn_end": 1,
+        "turn_start": 1
+      },
+      "callCount": 26,
+      "calls": [
+        [
+          "registerTool",
+          [
+            "{description:\"Set a short natural-language tit…\",execute:fn,label:\"Set session title\",name:\"set_session_title\",parameters:{properties:{title:{4}},required:[\"title\"],type:\"object\"},promptSnippet:\"Set the current session's short …\"}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"dashboard-release\"",
+            "{description:\"立即释放 Dashboard 对当前 session 的强控制权…\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"live-session-reload\"",
+            "{description:\"通过 live-session 触发 reload（重载 ext…\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"ls-navigate\"",
+            "{description:\"切换到会话树的指定节点（pi-dashboard 图谱页调用）\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"ls-fork\"",
+            "{description:\"从会话树的指定节点分叉出新会话（pi-dashboard 图谱页…\",handler:fn}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_info_changed\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_tree\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_settled\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_compact\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"turn_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"turn_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_update\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_update\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"model_select\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"thinking_level_select\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"extension_ui\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"extension_ui_notify\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"input\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 13,
+      "package": "pi-tsien-memory",
+      "path": "src/extension/index.ts",
+      "status": "ok",
+      "tools": [
+        "memory_doctor",
+        "memory_forget",
+        "memory_promote_dismiss",
+        "memory_promote_preview",
+        "memory_remember",
+        "memory_review",
+        "memory_search",
+        "memory_undo",
+        "memory_update",
+        "memory_verify_application"
+      ],
+      "commands": [
+        "memory"
+      ],
+      "handlers": {
+        "agent_end": 1,
+        "agent_settled": 1,
+        "before_agent_start": 1,
+        "context": 1,
+        "input": 1,
+        "session_before_compact": 1,
+        "session_shutdown": 1,
+        "session_start": 1,
+        "tool_result": 1
+      },
+      "callCount": 20,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"input\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"before_agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"context\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_result\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_settled\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_before_compact\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{approval:\"read\",description:\"Search historical user preferenc…\",execute:fn,label:\"Memory Search\",name:\"memory_search\",parameters:{additionalProperties:false,properties:{limit:{3},query:{2},scope:{1},statuses:{2}},required:[\"query\"],type:\"object\"},promptSnippet:\"Search long-term memory without …\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{approval:\"write\",description:\"Persist an explicit user prefere…\",execute:fn,label:\"Remember\",name:\"memory_remember\",parameters:{additionalProperties:false,properties:{content:{2},scope:{1}},required:[\"content\"],type:\"object\"},promptSnippet:\"Save an explicit memory with sco…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{approval:\"write\",description:\"Replace a uniquely identified me…\",execute:fn,label:\"Update Memory\",name:\"memory_update\",parameters:{additionalProperties:false,properties:{replacement:{2},target:{2}},required:[\"target\",\"replacement\"],type:\"object\"},promptSnippet:\"Correct one existing memory with…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{approval:\"write\",description:\"Forget memory content and all ma…\",execute:fn,label:\"Forget Memory\",name:\"memory_forget\",parameters:{additionalProperties:false,properties:{confirmationToken:{2},target:{2}},required:[\"target\"],type:\"object\"},promptSnippet:\"Preview and then irreversibly fo…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{approval:\"write\",description:\"List, accept, or reject candidat…\",execute:fn,label:\"Review Memory Candidates\",name:\"memory_review\",parameters:{additionalProperties:false,properties:{action:{1},target:{1}},required:[\"action\"],type:\"object\"},promptSnippet:\"Review candidate memories\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{approval:\"write\",description:\"Undo a recent create, update, ac…\",execute:fn,label:\"Undo Memory Mutation\",name:\"memory_undo\",parameters:{additionalProperties:false,properties:{receiptId:{2}},required:[\"receiptId\"],type:\"object\"},promptSnippet:\"Undo the latest reversible Memor…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{approval:\"write\",description:\"Record a user-confirmed successf…\",execute:fn,label:\"Verify Memory Application\",name:\"memory_verify_application\",parameters:{additionalProperties:false,properties:{target:{2},taskKey:{2}},required:[\"target\",\"taskKey\"],type:\"object\"}}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{approval:\"write\",description:\"Generate a local JSON/Markdown p…\",execute:fn,label:\"Promotion Preview\",name:\"memory_promote_preview\",parameters:{additionalProperties:false,properties:{target:{2}},required:[\"target\"],type:\"object\"},promptSnippet:\"Preview a privacy-reviewed knowl…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{approval:\"write\",description:\"Dismiss or snooze a local promot…\",execute:fn,label:\"Dismiss Promotion\",name:\"memory_promote_dismiss\",parameters:{additionalProperties:false,properties:{proposalId:{2},snoozeUntil:{2}},required:[\"proposalId\"],type:\"object\"}}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{approval:\"read\",description:\"Check local Memory SQLite, FTS5,…\",execute:fn,label:\"Memory Doctor\",name:\"memory_doctor\",parameters:{additionalProperties:false,properties:{repairIndex:{2}},required:[],type:\"object\"},promptSnippet:\"Diagnose local memory storage\"}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"memory\"",
+            "{description:\"Inspect local memory; /memory ad…\",handler:fn}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 14,
+      "package": "pi-tsien-metrics-sidebar",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [
+        "metrics-sidebar"
+      ],
+      "handlers": {
+        "message_end": 1,
+        "session_shutdown": 1,
+        "session_start": 1,
+        "session_tree": 1
+      },
+      "callCount": 6,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_tree\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerShortcut",
+          [
+            "\"ctrl+alt+m\"",
+            "{description:\"打开或关闭主会话缓存指标弹窗\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"metrics-sidebar\"",
+            "{description:\"显示主会话 Prompt 缓存指标弹窗\",handler:fn}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 15,
+      "package": "pi-tsien-code-mode",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [
+        "run_code"
+      ],
+      "commands": [],
+      "handlers": {
+        "agent_settled": 1,
+        "before_agent_start": 1,
+        "message_end": 1,
+        "model_select": 1,
+        "session_shutdown": 1,
+        "session_start": 1
+      },
+      "callCount": 7,
+      "calls": [
+        [
+          "registerTool",
+          [
+            "{description:\"Run one TypeScript program that …\",execute:fn,executionMode:\"sequential\",label:\"Code Mode\",name:\"run_code\",parameters:{additionalProperties:false,properties:{code:{2},description:{2},resultContract:{3}},required:[\"code\",\"description\"],type:\"object\"},promptSnippet:\"默认首选：只要任务需要多次工具调用、循环、分支、并行、批量读取、…\"}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"before_agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"model_select\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_settled\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 16,
+      "package": "pi-tsien-running-commands",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [
+        "background_command_cancel",
+        "background_command_output",
+        "background_command_start",
+        "background_command_status"
+      ],
+      "commands": [],
+      "handlers": {
+        "session_shutdown": 1,
+        "session_start": 1,
+        "tool_execution_end": 1,
+        "tool_execution_start": 1,
+        "tool_execution_update": 1
+      },
+      "callCount": 9,
+      "calls": [
+        [
+          "registerTool",
+          [
+            "{description:\"Start a user-requested Bash comm…\",execute:fn,executionMode:\"parallel\",label:\"Start background command\",name:\"background_command_start\",parameters:{additionalProperties:false,properties:{command:{3},timeout:{3},title:{3}},required:[\"command\"],type:\"object\"},promptSnippet:\"Start a requested Bash command i…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Return the current state and met…\",execute:fn,executionMode:\"parallel\",label:\"Background command status\",name:\"background_command_status\",parameters:{additionalProperties:false,properties:{taskId:{3}},required:[\"taskId\"],type:\"object\"},promptSnippet:\"Inspect one current-Session back…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Read a bounded in-memory output …\",execute:fn,executionMode:\"parallel\",label:\"Background command output\",name:\"background_command_output\",parameters:{additionalProperties:false,properties:{tailLines:{4},taskId:{3}},required:[\"taskId\"],type:\"object\"},promptSnippet:\"Read a bounded output tail from …\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Cancel one current-Session backg…\",execute:fn,executionMode:\"parallel\",label:\"Cancel background command\",name:\"background_command_cancel\",parameters:{additionalProperties:false,properties:{taskId:{3}},required:[\"taskId\"],type:\"object\"},promptSnippet:\"Cancel one current-Session backg…\"}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_update\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 17,
+      "package": "pi-tsien-schedule",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [
+        "schedule"
+      ],
+      "commands": [
+        "schedule"
+      ],
+      "handlers": {
+        "session_shutdown": 1,
+        "session_start": 1
+      },
+      "callCount": 4,
+      "calls": [
+        [
+          "registerTool",
+          [
+            "{description:\"Create, list, or cancel current-…\",execute:fn,label:\"Schedule\",name:\"schedule\",parameters:{properties:{action:{2},delayMinutes:{2},id:{2},instruction:{2},intervalMinutes:{2},title:{2}},required:[\"action\"],type:\"object\"},promptSnippet:\"Proactively schedule current-ses…\"}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"schedule\"",
+            "{description:\"管理当前会话定时任务：in 30m <指令> | every 3…\",handler:fn}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 18,
+      "package": "pi-tsien-session-aliases",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [
+        "clear",
+        "exit"
+      ],
+      "handlers": {},
+      "callCount": 2,
+      "calls": [
+        [
+          "registerCommand",
+          [
+            "\"clear\"",
+            "{description:\"Start a fresh session\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"exit\"",
+            "{description:\"Quit pi\",handler:fn}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 19,
+      "package": "pi-tsien-sidebar",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [
+        "sidebar"
+      ],
+      "handlers": {
+        "before_agent_start": 1,
+        "context": 1,
+        "message_end": 1,
+        "session_shutdown": 1,
+        "session_start": 1
+      },
+      "callCount": 7,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"before_agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"context\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerShortcut",
+          [
+            "\"ctrl+alt+s\"",
+            "{description:\"显示或隐藏当前会话信息侧栏\",handler:fn}"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"sidebar\"",
+            "{description:\"显示、隐藏、关闭或切换当前会话信息侧栏\",handler:fn}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 20,
+      "package": "pi-tsien-subagent-workbench",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [
+        "subagent_cancel",
+        "subagent_results",
+        "subagent_start",
+        "subagent_workflow",
+        "subagent_workflow_control"
+      ],
+      "commands": [
+        "subagent-workbench"
+      ],
+      "handlers": {
+        "session_shutdown": 1,
+        "session_start": 1
+      },
+      "callCount": 8,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Run a bounded process-isolated s…\",execute:fn,executionMode:\"parallel\",label:\"Subagent Workbench\",name:\"subagent_start\",parameters:{properties:{background:{2},context:{2},cwd:{2},label:{2},model:{3},task:{3},thinking:{1}},required:[\"task\"],type:\"object\"},promptSnippet:\"Delegate bounded independent wor…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Run a recoverable single task, s…\",execute:fn,executionMode:\"parallel\",label:\"Subagent Workflow\",name:\"subagent_workflow\",parameters:{properties:{background:{2},dryRun:{2},javascript:{4},label:{1},name:{3},parameters:{3},record:{2},saveAs:{3},stages:{4},task:{3}},type:\"object\"},promptSnippet:\"Run recoverable single-task or s…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Pause or resume a running workfl…\",execute:fn,executionMode:\"sequential\",label:\"Control Subagent Workflow\",name:\"subagent_workflow_control\",parameters:{properties:{action:{1},taskKey:{3},workId:{2}},required:[\"workId\",\"action\"],type:\"object\"},promptSnippet:\"Pause, resume, retry a workflow,…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Get status or results for subage…\",execute:fn,executionMode:\"sequential\",label:\"Subagent Workbench Results\",name:\"subagent_results\",parameters:{properties:{includeOutput:{1},mode:{1},timeoutMs:{3},waitFor:{1},workIds:{4}},type:\"object\"},promptSnippet:\"Inspect or collect background su…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Best-effort cancel queued, runni…\",execute:fn,executionMode:\"sequential\",label:\"Cancel Subagent Workbench Jobs\",name:\"subagent_cancel\",parameters:{properties:{reason:{1},workIds:{4}},required:[\"workIds\"],type:\"object\"},promptSnippet:\"Cancel background subagent jobs …\"}"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"subagent-workbench\"",
+            "{description:\"Open or control the Subagent Con…\",handler:fn}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 21,
+      "package": "pi-tsien-usage-analytics",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [
+        "usage"
+      ],
+      "handlers": {
+        "agent_start": 1,
+        "before_agent_start": 1,
+        "input": 1,
+        "resources_discover": 1,
+        "session_shutdown": 1,
+        "session_start": 1,
+        "tool_execution_end": 1,
+        "tool_execution_start": 1
+      },
+      "callCount": 9,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"resources_discover\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"input\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"before_agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"usage\"",
+            "{description:\"查看本地 Tool / Skill 使用统计\",handler:fn}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 22,
+      "package": "pi-tsien-prompt-inspector",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [
+        "prompt"
+      ],
+      "handlers": {
+        "before_provider_request": 1
+      },
+      "callCount": 2,
+      "calls": [
+        [
+          "on",
+          [
+            "\"before_provider_request\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"prompt\"",
+            "{description:\"查看当前输入给大模型的完整 prompt（系统提示/skills…\",handler:fn}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 23,
+      "package": "pi-tsien-observation-pack",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [
+        "obs-prune"
+      ],
+      "handlers": {
+        "context": 1,
+        "session_start": 1
+      },
+      "callCount": 3,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"context\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"obs-prune\"",
+            "{description:\"列出或清理过期的 ObservationPack 归档（默认 d…\",handler:fn}"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 24,
+      "package": "pi-tsien-trajectory-recorder",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [],
+      "commands": [],
+      "handlers": {
+        "after_provider_response": 1,
+        "agent_end": 1,
+        "agent_settled": 1,
+        "agent_start": 1,
+        "before_agent_start": 1,
+        "before_provider_headers": 1,
+        "before_provider_request": 1,
+        "context": 1,
+        "input": 1,
+        "message_end": 1,
+        "message_start": 1,
+        "message_update": 1,
+        "model_select": 1,
+        "session_before_compact": 1,
+        "session_compact": 1,
+        "session_info_changed": 1,
+        "session_shutdown": 1,
+        "session_start": 1,
+        "session_tree": 1,
+        "thinking_level_select": 1,
+        "tool_call": 1,
+        "tool_execution_end": 1,
+        "tool_execution_start": 1,
+        "tool_execution_update": 1,
+        "tool_result": 1,
+        "turn_end": 1,
+        "turn_start": 1,
+        "user_bash": 1
+      },
+      "callCount": 28,
+      "calls": [
+        [
+          "on",
+          [
+            "\"session_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_info_changed\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_shutdown\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"input\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"before_agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"agent_settled\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"turn_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"turn_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"context\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"before_provider_headers\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"before_provider_request\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"after_provider_response\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"message_update\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_start\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_call\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_update\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_result\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"tool_execution_end\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"model_select\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"thinking_level_select\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"user_bash\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_before_compact\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_compact\"",
+            "fn"
+          ]
+        ],
+        [
+          "on",
+          [
+            "\"session_tree\"",
+            "fn"
+          ]
+        ]
+      ]
+    },
+    {
+      "index": 25,
+      "package": "pi-tsien-capability",
+      "path": "src/index.ts",
+      "status": "ok",
+      "tools": [
+        "capability_ls",
+        "capability_run"
+      ],
+      "commands": [
+        "capability"
+      ],
+      "handlers": {
+        "resources_discover": 1
+      },
+      "callCount": 4,
+      "calls": [
+        [
+          "on",
+          [
+            "\"resources_discover\"",
+            "fn"
+          ]
+        ],
+        [
+          "registerCommand",
+          [
+            "\"capability\"",
+            "{description:\"管理能力：/capability [ls | promote <…\",handler:fn}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"List the reusable capabilities a…\",execute:fn,label:\"List Capabilities\",name:\"capability_ls\",parameters:{properties:{},type:\"object\"},promptSnippet:\"Use capability_ls to see which r…\"}"
+          ]
+        ],
+        [
+          "registerTool",
+          [
+            "{description:\"Run a capability's code implemen…\",execute:fn,label:\"Run Capability\",name:\"capability_run\",parameters:{properties:{input:{1},name:{2}},required:[\"name\",\"input\"],type:\"object\"},promptSnippet:\"Use capability_run to execute a …\"}"
+          ]
+        ]
+      ]
+    }
+  ]
+}

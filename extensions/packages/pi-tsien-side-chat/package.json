@@ -1,0 +1,38 @@
+{
+  "name": "pi-tsien-side-chat",
+  "version": "0.1.2",
+  "description": "Side chat: ask a question without derailing the main session.",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=0.84.2 <1.0.0 || ^0.85.1-tsien.1"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tsiendragon/pi-tsien-extension.git",
+    "directory": "packages/pi-tsien-side-chat"
+  },
+  "homepage": "https://github.com/tsiendragon/pi-tsien-extension/tree/main/packages/pi-tsien-side-chat#readme",
+  "author": "tsiendragon",
+  "keywords": [
+    "pi-coding-agent",
+    "pi-extension",
+    "pi-package"
+  ],
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

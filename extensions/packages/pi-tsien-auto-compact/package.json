@@ -1,0 +1,41 @@
+{
+  "name": "pi-tsien-auto-compact",
+  "version": "0.1.1",
+  "description": "Auto-compaction trigger policy: one shared resolver for the trigger and every status line, plus the agent-callable compact_context tool.",
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=0.84.2 <1.0.0 || ^0.85.1-tsien.1"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "pi-tsien-shared": "^0.1.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tsiendragon/pi-tsien-extension.git",
+    "directory": "packages/pi-tsien-auto-compact"
+  },
+  "homepage": "https://github.com/tsiendragon/pi-tsien-extension/tree/main/packages/pi-tsien-auto-compact#readme",
+  "author": "tsiendragon",
+  "keywords": [
+    "pi-coding-agent",
+    "pi-extension",
+    "pi-package"
+  ],
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}
