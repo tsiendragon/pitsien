@@ -72,7 +72,6 @@ export type {
 	EntryRenderOptions,
 	ExecOptions,
 	ExecResult,
-	ExecuteToolHandler,
 	ExecuteToolOptions,
 	Extension,
 	ExtensionActions,
