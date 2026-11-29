@@ -95,6 +95,9 @@ Everything below is a re-run of the committed tree, not a plan:
 | `npm run check` on the work tree after bootstrap | exit 0, 2792 log lines, dashboard backend 999 passed / 1 skipped |
 | `npm run check` on the fresh clone after bootstrap | exit 0, same passes |
 | Clean clone **before** the SPA build was added | `npm run check` exit 1, 2 dashboard backend tests failed (`expected 404 to be 200`) |
+| `npm run bootstrap:model-data` with `dist/providers/data` deliberately drifted | exit 0; mirrored the pinned `src`, `src` and `dist` both `099f4811…`, `diff -r` clean (43/43 files) |
+| `npm run bootstrap:model-data` with `dist/providers/data` renamed away | exit 0; hydrated/validated `src`, no `dist` created |
+| `npm run bootstrap:model-data -- --force` with a one-file `dist` | exit 0; re-hydrated from the cached pin and re-mirrored, `src` == `dist` |
 | `npm run bootstrap` on a clone of the final commit | exit 0, nothing skipped (all four installs, SPA build, catalog download) |
 | `npm run bootstrap` again on that clone | exit 0, all six steps skipped |
 | `npm run check` on that clone | exit 0 |
@@ -122,31 +125,45 @@ package. So without the re-pin, CI would ship a package whose model data disagre
 type-checked shards. Measured on 2026-11-29: full `npm run build` exit 0, after which
 `src/providers/data` and `dist/providers/data` both differed from the pin in the same 13 files.
 
+Because the re-pin hydrates `src/` and then mirrors it into an existing `dist/providers/data`, the
+tarball packed later in the same job carries the pinned bytes too — no extra `build:offline` run is
+needed. The step stays safe to run before any build: with no `dist/` it hydrates and validates only.
+
 Re-pinning also restores the tree for the subsequent `npm run check`, whose `tsc --noEmit` is the
 step that actually catches the drift (`packages/ai/test/baseten-models.test.ts(18,30): error TS2345`
 with live data, 0 errors with pinned data).
 
-### Known gap: the re-pin does not refresh `dist/` (blocker, not fixed here)
+### The re-pin also refreshes `dist/`
 
-`bootstrap:model-data` runs `hydrate-model-catalog.ts`, which only stages and replaces
-`packages/ai/src/providers/data`. The `dist/providers/data` that `npm run build` already copied from
-the *live* catalog is left untouched, so in the current CI order the **packed tarball can still carry
-drifted model data** even though the tree and the type check are clean again.
+`bootstrap:model-data` runs `hydrate-model-catalog.ts`, which stages and replaces
+`packages/ai/src/providers/data`. `npm run build` has already copied its *live* regeneration into
+`packages/ai/dist/providers/data`, and `packages/ai`'s `files` is `["dist"]`, so the tarball is
+packed from `dist/`. Re-pinning only `src/` would therefore restore the type check while leaving
+the published data drifted.
 
-Measured on the work tree after a failed-in-`tsc` `npm --prefix packages/ai run build` followed by
-`npm run bootstrap:model-data`:
+`ensureModelData()` closes that gap once the source is pinned (both on a fresh hydrate and on the
+skip path, so a `dist/` left over from an earlier build is repaired too):
+
+- if `packages/ai/dist/providers/data` does not exist, nothing happens and the step says so — a
+  checkout that has not run `npm run build` has no output tree to keep in step, and bootstrap never
+  invents one;
+- if it exists, it is deleted and replaced with a recursive copy of the pinned `src/providers/data`
+  (the same content `build:offline`'s `package-files.mjs copy` produces), then both directories are
+  hashed with the same sorted-name digest and compared. A mismatch aborts the step instead of
+  leaving a half-copied directory behind.
+
+Measured on the work tree with `dist/providers/data` deliberately drifted (two files replaced with
+junk, 43 JSON files each side):
 
 ```
-src/providers/data   099f481166580b48   <- pinned, matches .artifacts/bootstrap/model-data.json
-dist/providers/data  78eef67ae26244bb   <- still the live regeneration (44/44 files differ)
+before  src 099f48116658  dist 1a5de030c220
+$ npm run bootstrap:model-data
+        model data: mirrored src/providers/data into dist/providers/data (digest 099f48116658)
+after   src 099f48116658  dist 099f48116658   `diff -r` reports no differences
 ```
 
-So the mitigation is partial: the `npm run check` that follows is correct, and `npm pack` of a fresh
-`dist` from a later build is correct, but `dist/` inside the same job is stale. The minimal fix is to
-re-copy `src/providers/data` into `dist/providers/data` (i.e. the `package-files.mjs copy` step of
-`build:offline`) after hydration, or to have CI run `npm run build:offline` after the re-pin. That
-changes the bootstrap contract beyond this task's scope, so it is recorded as a blocker instead of
-being patched here.
+The step is content-addressed, so the CI order below is still correct with or without a build,
+and the re-pin is idempotent: running it twice mirrors the same bytes and reports the same digest.
 
 ### Offline and Nix parity
 

@@ -19,7 +19,10 @@
  *    `nix/model-catalog.json`, verified against the pin's sha256, then validate it with the package's
  *    own `check:model-data`. The pinned catalog is used instead of `npm run generate:models` because
  *    it is the snapshot the committed `*.models.ts` shards were generated from: the live catalog
- *    drifts from them and the drift fails the root type check.
+ *    drifts from them and the drift fails the root type check. If `packages/ai/dist/providers/data`
+ *    already exists (the package was built), the same pinned files are mirrored into it and both
+ *    digests are compared, so the packed tarball cannot carry live-generated data either. The
+ *    `dist` copy is never created from scratch.
  *
  * The script is idempotent: an install whose lockfile is unchanged since the last successful run is
  * skipped, and model data already believed to come from the pinned catalog is left alone. Run it as
@@ -43,7 +46,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { componentProjects } from "./component-deps.mjs";
@@ -240,6 +243,15 @@ function runAiScript(script, extraArgs, env, { quiet = false } = {}) {
 /** The provider data directory that .gitignore excludes and every `*.models.ts` shard imports. */
 const modelDataDir = join(repoRoot, "packages", "ai", "src", "providers", "data");
 
+/**
+ * The build output `packages/ai`'s `build:offline` copies the provider data into and `npm pack` ships.
+ *
+ * It only exists once the package has been built. Bootstrap never creates it: a checkout that has
+ * not run `npm run build` has no `dist` to keep in step, and inventing one would hand `tsc`/
+ * `npm pack` a half-populated output tree.
+ */
+const distModelDataDir = join(repoRoot, "packages", "ai", "dist", "providers", "data");
+
 /** Directory holding everything this script caches or remembers; `.gitignore` excludes `.artifacts/`. */
 const bootstrapStateDir = join(repoRoot, ".artifacts", "bootstrap");
 
@@ -274,6 +286,33 @@ function directoryDigest(directory) {
 		hash.update(name).update("\0").update(readFileSync(join(directory, name))).update("\0");
 	}
 	return hash.digest("hex");
+}
+
+/**
+ * Mirror the pinned `src/providers/data` into `dist/providers/data` when the package has been built.
+ *
+ * `packages/ai`'s `build` runs `generate-models` (live catalog) before `build:offline` copies
+ * `src/providers/data` into `dist/providers`, and `files: ["dist"]` means that copy is what gets
+ * packed. CI's order is `build` and then `bootstrap:model-data`, so re-pinning only `src` used to
+ * leave a drifted `dist` inside the same job. Copying here makes the packed data pinned again.
+ *
+ * Nothing is created when `dist/providers/data` is absent: the package simply has not been built,
+ * and a later `npm run build` copies from the now-pinned `src`. When it is present, the copy is
+ * verified by digest so a silent partial copy cannot pass as success.
+ */
+function syncDistModelData() {
+	if (!existsSync(distModelDataDir)) {
+		log("model data: packages/ai/dist/providers/data absent (package not built), nothing to mirror");
+		return;
+	}
+	const expected = directoryDigest(modelDataDir);
+	rmSync(distModelDataDir, { recursive: true, force: true });
+	cpSync(modelDataDir, distModelDataDir, { recursive: true });
+	const actual = directoryDigest(distModelDataDir);
+	if (actual !== expected) {
+		throw new Error(`dist/providers/data digest ${actual} does not match src/providers/data ${expected}`);
+	}
+	log(`model data: mirrored src/providers/data into dist/providers/data (digest ${actual.slice(0, 12)})`);
 }
 
 /** Remembers which catalog revision produced the current model data. */
@@ -357,6 +396,9 @@ async function ensureModelData(force) {
 
 	if (!force && current !== undefined && marker?.revision === revision && marker.digest === current) {
 		log(`model data: already hydrated from the pinned catalog (${revision.slice(7, 19)}), skipping`);
+		// The source is pinned, but a `dist/` left over from an earlier `npm run build` may still
+		// hold live-generated data. Re-sync it here so the skip path is as safe as a fresh hydrate.
+		syncDistModelData();
 		return;
 	}
 	if (!force && current !== undefined) {
@@ -377,6 +419,7 @@ async function ensureModelData(force) {
 	if (!modelDataValid(env)) throw new Error("model data validation failed after hydration");
 	writeModelDataMarker(revision, directoryDigest(modelDataDir));
 	log("model data: hydrated from the pinned catalog and validated");
+	syncDistModelData();
 }
 
 async function main() {
