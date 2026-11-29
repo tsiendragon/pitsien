@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>任务页 v2 · 完整 mock（清单 + 详情·时间线为主）</title>
+<style>
+  /* ====== 主题令牌（取自 frontend/src/themes/dark.css / light.css） ====== */
+  :root[data-theme="dark"]{
+    --bg:#12141a;--bg-accent:#14161d;--bg-elevated:#1a1d25;--bg-hover:#262a35;
+    --card:#181b22;--text:#e4e4e7;--text-strong:#fafafa;--muted:#a1a1aa;--muted-strong:#8b8b96;
+    --border:#27272a;--border-strong:#3f3f46;
+    --accent:#7aa2f7;--accent-subtle:rgba(122,162,247,.15);
+    --ok:#2dd4bf;--ok-subtle:rgba(45,212,191,.14);
+    --warn:#e8c547;--warn-subtle:rgba(232,197,71,.14);
+    --danger:#f07178;--danger-subtle:rgba(240,113,120,.14);
+    --info:#3b82f6;--info-subtle:rgba(59,130,246,.14);
+    --shadow-sm:0 1px 2px rgba(0,0,0,.35);
+  }
+  :root[data-theme="light"]{
+    --bg:#fafafa;--bg-accent:#f5f5f5;--bg-elevated:#ffffff;--bg-hover:#f0f0f0;
+    --card:#ffffff;--text:#3f3f46;--text-strong:#18181b;--muted:#71717a;--muted-strong:#52525b;
+    --border:#e4e4e7;--border-strong:#d4d4d8;
+    --accent:#1d5aaf;--accent-subtle:rgba(29,90,175,.12);
+    --ok:#11695e;--ok-subtle:rgba(17,105,94,.1);
+    --warn:#935b06;--warn-subtle:rgba(147,91,6,.1);
+    --danger:#c8196a;--danger-subtle:rgba(200,25,106,.1);
+    --info:#2563eb;--info-subtle:rgba(37,99,235,.1);
+    --shadow-sm:0 1px 2px rgba(16,24,40,.06);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font:400 14px/1.55 'Inter',-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;
+       letter-spacing:-.01em}
+  .mono{font-family:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace}
+  a{color:inherit}
+  ::-webkit-scrollbar{height:10px;width:10px}
+  ::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:8px}
+
+  /* ====== 应用外壳 ====== */
+  .app{display:flex;min-height:100vh}
+  .sidebar{width:196px;flex:0 0 196px;border-right:1px solid var(--border);background:var(--bg);
+           padding:14px 10px;display:flex;flex-direction:column;gap:2px}
+  .brand{display:flex;align-items:center;gap:8px;padding:4px 6px 12px;font-size:13px;font-weight:700;color:var(--text-strong)}
+  .brand .dot-logo{width:22px;height:22px;border-radius:7px;background:linear-gradient(135deg,var(--accent),var(--info))}
+  .nav-item{display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:7px;font-size:13px;color:var(--muted);cursor:pointer}
+  .nav-item:hover{background:var(--bg-hover);color:var(--text)}
+  .nav-item.active{background:var(--accent-subtle);color:var(--accent);font-weight:600}
+  .nav-ico{width:14px;text-align:center;opacity:.9}
+  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .topbar{display:flex;align-items:center;gap:10px;padding:12px 22px;border-bottom:1px solid var(--border)}
+  .tabs{display:flex;gap:4px;background:var(--bg-accent);border:1px solid var(--border);border-radius:9px;padding:3px}
+  .tab{font-size:12.5px;padding:5px 12px;border-radius:7px;color:var(--muted);cursor:pointer}
+  .tab.active{background:var(--card);color:var(--text-strong);font-weight:600;box-shadow:var(--shadow-sm)}
+  .spacer{flex:1}
+  .btn{font-size:12px;padding:5px 10px;border-radius:7px;border:1px solid var(--border);
+       background:var(--bg-elevated);color:var(--text);cursor:pointer}
+  .btn:hover{border-color:var(--border-strong)}
+  .btn.primary{border-color:var(--accent);color:var(--accent)}
+
+  .screen{padding:18px 22px 60px;display:none}
+  .screen.on{display:block}
+  .toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+  .chip{font-size:10px;padding:2px 6px;border-radius:4px;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
+  .chip.kind{background:var(--accent-subtle);color:var(--accent)}
+  .chip.provider{background:var(--bg-elevated);color:var(--muted);border:1px solid var(--border)}
+  .chip.phase{background:var(--bg-elevated);color:var(--muted-strong);border:1px solid var(--border)}
+  .chip.jira{color:var(--info);border:1px solid color-mix(in srgb, var(--info) 40%, transparent);text-decoration:none}
+  .chip.jira:hover{background:var(--info-subtle)}
+  .jdot{width:6px;height:6px;border-radius:999px;display:inline-block}
+  .jdot.todo{background:var(--muted)}
+  .jdot.doing{background:var(--info)}
+  .jdot.done{background:var(--ok)}
+  .chip.drift{background:var(--warn-subtle);color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 45%,transparent)}
+  .filter{font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid var(--border);
+          background:var(--bg-elevated);color:var(--muted);cursor:pointer}
+  .filter.on{border-color:var(--accent);color:var(--accent);background:var(--accent-subtle);font-weight:600}
+  .selectlike{font-size:12px;padding:4px 10px;border-radius:7px;border:1px solid var(--border);
+              background:var(--bg-elevated);color:var(--text);cursor:pointer}
+
+  /* ====== 泳道 + 卡片 ====== */
+  .lanes{display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap}
+  .lane{width:352px;flex:0 0 352px;background:var(--bg-accent);border:1px solid var(--border);border-radius:12px;padding:10px}
+  .lane-head{display:flex;align-items:center;gap:8px;padding:2px 4px 10px;font-size:11px;
+             letter-spacing:.06em;text-transform:uppercase;color:var(--text-strong);font-weight:600}
+  .lane-count{color:var(--muted-strong);font-weight:400}
+  .card{position:relative;background:var(--card);border:1px solid var(--border);border-radius:9px;
+        padding:11px 12px 11px 15px;margin-bottom:8px;cursor:pointer;transition:border-color .12s,box-shadow .12s;overflow:hidden}
+  .card:last-child{margin-bottom:0}
+  .card:hover{border-color:var(--border-strong);box-shadow:var(--shadow-sm)}
+  .card::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--muted)}
+  .card.doing::before{background:var(--accent)}
+  .card.done::before{background:var(--ok)}
+  .card.paused::before{background:var(--warn)}
+  .row1{display:flex;align-items:center;gap:7px;min-width:0}
+  .cid{font-size:11px;color:var(--accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .prio{font-size:10px;color:var(--warn);font-weight:600}
+  .star{margin-left:auto;font-size:11px;color:var(--muted);flex:0 0 auto}
+  .quick{display:flex;gap:2px;margin-left:auto;opacity:0;transition:opacity .12s}
+  .card:hover .quick{opacity:1}
+  .card:hover .star{display:none}
+  .qbtn{font-size:10px;padding:1px 6px;border-radius:5px;border:1px solid var(--border);
+        background:var(--bg-elevated);color:var(--muted);text-decoration:none;cursor:pointer}
+  .qbtn:hover{color:var(--accent);border-color:var(--accent)}
+  .ctitle{font-size:13px;color:var(--text-strong);margin-top:5px;line-height:1.45;
+          display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .meta{display:flex;align-items:center;gap:6px;margin-top:7px;flex-wrap:wrap}
+  .rel{font-size:10px;color:var(--muted-strong);margin-left:auto}
+  .barwrap{display:flex;align-items:center;gap:7px;margin-top:8px}
+  .bar{flex:1;height:4px;border-radius:99px;background:var(--bg-hover);overflow:hidden}
+  .bar > i{display:block;height:100%;background:var(--ok);border-radius:99px}
+  .bar.accent > i{background:var(--accent)}
+  .barlabel{font-size:10px;color:var(--muted-strong);white-space:nowrap}
+
+  /* ====== 详情页 ====== */
+  .dhead{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin-bottom:14px}
+  .dhead .idline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .status{font-size:10px;padding:2px 7px;border-radius:5px;border:1px solid var(--border-strong);color:var(--text)}
+  .status.doing{border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--accent);background:var(--accent-subtle)}
+  .status.done{border-color:color-mix(in srgb,var(--ok) 45%,transparent);color:var(--ok);background:var(--ok-subtle)}
+  .h1{font-size:16px;font-weight:600;color:var(--text-strong);margin:7px 0 0;line-height:1.4}
+  .hbar{display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap}
+  .grid2{display:grid;grid-template-columns:minmax(0,1fr) 344px;gap:14px;align-items:start}
+  @media (max-width:1180px){.grid2{grid-template-columns:minmax(0,1fr)}}
+  .panel{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin-bottom:12px}
+  .panel h2{font-size:12.5px;margin:0;color:var(--text-strong);font-weight:600}
+  .panel .sub{font-size:10.5px;color:var(--muted);margin-top:2px}
+  .panelhead{display:flex;align-items:flex-start;gap:10px;margin-bottom:12px}
+  .panelhead .cnt{font-size:10.5px;color:var(--muted);margin-top:3px}
+  .panelhead .more{margin-left:auto;font-size:11px;color:var(--accent);text-decoration:none;white-space:nowrap}
+  .panelhead .more:hover{text-decoration:underline}
+
+  /* 时间线（同 EventTimeline：日期列 + 竖轴 + 事件） */
+  .tl{margin-top:4px}
+  .tl-hint{font-size:10.5px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+  .tl-day{display:grid;grid-template-columns:92px 20px minmax(0,1fr);align-items:start}
+  .tl-date{text-align:right;padding:8px 8px 0 0;cursor:pointer}
+  .tl-date b{display:block;font-size:12px;color:var(--text-strong)}
+  .tl-date span{display:block;font-size:10px;color:var(--muted)}
+  .tl-axis{position:relative;align-self:stretch}
+  .tl-axis::before{content:'';position:absolute;left:7px;top:6px;bottom:-4px;width:2px;background:var(--border-strong);opacity:.6}
+  .tl-axis i{position:absolute;left:3px;top:12px;width:10px;height:10px;border-radius:999px;
+             border:2px solid var(--accent);background:var(--card)}
+  .tl-body{padding:6px 0 12px;min-width:0}
+  .ev{border:1px solid var(--border);border-radius:9px;padding:9px 11px;background:var(--card);margin-bottom:7px}
+  .ev:last-child{margin-bottom:0}
+  .ev.open{border-color:var(--border-strong)}
+  .ev-top{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+  .ev-t{font-size:12.5px;font-weight:600;color:var(--text-strong);cursor:pointer}
+  .ev-time{font-size:10px;color:var(--muted-strong);margin-left:auto;white-space:nowrap}
+  .ev-desc{font-size:12px;color:var(--text);margin-top:5px;line-height:1.6}
+  .ev-foot{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:10px;color:var(--muted);flex-wrap:wrap}
+  .thumb{width:54px;height:38px;border-radius:5px;border:1px solid var(--border);
+         background:linear-gradient(135deg,var(--bg-hover),var(--bg-elevated));display:grid;place-items:center;font-size:9px;color:var(--muted)}
+  .quote{border-left:2px solid var(--border-strong);padding-left:8px;color:var(--muted);font-size:11.5px;margin-top:6px}
+  .chip.type.progress{background:var(--accent-subtle);color:var(--accent)}
+  .chip.type.decision{background:var(--info-subtle);color:var(--info)}
+  .chip.type.blocked{background:var(--danger-subtle);color:var(--danger)}
+  .chip.type.reply{background:var(--bg-elevated);color:var(--muted);border:1px solid var(--border)}
+  .chip.type.result{background:var(--ok-subtle);color:var(--ok)}
+
+  /* 右侧属性 */
+  .kv{display:flex;gap:10px;padding:5px 0;font-size:12.5px}
+  .kv .k{width:68px;flex:0 0 68px;color:var(--muted)}
+  .kv .v{min-width:0;flex:1;color:var(--text);word-break:break-word}
+  .link{color:var(--accent);text-decoration:none;font-size:11.5px;font-family:'JetBrains Mono',ui-monospace,Menlo,monospace}
+  .link:hover{text-decoration:underline}
+  .statusgrid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+  .sbtn{display:flex;align-items:center;gap:7px;border:1px solid var(--border);background:var(--card);
+        border-radius:8px;padding:7px 9px;font-size:12px;color:var(--muted);cursor:pointer}
+  .sbtn .ic{width:18px;height:18px;border-radius:999px;display:grid;place-items:center;font-size:10px;background:var(--bg-elevated)}
+  .sbtn.cur{border-color:var(--accent);color:var(--accent);background:var(--accent-subtle);font-weight:600}
+  .sbtn.cur .ic{background:var(--accent-subtle);color:var(--accent)}
+  .sbtn.donecur{border-color:var(--ok);color:var(--ok);background:var(--ok-subtle)}
+  .sess{display:flex;align-items:center;gap:8px;padding:7px 9px;border:1px solid var(--border);
+        border-radius:7px;background:var(--bg-elevated);margin-bottom:6px;font-size:12px;cursor:pointer}
+  .sess:hover{background:var(--bg-hover)}
+  .sess .ld{width:6px;height:6px;border-radius:999px;flex:0 0 6px}
+  .ld.live{background:var(--ok);box-shadow:0 0 0 3px var(--ok-subtle)}
+  .ld.past{background:var(--muted)}
+  .sess .nm{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .sess .st{font-size:10px;color:var(--muted-strong)}
+  .planrow{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px}
+  .pill{font-size:11px;padding:3px 8px;border-radius:999px;border:1px solid var(--border);color:var(--muted);cursor:pointer}
+  .pill.on{border-color:var(--accent);color:var(--accent);background:var(--accent-subtle);font-weight:600}
+  .ta{width:100%;border:1px solid var(--border);background:var(--bg-elevated);border-radius:8px;
+      padding:8px 10px;font:inherit;font-size:12px;color:var(--text);resize:vertical;min-height:56px}
+  .dim{color:var(--muted);font-size:11.5px}
+
+  /* 说明区 */
+  table.props{border-collapse:collapse;font-size:12.5px;margin-top:8px;width:100%;max-width:1000px}
+  table.props th,table.props td{border:1px solid var(--border);padding:7px 10px;text-align:left;vertical-align:top}
+  table.props th{background:var(--bg-elevated);color:var(--text-strong);font-weight:600}
+  .tag{font-size:10px;padding:1px 6px;border-radius:4px;white-space:nowrap}
+  .tag.free{background:var(--ok-subtle);color:var(--ok)}
+  .tag.low{background:var(--accent-subtle);color:var(--accent)}
+  .tag.ext{background:var(--warn-subtle);color:var(--warn)}
+  .note{font-size:11.5px;color:var(--muted)}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin:6px 0 18px}
+  .legend b{color:var(--text)}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand"><span class="dot-logo"></span>Pi Dashboard</div>
+    <div class="nav-item"><span class="nav-ico">💬</span>Live 会话</div>
+    <div class="nav-item active"><span class="nav-ico">🗂</span>任务</div>
+    <div class="nav-item"><span class="nav-ico">🧭</span>工作监督</div>
+    <div class="nav-item"><span class="nav-ico">📜</span>事件流水账</div>
+    <div class="nav-item"><span class="nav-ico">🧠</span>记忆</div>
+    <div class="nav-item"><span class="nav-ico">⚙️</span>设置</div>
+  </aside>
+
+  <div class="main">
+    <div class="topbar">
+      <div class="tabs">
+        <div class="tab active" data-go="list">任务清单</div>
+        <div class="tab" data-go="detail">任务详情</div>
+      </div>
+      <span class="spacer"></span>
+      <span class="dim">mock · 数据取自 ~/repos/my-taskspace</span>
+      <button class="btn" id="theme">浅色 / 深色</button>
+    </div>
+
+    <!-- ============================ ① 任务清单 ============================ -->
+    <section class="screen on" id="screen-list">
+      <div class="toolbar">
+        <button class="filter on">全部</button>
+        <button class="filter">进行中</button>
+        <button class="filter">有 Jira</button>
+        <button class="filter">★ 聚焦</button>
+        <span class="spacer"></span>
+        <span class="selectlike">视图：泳道 ▾</span>
+        <span class="selectlike">排序：最近活动 ▾</span>
+      </div>
+
+      <div class="lanes">
+        <div class="lane">
+          <div class="lane-head">长期 <span class="lane-count">3</span></div>
+
+          <div class="card doing">
+            <div class="row1">
+              <span class="cid mono">PROJ-101</span>
+              <span class="prio">P1</span>
+              <span class="quick">
+                <a class="qbtn" href="https://example.atlassian.net/browse/PROJ-101" target="_blank" rel="noreferrer noopener">Jira ↗</a>
+                <span class="qbtn">▶ 起会话</span>
+              </span>
+              <span class="star">★</span>
+            </div>
+            <div class="ctitle">[DemoTeam][Doc] 7 国证件类型「整证件化」重梳理 — 单面→whole-document doc_type 管理</div>
+            <div class="meta">
+              <span class="chip kind">Epic</span>
+              <a class="chip jira" href="https://example.atlassian.net/browse/PROJ-101" target="_blank" rel="noreferrer noopener">
+                <i class="jdot doing"></i>Jira · Development ↗
+              </a>
+              <span class="rel">3 天前有记录</span>
+            </div>
+            <div class="barwrap">
+              <div class="bar"><i style="width:60%"></i></div>
+              <span class="barlabel">子任务 3/5</span>
+            </div>
+          </div>
+
+          <div class="card doing">
+            <div class="row1">
+              <span class="cid mono">global-passport-cardtype-v1</span>
+              <span class="quick">
+                <a class="qbtn" href="https://example.atlassian.net/browse/PROJ-102" target="_blank" rel="noreferrer noopener">Jira ↗</a>
+              </span>
+              <span class="star">☆</span>
+            </div>
+            <div class="ctitle">[DemoTeam][Doc] 全球护照类型覆盖（拉数据、聚类分型、回填 e2e 数据集、CardRepo 建新类型）</div>
+            <div class="meta">
+              <span class="chip kind">Epic</span>
+              <a class="chip jira" href="https://example.atlassian.net/browse/PROJ-102" target="_blank" rel="noreferrer noopener">
+                <i class="jdot doing"></i>Jira · Feasibility ↗
+              </a>
+              <span class="rel">昨天有记录</span>
+            </div>
+            <div class="barwrap">
+              <div class="bar accent"><i style="width:0%"></i></div>
+              <span class="barlabel">子任务 0/1</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row1">
+              <span class="cid mono">example-task-fusion</span>
+              <span class="star">☆</span>
+            </div>
+            <div class="ctitle">[DemoTeam][Doc] Card Router 多模态优化（轻量 OCR 文字+布局，EU/US 存量数据）</div>
+            <div class="meta">
+              <span class="chip kind">Epic</span>
+              <span class="chip phase">无 Jira</span>
+              <span class="rel">2 周前有记录</span>
+            </div>
+            <div class="barwrap">
+              <div class="bar"><i style="width:40%"></i></div>
+              <span class="barlabel">子任务 2/5</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="lane">
+          <div class="lane-head">短期 <span class="lane-count">2</span></div>
+
+          <div class="card doing">
+            <div class="row1">
+              <span class="cid mono">PROJ-103</span>
+              <span class="prio">P1</span>
+              <span class="chip phase">Stage 3/6</span>
+              <span class="quick">
+                <a class="qbtn" href="https://example.atlassian.net/browse/PROJ-103" target="_blank" rel="noreferrer noopener">Jira ↗</a>
+                <span class="qbtn">▶ 起会话</span>
+              </span>
+              <span class="star">☆</span>
+            </div>
+            <div class="ctitle">[DemoTeam][Doc] 六国 training/val/benchmark 清理 — 旧单面 doc_type 迁到整证件新名 + 无继任者行处置</div>
+            <div class="meta">
+              <span class="chip kind">Task</span>
+              <a class="chip jira" href="https://example.atlassian.net/browse/PROJ-103" target="_blank" rel="noreferrer noopener">
+                <i class="jdot done"></i>Jira · Done ↗
+              </a>
+              <span class="chip drift">状态不一致</span>
+              <span class="rel">2 小时前</span>
+            </div>
+            <div class="barwrap">
+              <div class="bar accent"><i style="width:50%"></i></div>
+              <span class="barlabel">当前：stage_2_review_decision</span>
+            </div>
+          </div>
+
+          <div class="card done">
+            <div class="row1">
+              <span class="cid mono">task-key-jira-decoupling-v1</span>
+              <span class="quick"><span class="qbtn">▶ 起会话</span></span>
+              <span class="star">☆</span>
+            </div>
+            <div class="ctitle">任务本地 key 与 Jira key 解耦</div>
+            <div class="meta">
+              <span class="chip kind">Task</span>
+              <span class="chip phase">无 Jira</span>
+              <span class="rel">1 个月前</span>
+            </div>
+          </div>
+        </div>
+
+        <div style="flex:1 1 300px;min-width:280px">
+          <div class="panel" style="margin:0">
+            <h2>这一版加了什么</h2>
+            <p class="sub">卡片上新增：</p>
+            <div class="legend" style="margin:8px 0 0;flex-direction:column;gap:6px">
+              <span>① 左侧状态色条（蓝=进行中 / 绿=完成 / 黄=暂停 / 灰=待办）</span>
+              <span>② <b>阶段进度</b> Stage 3/6 + 当前阶段名（读 stage-dag.yaml）</span>
+              <span>③ <b>Jira 状态点</b>：待开始 / 进行中 / 已完成</span>
+              <span>④ <b>最近活动</b>「2 小时前」（事件永远比文件 mtime 准）</span>
+              <span>⑤ <b>Epic 子任务进度条</b> 3/5</span>
+              <span>⑥ 悬停快捷动作：Jira ↗ / ▶ 起会话</span>
+              <span>⑦ <b>状态不一致高亮</b>：Jira 说 Done、本地还是进行中 → 黄色提示（真实例子：PROJ-103）</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================ ② 任务详情（时间线为主） ============================ -->
+    <section class="screen" id="screen-detail">
+      <div class="dhead">
+        <div class="idline">
+          <span class="mono" style="font-size:12px;color:var(--accent)">PROJ-103</span>
+          <span class="status doing">进行中</span>
+          <a class="chip jira" href="https://example.atlassian.net/browse/PROJ-103" target="_blank" rel="noreferrer noopener">
+            <i class="jdot done"></i>Jira · Done ↗
+          </a>
+          <span class="chip drift">状态不一致</span>
+          <span class="chip phase">分支 task/PROJ-103</span>
+          <span class="spacer"></span>
+          <span class="dim">最后改动 2 小时前</span>
+        </div>
+        <h1 class="h1">[DemoTeam][Doc] 六国 training/val/benchmark 清理 — 旧单面 doc_type 迁到整证件新名 + 无继任者行处置</h1>
+        <div class="hbar">
+          <div class="bar accent" style="max-width:260px"><i style="width:50%"></i></div>
+          <span class="barlabel">阶段 3/6 · 当前 stage_2_review_decision</span>
+          <span class="chip phase">所属 Epic：PROJ-101 ↗</span>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <!-- 左：时间线 -->
+        <section class="panel" style="margin:0">
+          <div class="panelhead">
+            <div>
+              <h2>任务时间线</h2>
+              <div class="sub">按时间查看任务变化和工作记录</div>
+            </div>
+            <span class="cnt">5 条记录</span>
+            <a class="more" href="#">查看流水账 →</a>
+          </div>
+
+          <div class="tl">
+            <div class="tl-hint">
+              <span>3 天 · 5 条（新 → 旧）</span>
+              <span>展开全部日期</span>
+              <span>收起全部日期</span>
+            </div>
+
+            <!-- 10-28 -->
+            <div class="tl-day">
+              <div class="tl-date"><b>10-28</b><span>周二 · 2 条</span></div>
+              <div class="tl-axis"><i></i></div>
+              <div class="tl-body">
+                <div class="ev open">
+                  <div class="ev-top">
+                    <span class="chip type progress">进展</span>
+                    <span class="ev-t">六国 doc_type 映射表初稿完成，CHN/TWN/HKG 已对齐</span>
+                    <span class="ev-time">14:20</span>
+                  </div>
+                  <div class="ev-desc">
+                    旧单面类型 → 整证件新名的映射表已落到 <span class="mono">lib_v3/mapping.csv</span>；
+                    未覆盖 12 行，其中 3 行属于「无继任者」，按昨天决定进 <span class="mono">_deprecated</span> 桶。
+                  </div>
+                  <div class="ev-foot">
+                    <span class="thumb">截图 1</span><span class="thumb">截图 2</span>
+                    <span>· 我 · 记录于 14:21 · 修订 1 次</span>
+                  </div>
+                </div>
+
+                <div class="ev">
+                  <div class="ev-top">
+                    <span class="chip type decision">决定</span>
+                    <span class="ev-t">无继任者的旧类型统一进 _deprecated，不新建替代类型</span>
+                    <span class="ev-time">10:05</span>
+                  </div>
+                  <div class="quote">「先别造新类型，废弃的留着历史查询，e2e 里只走有继任者的映射。」— 用户原话</div>
+                  <div class="ev-foot"><span>· 用户 · 记录人 我</span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 10-27 -->
+            <div class="tl-day">
+              <div class="tl-date"><b>10-27</b><span>周一 · 2 条</span></div>
+              <div class="tl-axis"><i></i></div>
+              <div class="tl-body">
+                <div class="ev">
+                  <div class="ev-top">
+                    <span class="chip type blocked">阻塞</span>
+                    <span class="ev-t">PAK 存量里 3 个旧类型没有继任者，等 CardRepo 侧确认</span>
+                    <span class="ev-time">18:40</span>
+                  </div>
+                  <div class="ev-desc">数据侧已能列出这 3 个类型的历史量（合计 4.1k 行），是否保留为只读历史需要拍板。</div>
+                  <div class="ev-foot"><span>· 我</span></div>
+                </div>
+                <div class="ev">
+                  <div class="ev-top">
+                    <span class="chip type reply">回复</span>
+                    <span class="ev-t">后端确认：eval-lib v3 的 anchor 可以直接复用旧分片</span>
+                    <span class="ev-time">16:02</span>
+                  </div>
+                  <div class="quote">「anchor 不用重跑，按整证件名重新分组就行，数据量没变。」— 后端（用户转述）</div>
+                  <div class="ev-foot"><span>· relay · 记录人 我</span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 10-26 -->
+            <div class="tl-day">
+              <div class="tl-date"><b>10-26</b><span>周日 · 1 条</span></div>
+              <div class="tl-axis"><i></i></div>
+              <div class="tl-body">
+                <div class="ev">
+                  <div class="ev-top">
+                    <span class="chip type result">结果</span>
+                    <span class="ev-t">stage_2 启动：拉取六国存量分布并出第一版对照表</span>
+                    <span class="ev-time">20:11</span>
+                  </div>
+                  <div class="ev-desc">对照表落在任务目录，下一步进入 stage_2_review_decision。</div>
+                  <div class="ev-foot"><span>· 我</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <p class="note" style="margin:10px 0 0">点日期折叠整天，点标题展开单条记录（含图片）。没有时间的记录列在最后，不会被当作没发生。</p>
+        </section>
+
+        <!-- 右：状态 / 属性 / 会话 / 规划 -->
+        <div>
+          <div class="panel">
+            <h2 style="margin-bottom:9px">任务状态</h2>
+            <div class="statusgrid">
+              <div class="sbtn"><span class="ic">○</span>待办</div>
+              <div class="sbtn cur"><span class="ic">◷</span>进行中</div>
+              <div class="sbtn"><span class="ic">Ⅱ</span>暂停</div>
+              <div class="sbtn"><span class="ic">✓</span>完成</div>
+            </div>
+            <p class="note" style="margin:8px 0 0">只读来源的 Task：状态按钮置灰，改状态请走任务系统。</p>
+          </div>
+
+          <div class="panel">
+            <div class="kv"><span class="k">类型</span><span class="v">Task</span></div>
+            <div class="kv"><span class="k">来源</span><span class="v">Task Journal</span></div>
+            <div class="kv"><span class="k">所属</span><span class="v"><a class="link" href="https://example.atlassian.net/browse/PROJ-101" target="_blank" rel="noreferrer noopener">PROJ-101 ↗</a> 7 国证件类型整证件化</span></div>
+            <div class="kv"><span class="k">Jira</span><span class="v">
+              <a class="link" href="https://example.atlassian.net/browse/PROJ-103" target="_blank" rel="noreferrer noopener">PROJ-103 ↗</a>
+              <span class="dim">· Done · 钱立龙 · Medium</span>
+              <span class="dim" style="display:block;color:var(--warn);margin-top:3px">Jira 已 Done，本地状态还是「进行中」—— 需要重新对齐（读回时间 10-28 15:0x）</span>
+            </span></div>
+            <div class="kv"><span class="k">阶段</span><span class="v">3/6 · <span class="mono" style="font-size:11.5px">stage_2_review_decision</span></span></div>
+            <div class="kv"><span class="k">分支</span><span class="v"><span class="mono" style="font-size:11.5px">task/PROJ-103</span> <span class="dim">· 干净</span></span></div>
+            <div class="kv"><span class="k">目录</span><span class="v mono" style="font-size:11px">~/repos/my-taskspace/tasks/example-router/PROJ-101-whole-doc-cardtype/PROJ-103-six-country-splits-rename</span></div>
+            <div class="kv"><span class="k">更新</span><span class="v">2 小时前 <span class="dim">（来自最近事件，不是文件时间）</span></span></div>
+          </div>
+
+          <div class="panel">
+            <div class="panelhead" style="margin-bottom:9px">
+              <h2>关联会话</h2>
+              <a class="more" href="#">▶ 起会话</a>
+            </div>
+            <div class="sess"><span class="ld live"></span><span class="nm">ts · 六国 doc_type 迁移</span><span class="st">live</span></div>
+            <div class="sess"><span class="ld past"></span><span class="nm">PROJ-103 映射表核对</span><span class="st">past</span></div>
+            <p class="note" style="margin:7px 0 0">按任务目录 / 标签自动关联；也可以手动挂上别的会话。</p>
+          </div>
+
+          <div class="panel">
+            <div class="panelhead" style="margin-bottom:6px">
+              <h2>规划</h2>
+              <span class="cnt">仅本页，不改来源</span>
+            </div>
+            <div class="planrow">
+              <span class="pill on">P1</span><span class="pill">P2</span><span class="pill">P3</span>
+              <span class="pill on">★ 聚焦</span>
+            </div>
+            <div class="planrow" style="margin-top:8px">
+              <span class="dim" style="width:34px">泳道</span>
+              <span class="pill on">短期</span><span class="pill">长期</span><span class="pill">临时</span>
+            </div>
+            <div style="margin-top:8px">
+              <span class="dim">备注</span>
+              <div class="ta" style="margin-top:4px">等 CardRepo 对 3 个无继任者类型的答复；先做 CHN/TWN/HKG。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================ ③ 属性清单 ============================ -->
+    <section class="screen on" id="screen-props">
+      <div class="panel" style="max-width:1000px">
+        <h2>可以加哪些属性（按实现成本分档）</h2>
+        <p class="sub">标记 <span class="tag free">零成本</span> = 数据现在就有，只是没显示；<span class="tag low">本地可算</span> = 读 journal 文件 / git，不发外部请求；<span class="tag ext">要外部读</span> = 走 acli 读 Jira，必须缓存 + 手动刷新。</p>
+        <table class="props">
+          <tr><th style="width:150px">属性</th><th style="width:120px">成本</th><th>数据从哪来 / 说明</th></tr>
+          <tr><td><b>Jira 链接</b></td><td><span class="tag free">已实现</span></td><td>yaml 的 <code>jira_key</code> 或 key 本身是 Jira 号；前缀 <code>tasks.jiraBaseUrl</code></td></tr>
+          <tr><td>所属 Epic（可点）</td><td><span class="tag free">零成本</span></td><td>已有 <code>parentTitle</code>，卡片上没显示；详情里可以把 Epic 名做成链接</td></tr>
+          <tr><td>标签 / 优先级 / 聚焦 / 备注</td><td><span class="tag free">零成本</span></td><td>planning 与 <code>tags</code> 都已存在，卡片上只显示了一个 ✎</td></tr>
+          <tr><td>关联会话数（live 点）</td><td><span class="tag free">零成本</span></td><td>已有 <code>sessionRefs</code>，卡片右侧现在是「● N」，可以加 live 呼吸点</td></tr>
+          <tr><td><b>阶段进度</b> 3/6 + 当前阶段名</td><td><span class="tag low">本地可算</span></td><td>读 <code>stage-dag.yaml</code> 的 <code>stages[].status</code> + <code>active_stage</code>（task.yaml 里的 <code>stages</code> 只有清单，没有进度）</td></tr>
+          <tr><td>Epic 子任务进度条</td><td><span class="tag low">本地可算</span></td><td>把 children 的 completion 汇总；<code>task_count</code> 已有声明值可对照</td></tr>
+          <tr><td>最近活动时间</td><td><span class="tag low">本地可算</span></td><td>优先取最近事件时间（超级账档）；没有事件时退到 <code>stage-dag.updated</code> / 文件 mtime</td></tr>
+          <tr><td>git 分支 / 是否干净</td><td><span class="tag low">本地可算</span></td><td>对任务 <code>path</code> 跑一次 <code>git rev-parse --abbrev-ref HEAD</code>（缓存 30s，失败当作没有）</td></tr>
+          <tr><td>所属 Epic 层级（parent_epic）</td><td><span class="tag low">本地可算</span></td><td>7 个 epic 已有 <code>parent_epic</code> 字段，现在完全没用</td></tr>
+          <tr><td>Jira 状态（真实状态名）</td><td><span class="tag ext">要外部读</span></td><td>
+            <b>已实测</b>：<code>acli jira workitem search -j "key in (PROJ-103, PROJ-101)" --fields "key,status,assignee,priority" --json</code>
+            —— 一次能批量读多张单，返回 <code>status.name</code>（如 <code>Development</code> / <code>Feasibility</code> / <code>Done</code>）与 <code>status.statusCategory</code>。结果缓存到本地文件，卡片显示小圆点，点一下才刷新。
+          </td></tr>
+          <tr><td>负责人 / 优先级</td><td><span class="tag ext">要外部读</span></td><td>同一条命令的 <code>assignee.displayName</code>、<code>priority.name</code> 已能拿到（实测：钱立龙 / Medium）。只在详情页显示，避免卡片太挤</td></tr>
+          <tr><td>Sprint / 故事点 / 截止日</td><td><span class="tag ext">未核实</span></td><td>这版 acli 的 <code>--fields</code> 白名单不接受 <code>duedate</code>（实测报 <code>field 'duedate' is not allowed</code>）；Sprint / 故事点要么换字段名（customfield），要么放弃</td></tr>
+          <tr><td>PR / MR 链接、CI 状态</td><td><span class="tag ext">要外部读</span></td><td>需要仓库平台 API；收益中等，建议最后做</td></tr>
+        </table>
+        <p class="note" style="margin-top:10px">
+          <b>实测就抓到一个真问题</b>：journal 里 PROJ-103 写的是 <code>in_progress</code>，Jira 上已经是 <code>Done</code>（10-28 机器读回）。
+          同理 PROJ-102 的真实状态是 <code>Feasibility</code>，而不是「待开始」。这类不一致现在肉眼看不出来，接上 Jira 状态后可以自动高亮。
+        </p>
+        <p class="note" style="margin-top:10px">
+          我的建议顺序：<b>零成本那 4 个先做</b>（半天内）→ <b>阶段进度 + 子任务进度条 + 最近活动</b>（1 天，全是本地文件）
+          → 最后才碰 Jira 状态（要缓存、要刷新入口、拉取失败不能把页面拖慢）。
+        </p>
+      </div>
+    </section>
+  </div>
+</div>
+
+<script>
+  const root = document.documentElement
+  document.getElementById('theme').addEventListener('click', () => {
+    root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark'
+  })
+  document.querySelectorAll('.tab').forEach(tab => {
+    tab.addEventListener('click', () => {
+      const go = tab.dataset.go
+      document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t === tab))
+      document.getElementById('screen-list').classList.toggle('on', go === 'list')
+      document.getElementById('screen-detail').classList.toggle('on', go === 'detail')
+      document.getElementById('screen-props').classList.toggle('on', go === 'list')
+      window.scrollTo({ top: 0 })
+    })
+  })
+</script>
+</body>
+</html>

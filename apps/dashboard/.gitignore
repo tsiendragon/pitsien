@@ -1,0 +1,59 @@
+node_modules/
+frontend/node_modules/
+frontend/dist/
+dist/
+.autoloop/
+.ralph/
+.agents/
+!.pi/
+.pi/*
+!.pi/skills/
+.pi/skills/*
+!.pi/skills/dashboard-ui-ux/
+.pi/skills/dashboard-ui-ux/*
+!.pi/skills/dashboard-ui-ux/SKILL.md
+!.pi/skills/dashboard-ui-ux-verify/
+.pi/skills/dashboard-ui-ux-verify/*
+!.pi/skills/dashboard-ui-ux-verify/SKILL.md
+!.pi/skills/pi-stack-install/
+.pi/skills/pi-stack-install/*
+!.pi/skills/pi-stack-install/SKILL.md
+*.log
+tmux-*.log
+.env
+.DS_Store
+PROMPT.md
+ralph.yml
+# Doc review sidecars — created wherever a file is commented on, never committed
+.*.comments.json
+autoloops.toml
+prompt.txt
+test-document.pdf
+test-spreadsheet.xlsx
+*.tsbuildinfo
+.autoloop/
+ios/PiDash/PiDash.xcodeproj/project.pbxproj.bak
+build/
+
+# Generated at build time by dashboardPluginsPlugin (frontend/vite-plugins/dashboard-plugins.ts).
+# Contains machine-specific absolute paths and would conflict on every cross-machine push.
+frontend/src/generated/plugin-registry.tsx
+.worktrees/
+
+# pi-workflows — project workflow scripts (commit if you want to share them)
+# .pi/workflows/pi-studio-eval.js
+
+# 本地草稿与临时预览文件（不入库）
+/*-mock.html
+/frontend/public/*-mock.html
+/PLAN.md
+
+# Dev symlink for the external research-workspace plugin (canonical source lives in
+# the research toolchain repo; see its dashboard/pi-research-plugin/README.md)
+plugins/research-workspace
+
+# JVM 堆转储（排查崩溃时临时产生，体积可达数百 MB）
+*.hprof
+
+# 本机 provider/model 关联表：不进仓库，避免泄漏个人环境
+frontend/src/data/ourModels.local.json

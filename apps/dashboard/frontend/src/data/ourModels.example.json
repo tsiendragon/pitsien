@@ -1,0 +1,6 @@
+{
+  "_comment": "复制本文件为 ourModels.local.json（不进仓库），键是 modelScores.ts 里的 slug，值是本机实际的 provider/model key。以下划线开头的键是元数据，不会被当成模型 slug。格式见 frontend/src/data/ourModels.ts。",
+  "_noCacheAccounting": ["provider-a"],
+  "claude-sonnet-5-5": ["provider-a/claude-sonnet-5-5", "provider-b/claude-sonnet-5-5"],
+  "gpt-6-1-sol": ["provider-a/gpt-6.1-sol"]
+}

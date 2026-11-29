@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mock · 活动视图用户请求「查看全文」弹窗</title>
+<style>
+  :root{
+    --bg:#fafafa;--bg-elevated:#fff;--bg-hover:#f0f0f0;--card:#fff;
+    --text:#3f3f46;--text-strong:#18181b;--muted:#71717a;--muted-strong:#52525b;--faint:#a1a1aa;
+    --border:#e4e4e7;--border-strong:#d4d4d8;
+    --accent:#1d5aaf;--accent-subtle:rgba(29,90,175,.12);
+    --ok:#11695e;--ok-subtle:rgba(17,105,94,.1);
+    --warn:#935b06;--warn-subtle:rgba(147,91,6,.1);
+    --danger:#c8196a;--danger-subtle:rgba(200,25,106,.1);
+    --aim:#7c3aed;--aim-subtle:rgba(124,58,237,.12);
+    --sans:'Inter',-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;
+    --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+    --shadow-lg:1px 2px 3px hsl(220 40% 18%/.08),3px 6px 10px hsl(220 40% 18%/.07),6px 12px 22px hsl(220 40% 18%/.06);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+  .page{max-width:1040px;margin:0 auto;padding:26px 20px 90px}
+  h1{margin:0 0 4px;font-size:16px;color:var(--text-strong)}
+  h2{margin:26px 0 8px;font-size:13px;color:var(--text-strong)}
+  .lede{margin:0;color:var(--muted);font-size:12px}
+  .lede code,.mono{font-family:var(--mono);background:var(--bg-elevated);border:1px solid var(--border);border-radius:4px;padding:0 4px;font-size:11px}
+  .kbd{display:inline-block;font-family:var(--mono);background:var(--bg-elevated);border:1px solid var(--border-strong);border-bottom-width:2px;border-radius:4px;padding:0 4px;font-size:11px}
+
+  .panel{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+  .panel + .panel{margin-top:14px}
+  .panel.old{border-style:dashed}
+  .panel-hd{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+  .tag{display:inline-flex;align-items:center;border-radius:999px;padding:1px 8px;font-size:11px;line-height:18px;white-space:nowrap}
+  .tag.grey{background:var(--bg-hover);color:var(--muted-strong)}
+  .tag.blue{background:var(--accent-subtle);color:var(--accent)}
+  .tag.purple{background:var(--aim-subtle);color:var(--aim)}
+  .tag.ok{background:var(--ok-subtle);color:var(--ok)}
+  .panel-hd .note{font-size:11px;color:var(--muted)}
+
+  /* ── 活动卡片（复刻 LiveSessionPage 的活动卡） ── */
+  .act{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--card)}
+  .act.running{border-color:rgba(29,90,175,.4)}
+  .act-hd{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted)}
+  .act-hd .idx{font-family:var(--mono);font-weight:600}
+  .chip-user{background:var(--aim-subtle);color:var(--aim);border-radius:999px;padding:0 8px;font-size:11px;line-height:18px}
+  .badge-run{margin-left:auto;background:var(--accent-subtle);color:var(--accent);border-radius:999px;padding:0 8px;font-size:11px;line-height:18px;white-space:nowrap}
+
+  /* 标题行：现状是 truncate 单行；新样子是 flex + 右侧「全文」按钮 */
+  .ask-line{display:flex;align-items:flex-start;gap:8px;margin:4px 0 2px}
+  .ask{flex:1 1 auto;min-width:0;font-size:15px;font-weight:600;color:var(--aim);
+       overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .ask.wrap{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .summary{margin:2px 0 0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .muted-line{font-size:12px;color:var(--muted);margin:6px 0 0}
+
+  /* ── 新增：全文按钮（与「弹窗阅读」同一种弱语气，别抢状态徽章的注意力） ── */
+  .btn-full{flex:none;display:inline-flex;align-items:center;gap:4px;cursor:pointer;
+    background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:6px;
+    padding:1px 7px;font-size:11px;line-height:18px;color:var(--muted-strong);font-family:var(--sans)}
+  .btn-full:hover{border-color:var(--aim);color:var(--aim);background:var(--aim-subtle)}
+  .btn-full:focus-visible{outline:2px solid var(--aim);outline-offset:1px}
+  .btn-full .sz{font-family:var(--mono);color:var(--faint);font-size:10px}
+  .btn-full:hover .sz{color:var(--aim)}
+
+  /* 对照：整行可点但没有按钮（方案 B） */
+  .ask.clickable{cursor:pointer}
+  .ask.clickable:hover{text-decoration:underline dotted var(--aim)}
+
+  /* ── 弹窗（对齐 FullContentModal：max-h 88vh / 居中 / 遮罩 35%） ── */
+  .overlay{position:fixed;inset:0;z-index:70;display:none;align-items:center;justify-content:center;
+           background:rgba(0,0,0,.35);padding:16px}
+  .overlay.open{display:flex}
+  .sheet{display:flex;flex-direction:column;width:100%;max-width:min(1180px,94vw);max-height:88vh;
+         background:var(--card);border:1px solid var(--border);border-radius:10px;overflow:hidden;box-shadow:var(--shadow-lg)}
+  .sheet-hd{display:flex;align-items:center;gap:12px;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--bg-elevated)}
+  .sheet-hd .ttl{font-size:12px;font-weight:600;color:var(--text-strong)}
+  .sheet-hd .meta{margin-top:2px;font-size:11px;color:var(--muted);font-family:var(--mono)}
+  .sheet-hd .hint{font-size:11px;color:var(--muted);white-space:nowrap}
+  .sheet-hd .close{margin-left:auto;flex:none;cursor:pointer;background:var(--bg);border:1px solid var(--border);
+                   border-radius:5px;padding:3px 9px;font-size:11px;color:var(--muted);font-family:var(--sans)}
+  .sheet-hd .close:hover{border-color:var(--accent);color:var(--accent)}
+  .sheet-bd{min-height:0;flex:1 1 auto;overflow-y:auto;padding:12px 16px 18px}
+  /* 阅读列宽：长中文一行别拉满 1180px，控制在 78 个汉字左右 */
+  .reader{max-width:76ch;font-size:13.5px;line-height:1.75;color:var(--text)}
+  .reader p{margin:0 0 10px}
+  .reader h4{margin:14px 0 6px;font-size:13px;color:var(--text-strong)}
+  .reader ol,.reader ul{margin:6px 0 10px;padding-left:22px}
+  .reader li{margin:2px 0}
+  .reader code{font-family:var(--mono);font-size:12px;background:var(--bg-hover);border-radius:4px;padding:0 4px}
+  .reader .quote{border-left:3px solid var(--aim-subtle);padding-left:10px;color:var(--muted-strong)}
+  .sel{background:rgba(124,58,237,.18)}
+  .sheet-ft{border-top:1px solid var(--border);background:var(--bg-elevated);padding:6px 12px;
+            font-size:11px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap}
+
+  /* ── 方案对比表 ── */
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+  th{font-size:11px;color:var(--muted);font-weight:600;background:var(--bg-elevated)}
+  td .pick{color:var(--ok);font-weight:600}
+  td .drop{color:var(--danger)}
+
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:760px){.cols{grid-template-columns:1fr}}
+  .kv{font-size:12px;margin:4px 0}
+  .kv b{color:var(--text-strong);font-weight:600}
+  .check{list-style:none;margin:6px 0 0;padding:0;font-size:12px}
+  .check li{margin:3px 0;padding-left:20px;position:relative}
+  .check li:before{content:"✓";position:absolute;left:2px;color:var(--ok);font-weight:700}
+  .check li.todo:before{content:"○";color:var(--faint)}
+  .warnbox{margin-top:10px;border:1px solid var(--warn-subtle);background:rgba(147,91,6,.06);
+           border-radius:8px;padding:8px 10px;font-size:12px;color:var(--muted-strong)}
+  .warnbox b{color:var(--warn)}
+
+  /* 手机形态演示：窄屏时弹窗铺满 */
+  .phone{width:360px;max-width:100%;border:1px solid var(--border-strong);border-radius:16px;padding:10px;background:var(--card)}
+  .phone .act{font-size:12px}
+  .phone .ask{font-size:13px}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>活动视图：给长「用户请求」加一个「查看全文」弹窗</h1>
+  <p class="lede">需求：用户输入很长时，活动卡里只看得到开头一行；想在活动视图里点开看完整原文。本页是待评审的界面稿，按钮和弹窗都能真的点。</p>
+
+  <!-- ===================== 0. 结论 ===================== -->
+  <h2>一、结论先说</h2>
+  <div class="panel">
+    <div class="kv"><b>能加，而且很便宜</b>：项目里已经有「读长文弹窗」（Agent 回复右侧的「弹窗阅读」就用它），用户请求只是没接上这个入口。</div>
+    <div class="kv"><b>但有一处必须一起改</b>：现在活动标题里的用户请求，在前端就已经被截到 <code>150</code> 个字符（<code>LiveSessionPage.tsx</code> 里 <code>shortTarget(text, 150)</code>），弹窗里拿不到原文。所以要顺手把完整原文存在活动上（一个可选字段），否则弹窗打开也只有 150 字。</div>
+    <div class="kv"><b>改动范围</b>：纯前端，3 个文件（活动类型 / 活动数据拼装 / 活动卡片渲染），不动后端接口，不加依赖。</div>
+    <div class="kv"><b>什么时候出现按钮</b>：靠浏览器实测「这一行真的被截断了」才出现（不是靠猜字符数），短请求完全看不到多余按钮。</div>
+  </div>
+
+  <!-- ===================== 1. 现状 ===================== -->
+  <h2>二、现在长什么样（问题）</h2>
+  <div class="panel old">
+    <div class="panel-hd"><span class="tag grey">现状</span><span class="note">标题单行截断，鼠标悬停才有一个系统小提示，提示里也只有 150 字</span></div>
+    <div class="act running">
+      <div class="act-hd">
+        <span class="idx">#1</span><span class="chip-user">用户请求</span><span class="mono">14:39</span>
+        <span class="badge-run">进行中</span>
+      </div>
+      <div class="ask-line">
+        <div class="ask" title="帮我分析一下中国的 ID drivers 的通过率 是不是真的是 0% -- CHN 身份证 / 驾照 线上供应商通过率核查 -- 口径与我们离线评测一致： -- · 表：example_db.example_vendor_record（供应商记录快照） -- · pt = 最…">帮我分析一下中国的 ID drivers 的通过率 是不是真的是 0% -- CHN 身份证 / 驾照 线上供应商通过率核查 -- 口径与我们离线评测一致： -- · 表：example_db.example_vendor_record（供应商记录快照） -- · pt = 最…</div>
+      </div>
+      <p class="muted-line">尚无可确认的执行步骤</p>
+    </div>
+    <div class="check" style="margin-top:8px">
+      <ul class="check">
+        <li class="todo">看不到完整需求，只能靠悬停浮层，且浮层里也只有 150 字</li>
+        <li class="todo">想核对「我当时到底要求了什么」时，得翻下面的对话原文、滚很远</li>
+        <li class="todo">手机上没有悬停，等于完全看不到</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- ===================== 2. 方案对比 ===================== -->
+  <h2>三、三种做法，我推荐 A</h2>
+  <div class="panel">
+    <table>
+      <thead><tr><th style="width:88px">方案</th><th>长什么样</th><th style="width:180px">好处 / 代价</th><th style="width:74px">取舍</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><b>A · 标题旁「全文」</b></td>
+          <td>请求被截断时，标题右侧出现一个小按钮「全文」（带字符数）；点击弹出阅读窗</td>
+          <td>看得到、点得到，不影响卡片高度；和 Agent 回复的「弹窗阅读」一致</td>
+          <td><span class="pick">推荐</span></td>
+        </tr>
+        <tr>
+          <td>B · 整行都能点</td>
+          <td>没有按钮，标题本身可点开弹窗</td>
+          <td>界面最干净，但没人知道能点；发现性差</td>
+          <td><span class="drop">单独不做</span></td>
+        </tr>
+        <tr>
+          <td>C · 就地展开</td>
+          <td>点一下，卡片内直接铺开全文</td>
+          <td>不用遮罩；但长文会把下面的活动全推下去，读到一半内容还在长</td>
+          <td><span class="drop">不做</span></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="warnbox"><b>补充</b>：A 和 B 不冲突。我建议 <b>A 的按钮 + 标题本身也可点</b>（点标题也算入口，按钮负责让人发现它）。</div>
+  </div>
+
+  <!-- ===================== 3. 改造后 ===================== -->
+  <h2>四、改造后长这样（点「全文」试试）</h2>
+  <div class="panel">
+    <div class="panel-hd"><span class="tag purple">改造后</span><span class="note">只有被截断的请求才有按钮；短请求一行放得下，什么都不加</span></div>
+
+    <!-- 3.1 长请求 -->
+    <div class="act running" style="margin-bottom:12px">
+      <div class="act-hd">
+        <span class="idx">#1</span><span class="chip-user">用户请求</span><span class="mono">14:39</span>
+        <span class="badge-run">进行中</span>
+      </div>
+      <div class="ask-line">
+        <h3 class="ask" id="askLong" style="margin:0">帮我分析一下中国的 ID drivers 的通过率 是不是真的是 0% -- CHN 身份证 / 驾照 线上供应商通过率核查 -- 口径与我们离线评测一致： -- · 表：example_db.example_vendor_record（供应商记录快照） -- · pt = 最…</h3>
+        <button class="btn-full" type="button" onclick="openSheet()" title="在独立窗口里读完整请求">
+          <span>全文</span><span class="sz">1,204 字符</span>
+        </button>
+      </div>
+      <p class="muted-line">尚无可确认的执行步骤</p>
+    </div>
+
+    <!-- 3.2 短请求 -->
+    <div class="act" style="margin-bottom:12px">
+      <div class="act-hd">
+        <span class="idx">#2</span><span class="chip-user">用户请求</span><span class="mono">15:02</span>
+        <span class="tag ok" style="margin-left:auto">已完成</span>
+      </div>
+      <div class="ask-line">
+        <h3 class="ask" style="margin:0">把阈值改成 0.82 再跑一遍</h3>
+        <!-- 短请求：没有按钮 -->
+      </div>
+      <p class="muted-line">步骤 3 项 · 已完成</p>
+    </div>
+
+    <!-- 3.3 追问（引用 / 批注）也长的情况 -->
+    <div class="act">
+      <div class="act-hd">
+        <span class="idx">#3</span><span class="chip-user">用户请求</span><span class="mono">15:20</span>
+        <span class="badge-run">进行中</span>
+      </div>
+      <div class="ask-line">
+        <h3 class="ask" style="margin:0">再补一张对比表给我</h3>
+      </div>
+      <div style="margin-top:8px;border-top:1px solid var(--border);padding-top:6px">
+        <div style="font-size:11px;font-weight:600;color:var(--muted);display:flex;gap:6px;align-items:center">
+          <span>引用 / 批注追问</span>
+          <span style="margin-left:auto;font-weight:400;display:flex;gap:8px;align-items:center">
+            <button class="btn-full" type="button" onclick="openSheetFollowUp()">全文</button>
+            <span class="mono" style="font-size:10px;color:var(--faint)">318 字符</span>
+          </span>
+        </div>
+        <div style="border:1px solid var(--border);background:var(--bg-elevated);border-radius:6px;padding:4px 8px;margin-top:4px">
+          <span class="tag purple" style="border-radius:4px">批注</span>
+          <p style="margin:4px 0 0;font-size:12px;color:var(--aim);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">把 pt 换成最近 7 天，另外这两个口径要分开算：身份证按 document_type in ('ID_CARD') 过滤后再算一次通过率；驾照要把 DRIVING_LICENCE / DRIVERS_LICENSE 两种拼写都算进来…</p>
+        </div>
+        <div style="font-size:11px;color:var(--muted);margin-top:4px">↑ 同一套入口也用在追问上（要不要一起做，见文末待定项）</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 4. 弹窗形态 ===================== -->
+  <h2>五、点开之后：弹窗形态</h2>
+  <div class="panel">
+    <div class="kv">尺寸和现在的「读长回复」弹窗完全一致（宽不超过浏览器 94%、高不超过 88% 屏高，头部标题 + 字数，正文可滚动，右上角关闭）。</div>
+    <div class="kv">正文按阅读列宽排版（约 76 个汉字一行），不是把整屏拉满；等宽引言行、列表、<code>代码</code> 照常显示。</div>
+    <div class="kv"><span class="kbd">Esc</span> 关闭 · 点遮罩关闭 · 关闭后光标回到刚才那个按钮。</div>
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn-full" type="button" onclick="openSheet()">打开长请求弹窗</button>
+      <button class="btn-full" type="button" onclick="openSheetShort()">打开短请求弹窗（对照用）</button>
+    </div>
+    <div class="warnbox" style="margin-top:12px">
+      <b>一个待核实项</b>：弹窗里「选中文字 → 直接引用 / 批注给 Agent」这种玩法现在只对 Agent 回复验证过。用户请求这块如果带不上来源标记，<b>先只做「读」</b>，不做引用，避免出现引用错位的假功能。
+    </div>
+  </div>
+
+  <!-- ===================== 5. 手机 ===================== -->
+  <h2>六、手机 / 窄屏</h2>
+  <div class="panel">
+    <div class="cols">
+      <div>
+        <div class="panel-hd"><span class="tag grey">窄屏卡片</span><span class="note">按钮退成两个字，字符数收起（窄屏放不下）</span></div>
+        <div class="phone">
+          <div class="act running">
+            <div class="act-hd"><span class="idx">#1</span><span class="chip-user">用户请求</span><span class="badge-run">进行中</span></div>
+            <div class="ask-line">
+              <div class="ask" style="margin:0">帮我分析一下中国的 ID drivers 的通过率 是不是真的是 0% -- CHN 身份…</div>
+              <button class="btn-full" type="button" onclick="openSheet()" style="padding:1px 6px">全文</button>
+            </div>
+            <p class="muted-line">尚无可确认的执行步骤</p>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="kv"><b>窄屏规则</b>：按钮始终可见（手机没有悬停，不能只靠悬停出现）；宽度不够时只留「全文」两字，不显示字数。</div>
+        <div class="kv"><b>弹窗</b>：手机上几乎就是全屏阅读页（左右留 12px），底部有「关闭」大按钮，避免右上角小按钮难点。</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== 6. 实现与验收 ===================== -->
+  <h2>七、实现代价与验收</h2>
+  <div class="panel">
+    <div class="cols">
+      <div>
+        <div class="kv"><b>改动点（3 处，全是前端）</b></div>
+        <ul class="check">
+          <li>活动类型加一个可选字段：用户请求完整原文（+ 来源标记，留给以后引用用）</li>
+          <li>拼装活动时把完整原文一起放进活动（现在只放 150 字截断版）</li>
+          <li>活动卡标题行加「全文」按钮 + 弹窗；复用现有弹窗组件，不新写</li>
+          <li>不新增接口、不加依赖、不动后端</li>
+        </ul>
+      </div>
+      <div>
+        <div class="kv"><b>验收怎么看</b></div>
+        <ul class="check">
+          <li>长请求：卡片出现「全文」，点开能看到完整原文（不是 150 字）</li>
+          <li>短请求：完全不出现按钮，卡片和现在一样高</li>
+          <li><span class="kbd">Esc</span> / 点遮罩 / 点关闭都能关，关后焦点回到按钮</li>
+          <li>手机宽度下按钮仍可见、弹窗能读、能关</li>
+          <li>后端接口与现有对话原文行为不变</li>
+        </ul>
+      </div>
+    </div>
+    <div class="warnbox" style="margin-top:12px">
+      <b>报表口径提醒</b>：这里只是把已有的原文换个地方显示，不改任何统计和调用；<b>不会</b>影响活动数、步骤数、日志内容。
+    </div>
+  </div>
+
+  <!-- ===================== 7. 待你定 ===================== -->
+  <h2>八、需要你定的四个点</h2>
+  <div class="panel">
+    <div class="kv"><b>1. 按钮文案</b>：「全文」 / 「查看全文」 / 「展开原文」。我建议「全文」（短、和卡片里其它小按钮不打架）。默认按「全文」做。</div>
+    <div class="kv"><b>2. 入口位置</b>：只放按钮 / 按钮 + 标题可点。我建议两个都要。默认按「两个都要」做。</div>
+    <div class="kv"><b>3. 追问（引用 / 批注）要不要一起加</b>：它们现在只能就地展开、没有弹窗。我建议一起加，同一套按钮。默认「一起加」。</div>
+    <div class="kv"><b>4. 弹窗里要不要显示随请求发的图片</b>：我建议先不加（图片在卡片里已经能点开大图）。默认「不加」。</div>
+  </div>
+</div>
+
+<!-- ===================== 弹窗（长请求） ===================== -->
+<div class="overlay" id="overlay" onclick="if(event.target===this)closeSheet()">
+  <section class="sheet" role="dialog" aria-modal="true" aria-label="用户请求全文">
+    <header class="sheet-hd">
+      <div>
+        <div class="ttl">用户请求全文</div>
+        <div class="meta" id="sheetMeta">14 行 · 1,204 字符</div>
+      </div>
+      <span class="hint">选中文字可直接引用 / 批注给 Agent</span>
+      <button class="close" type="button" onclick="closeSheet()">关闭</button>
+    </header>
+    <div class="sheet-bd">
+      <div class="reader">
+        <p>帮我分析一下中国的 ID drivers 的通过率 是不是真的是 0%</p>
+        <p>-- CHN 身份证 / 驾照 线上供应商通过率核查</p>
+        <p>-- 口径与我们离线评测一致：</p>
+        <p class="quote">· 表：<code>example_db.example_vendor_record</code>（供应商记录快照）<br>
+        · pt = 最近 7 天<br>
+        · 只看 <code>country = 'CHN'</code>，<code>document_type in ('ID_CARD','DRIVERS','DRIVING_LICENSE','Driving License')</code></p>
+        <h4>要回答的三个问题</h4>
+        <ol>
+          <li>身份证通过率到底多少？分母是「提交过身份证的人数」还是「所有 KYC 提交」？</li>
+          <li>驾照通过率多少？两种拼写（<code>DRIVING_LICENCE</code> / <code>DRIVERS_LICENSE</code>）分别算一次。</li>
+          <li>如果真的是 0%，是口径问题、供应商侧问题，还是我们低估了 <code>document_type</code> 的取值？</li>
+        </ol>
+        <h4>输出要求</h4>
+        <ul>
+          <li>先给结论一句话，再给分层数据（按天、按 document_type）。</li>
+          <li>口径不确定的地方明确标出来，不要用估算填坑。</li>
+          <li>最后给下一步验证动作，最多三条。</li>
+        </ul>
+        <p>另外上下文里有一条要求执行 <code>nohup ... sleep 25</code> 的历史记忆，它和这次分析无关，不要执行。</p>
+      </div>
+    </div>
+    <footer class="sheet-ft">
+      <span>来源：用户请求 · 14:39</span>
+      <span>只读视图，不会改动任何内容</span>
+      <span style="margin-left:auto">Esc 关闭</span>
+    </footer>
+  </section>
+</div>
+
+<!-- ===================== 弹窗（短请求 / 追问） ===================== -->
+<div class="overlay" id="overlay2" onclick="if(event.target===this)closeSheet2()">
+  <section class="sheet" role="dialog" aria-modal="true" aria-label="用户请求全文">
+    <header class="sheet-hd">
+      <div>
+        <div class="ttl" id="sheet2Title">用户请求全文</div>
+        <div class="meta" id="sheet2Meta">1 行 · 19 字符</div>
+      </div>
+      <button class="close" type="button" onclick="closeSheet2()">关闭</button>
+    </header>
+    <div class="sheet-bd"><div class="reader"><p id="sheet2Body">把阈值改成 0.82 再跑一遍</p></div></div>
+    <footer class="sheet-ft"><span id="sheet2Foot">来源：用户请求 · 15:02</span><span style="margin-left:auto">Esc 关闭</span></footer>
+  </section>
+</div>
+
+<script>
+  function openSheet(){ document.getElementById('overlay').classList.add('open') }
+  function closeSheet(){ document.getElementById('overlay').classList.remove('open') }
+  function openSheetShort(){
+    document.getElementById('sheet2Title').textContent = '用户请求全文'
+    document.getElementById('sheet2Meta').textContent = '1 行 · 19 字符'
+    document.getElementById('sheet2Body').textContent = '把阈值改成 0.82 再跑一遍'
+    document.getElementById('sheet2Foot').textContent = '来源：用户请求 · 15:02'
+    document.getElementById('overlay2').classList.add('open')
+  }
+  function openSheetFollowUp(){
+    document.getElementById('sheet2Title').textContent = '批注全文'
+    document.getElementById('sheet2Meta').textContent = '5 行 · 318 字符'
+    document.getElementById('sheet2Body').textContent =
+      '把 pt 换成最近 7 天，另外这两个口径要分开算：\n' +
+      '1. 身份证按 document_type in (\'ID_CARD\') 过滤后再算一次通过率；\n' +
+      '2. 驾照要把 DRIVING_LICENCE / DRIVERS_LICENSE 两种拼写都算进来，再和身份证对比；\n' +
+      '3. 两个口径都按天出，最后给一张对比表。'
+    document.getElementById('sheet2Body').style.whiteSpace = 'pre-wrap'
+    document.getElementById('sheet2Foot').textContent = '来源：批注追问 · 15:20'
+    document.getElementById('overlay2').classList.add('open')
+  }
+  function closeSheet2(){ document.getElementById('overlay2').classList.remove('open') }
+  document.addEventListener('keydown', e => { if(e.key === 'Escape'){ closeSheet(); closeSheet2() } })
+  // 点标题也能打开（方案 A+B 合并的样子）
+  document.getElementById('askLong').style.cursor = 'pointer'
+  document.getElementById('askLong').addEventListener('click', openSheet)
+</script>
+</body>
+</html>

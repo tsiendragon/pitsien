@@ -1,0 +1,272 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Design tokens are injected by useTheme (src/themes/*.css) ── */
+
+/* ── Base ── */
+@layer base {
+  :root{
+    --ease-out:cubic-bezier(.16,1,.3,1);
+    --ease-in:cubic-bezier(.4,0,1,1);
+    --dur-fast:120ms;--dur-base:200ms;--dur-slow:300ms}
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body,#root{height:100%}
+  body{font:400 14px/1.55 var(--font-body);letter-spacing:-.02em;background:var(--bg);color:var(--text);
+    -webkit-font-smoothing:antialiased;overflow:hidden}
+  ::selection{background:var(--accent-subtle);color:var(--text-strong)}
+  /* inverted selection so it stays legible on a filled accent surface in every theme */
+  .bg-accent::selection{background:var(--accent-fg);color:var(--accent)}
+  ::-webkit-scrollbar{width:6px;height:6px}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-thumb{background:var(--border);border-radius:9999px}
+  ::-webkit-scrollbar-thumb:hover{background:var(--border-strong)}
+}
+
+/* ── Streaming cursor ── */
+.streaming-cursor::after{content:'';display:inline-block;width:8px;height:8px;border:2px solid var(--accent);border-top-color:transparent;border-radius:50%;animation:spin 0.8s linear infinite;vertical-align:middle;margin-left:4px}
+
+/* ── Typing indicator (bouncing dots) ── */
+.typing-dots{display:flex;align-items:center;gap:5px;padding:2px 0}
+.typing-dots span{display:block;width:7px;height:7px;border-radius:50%;
+  background:var(--accent);opacity:.4;animation:typing-bounce 1.4s ease-in-out infinite}
+.typing-dots span:nth-child(2){animation-delay:.2s}
+.typing-dots span:nth-child(3){animation-delay:.4s}
+/* Small variant for sidebar slot list */
+.typing-dots-sm{display:inline-flex;align-items:center;gap:3px;margin-left:4px}
+.typing-dots-sm span{display:block;width:4px;height:4px;border-radius:50%;
+  background:var(--muted);--bounce-y:-3px;opacity:.4;animation:typing-bounce 1.4s ease-in-out infinite}
+.typing-dots-sm span:nth-child(2){animation-delay:.2s}
+.typing-dots-sm span:nth-child(3){animation-delay:.4s}
+
+@keyframes typing-bounce{
+  0%,60%,100%{transform:translateY(0);opacity:.4}
+  30%{transform:translateY(var(--bounce-y, -6px));opacity:1}
+}
+@media (prefers-reduced-motion: reduce){
+  .typing-dots span,.typing-dots-sm span{animation:none}
+}
+
+/* ── Working session glyph (mallet tapping a wooden fish 木鱼, "+1" merit) ──
+   One 1.3s beat: the mallet drops onto the dome (~25%), the body squashes,
+   impact ticks flash and a "+1" floats up, then the mallet eases back up.
+   Lengths inside the SVG are user units (1 unit = 1/16 of the box). */
+.working-muyu{position:relative;display:inline-block;width:1em;height:1em;vertical-align:-.15em;line-height:1}
+.working-muyu>svg{display:block;width:100%;height:100%;overflow:visible}
+/* Sidebar-row slot: two text lines tall (18px title + 16px meta) so the swing and
+   the floating "+1" are never cramped, 26px wide so the title column stays usable. */
+.working-muyu-row{width:26px;height:34px}
+.live-session-row{min-height:35px;border-bottom:1px dashed var(--border)}
+.live-session-section-rows>div:last-child .live-session-row{border-bottom-color:transparent}
+.live-session-row .working-muyu-row{width:30px;height:36px}
+/* 会话分组淡色底（方案 B：五色统一深浅，取各主题自己的颜色，深色主题略加深） */
+.session-tint-0{background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.session-tint-1{background:color-mix(in srgb,var(--ok) 9%,transparent)}
+.session-tint-2{background:color-mix(in srgb,var(--aim) 9%,transparent)}
+.session-tint-3{background:color-mix(in srgb,var(--clarify) 9%,transparent)}
+.session-tint-4{background:color-mix(in srgb,var(--muted) 8%,transparent)}
+[data-theme="dark"] .session-tint-0{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+[data-theme="dark"] .session-tint-1{background:color-mix(in srgb,var(--ok) 12%,transparent)}
+[data-theme="dark"] .session-tint-2{background:color-mix(in srgb,var(--aim) 14%,transparent)}
+[data-theme="dark"] .session-tint-3{background:color-mix(in srgb,var(--clarify) 11%,transparent)}
+[data-theme="dark"] .session-tint-4{background:color-mix(in srgb,var(--muted) 11%,transparent)}
+.working-muyu-row>svg{transform:translateY(2px)}
+.working-muyu-mallet{transform-box:view-box;transform-origin:14.6px 6px;animation:working-muyu-swing 1.3s infinite}
+.working-muyu-body{transform-box:view-box;transform-origin:7px 12.6px;animation:working-muyu-squash 1.3s infinite}
+.working-muyu-tok{opacity:0;animation:working-muyu-tok 1.3s infinite}
+.working-muyu-merit{position:absolute;left:-20%;top:-25%;font-size:max(7px,.32em);font-weight:700;line-height:1;
+  white-space:nowrap;pointer-events:none;user-select:none;opacity:0;animation:working-muyu-merit 1.3s infinite}
+.working-muyu-row .working-muyu-merit{left:-2px;top:4px;font-size:8px}
+@keyframes working-muyu-swing{
+  0%{transform:rotate(8deg);animation-timing-function:cubic-bezier(.5,.05,.85,.4)}
+  25%{transform:rotate(-21deg);animation-timing-function:ease-out}
+  34%{transform:rotate(-14deg)}
+  46%{transform:rotate(-17deg);animation-timing-function:cubic-bezier(.4,0,.6,1)}
+  100%{transform:rotate(8deg)}
+}
+@keyframes working-muyu-squash{
+  0%,24%{transform:scale(1)}
+  28%{transform:scale(1.05,.9)}
+  38%{transform:scale(.98,1.03)}
+  48%,100%{transform:scale(1)}
+}
+@keyframes working-muyu-tok{0%,24%{opacity:0}27%{opacity:1}45%,100%{opacity:0}}
+@keyframes working-muyu-merit{
+  0%,24%{opacity:0;transform:translateY(2px)}
+  32%{opacity:1;transform:translateY(0)}
+  70%{opacity:.9;transform:translateY(-5px)}
+  90%,100%{opacity:0;transform:translateY(-7px)}
+}
+@media (prefers-reduced-motion: reduce){
+  .working-muyu-mallet,.working-muyu-body,.working-muyu-tok,.working-muyu-merit{animation:none}
+}
+@keyframes pulse-dot{
+  0%,100%{opacity:.3;transform:scale(.85)}
+  50%{opacity:1;transform:scale(1.1)}
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ── Code in messages ── */
+.msg-content{-webkit-user-select:text;user-select:text;cursor:text;overflow-wrap:break-word;word-break:break-word}
+.msg-content code{font-family:var(--mono);font-size:.9em}
+.msg-content :not(pre)>code{padding:.15em .4em;border-radius:var(--radius-sm);overflow-wrap:break-word;word-break:break-all}
+.msg-content pre{border:1px solid var(--border);border-radius:var(--radius-md);padding:12px 14px;overflow-x:auto;margin:6px 0;font-size:13px;font-family:var(--mono);line-height:1.5}
+
+/* ── Topbar ── */
+/* No backdrop-filter in opaque mode — it burns GPU every frame for zero visual benefit.
+   Only enabled when window is actually transparent (pi-dash-transparent on <html>). */
+.topbar-glass{background:var(--chrome);border-bottom:1px solid var(--border)}
+html.pi-dash-transparent .topbar-glass{
+  backdrop-filter:blur(12px) saturate(1.4);
+  -webkit-backdrop-filter:blur(12px) saturate(1.4)}
+
+/* ── Mobile system font ── */
+@media (max-width: 768px) {
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
+}
+
+/* ── PWA / Electron standalone — pad for macOS traffic lights ── */
+@media all and (display-mode: standalone) {
+  .standalone-pad{padding-left:80px}
+}
+html.is-standalone .standalone-pad{padding-left:80px}
+html.is-standalone #root{-webkit-app-region:no-drag}
+html.is-standalone .standalone-pad{-webkit-app-region:drag}
+html.is-standalone .standalone-pad button,
+html.is-standalone .standalone-pad a,
+html.is-standalone .standalone-pad input,
+html.is-standalone .standalone-pad select,
+html.is-standalone .standalone-pad [role="button"]{-webkit-app-region:no-drag}
+
+/* ── Scroll shadow ── */
+.scroll-shadow{
+  mask-image:linear-gradient(to bottom,transparent,black 16px,black calc(100% - 16px),transparent);
+  -webkit-mask-image:linear-gradient(to bottom,transparent,black 16px,black calc(100% - 16px),transparent)}
+
+/* ── Table row striping ── */
+.table-striped tbody tr:nth-child(even){background:var(--card-hl)}
+
+/* ── Skeleton placeholder (static — no shimmer animation) ── */
+.skeleton{background:var(--bg-elevated);border-radius:var(--radius-sm)}
+
+/* ── Press feedback ── */
+/* Tactile :active response. Uses filter (not transform) so it never disturbs layout
+   or the containing block of an open popover. */
+@media (hover:hover){
+  button:not(:disabled):active{
+    filter:brightness(.93);
+    transition-duration:60ms}
+}
+
+/* ── Reduced motion ── */
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{
+    animation-duration:.01ms !important;
+    animation-iteration-count:1 !important;
+    transition-duration:.01ms !important;
+    scroll-behavior:auto !important}
+}
+
+/* ─ Focus ring ── */
+/* Keyboard-only ring (mouse clicks no longer paint a ring). Text fields still match
+   :focus-visible on click, so they keep their ring. */
+.focus-ring:focus-visible{outline:none;border-color:var(--ring);
+  box-shadow:0 0 0 3px var(--accent-subtle)}
+/* Zero-specificity fallback so every interactive element is keyboard-discoverable
+   without fighting component styles. */
+:where(a,button,summary,[role="button"],input,select,textarea):focus-visible{
+  outline:2px solid var(--ring);outline-offset:2px}
+
+/* ── Syntax highlighting (highlight.js) ── */
+.hljs{color:var(--text)}
+.hljs-section{color:var(--accent)}
+.hljs-deletion{color:var(--diff-del-text)}
+.hljs-subst{color:var(--text)}
+.hljs-comment,.hljs-quote{color:var(--muted);font-style:italic}
+
+/* ── Command Palette ── */
+.cmdk-overlay{
+  position:fixed;inset:0;z-index:100;
+  background:rgba(0,0,0,0.5)}
+
+.cmdk-dialog-host{
+  position:fixed !important;top:20% !important;left:0 !important;right:0 !important;
+  margin:0 auto !important;z-index:101;width:min(560px,calc(100vw - 32px))}
+
+.cmdk-dialog-card{
+  width:100%;background:var(--card);border:1px solid var(--border);
+  border-radius:16px;box-shadow:0 24px 80px rgba(0,0,0,0.35);overflow:hidden}
+
+.cmdk-input-wrapper{display:flex;align-items:center;gap:10px;padding:14px 16px;border-bottom:1px solid var(--border)}
+.cmdk-search-icon{width:18px;height:18px;color:var(--muted);flex-shrink:0}
+.cmdk-input{flex:1;background:transparent;border:none;outline:none;font-size:14px;font-family:inherit;color:var(--text);caret-color:var(--accent)}
+.cmdk-input::placeholder{color:var(--muted)}
+
+.cmdk-badge{font-size:11px;font-family:var(--font-mono,ui-monospace,monospace);color:var(--muted);
+  background:var(--bg);border:1px solid var(--border);border-radius:5px;padding:2px 6px;line-height:1}
+
+.cmdk-list{max-height:min(420px,50vh);overflow-y:auto;overscroll-behavior:contain;padding:8px}
+.cmdk-empty{padding:32px 0;text-align:center;font-size:13px;color:var(--muted)}
+.cmdk-group{margin-bottom:4px}
+.cmdk-group [cmdk-group-heading]{font-size:11px;font-weight:600;text-transform:uppercase;
+  letter-spacing:0.06em;color:var(--muted);padding:8px 10px 4px;user-select:none}
+
+.cmdk-item{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:8px;
+  cursor:pointer;font-size:14px;color:var(--text);user-select:none}
+.cmdk-item[data-selected="true"],.cmdk-item.cmdk-item-active{background:var(--accent);color:#fff}
+.cmdk-item[data-selected="true"] .cmdk-kbd,
+.cmdk-item[data-selected="true"] .cmdk-item-meta,
+.cmdk-item[data-selected="true"] .cmdk-item-badge,
+.cmdk-item.cmdk-item-active .cmdk-kbd,
+.cmdk-item.cmdk-item-active .cmdk-item-meta,
+.cmdk-item.cmdk-item-active .cmdk-item-badge,
+.cmdk-item.cmdk-item-active .text-muted{color:rgba(255,255,255,.7);border-color:rgba(255,255,255,.2);background:rgba(255,255,255,.1)}
+
+.cmdk-item-icon{width:22px;display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:15px}
+.cmdk-dot{width:8px;height:8px;border-radius:50%;background:var(--muted);display:block}
+.cmdk-dot-active{background:#22c55e}
+.cmdk-item-content{flex:1;display:flex;align-items:center;gap:8px;min-width:0}
+.cmdk-item-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cmdk-item-meta{font-size:12px;color:var(--muted);white-space:nowrap}
+.cmdk-item-badge{font-size:11px;font-weight:600;color:var(--accent);
+  background:var(--accent-subtle,rgba(99,102,241,.1));padding:2px 8px;border-radius:999px;white-space:nowrap}
+.cmdk-kbd{font-size:12px;font-family:var(--font-mono,ui-monospace,monospace);color:var(--muted);
+  background:var(--bg);border:1px solid var(--border);border-radius:5px;padding:3px 7px;
+  line-height:1.2;margin-left:auto;white-space:nowrap}
+.cmdk-slash{font-family:var(--font-mono,ui-monospace,monospace);font-size:13px;font-weight:600;color:var(--accent);width:auto !important}
+
+/* ── Stat chip rail ── */
+.stat-chip-rail{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 12px 8px}
+.stat-chip{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;border-radius:9999px;
+  border:1px solid var(--border);background:var(--bg-elevated);
+  font:600 11px/1 var(--mono);color:var(--text);white-space:nowrap;cursor:default}
+.stat-chip-dot{width:7px;height:7px;border-radius:9999px;flex:none;background:currentColor}
+.stat-chip-label{color:var(--muted);letter-spacing:.04em;text-transform:uppercase;font-size:10px;font-weight:700}
+.stat-chip-value{color:var(--text-strong);font-weight:700;font-size:11px;font-variant-numeric:tabular-nums}
+.stat-chip-sub{color:var(--muted);font-weight:600}
+.stat-rail{display:flex;flex-direction:column}
+.stat-rail-bar{width:100%;height:6px;display:flex;overflow:hidden;cursor:default;
+  background:var(--border);border-radius:9999px;margin:2px 12px 0;width:calc(100% - 24px)}
+.stat-rail-bar>div:first-child{border-radius:9999px 0 0 9999px}
+
+/* ── Status-line footer ── */
+.status-line{display:flex;align-items:stretch;gap:6px;flex-wrap:wrap;padding:0 12px 8px}
+.status-cell{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:var(--radius-sm);
+  border:1px solid var(--border);background:var(--bg-elevated);
+  font:600 11px/1 var(--mono);color:var(--text);white-space:nowrap;max-width:340px;overflow:hidden}
+.status-cell-label{color:var(--muted);text-transform:uppercase;letter-spacing:.05em;font-size:10px;font-weight:700}
+.status-cell-value{color:var(--text-strong);font-weight:600;overflow:hidden;text-overflow:ellipsis}
+html[data-theme="aurora-glow"] .status-cell{
+  border-color:rgba(205,214,244,.1);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 .4rem .9rem rgba(0,0,0,.28)}
+
+/* ── cmdk-dialog (legacy compat — used directly in CommandPalette + SessionPicker) ── */
+.cmdk-dialog{
+  position:fixed !important;top:20% !important;left:50% !important;
+  transform:translateX(-50%) !important;z-index:101;
+  width:min(560px,calc(100vw - 32px));
+  background:var(--card);border:1px solid var(--border);border-radius:16px;
+  box-shadow:0 24px 80px rgba(0,0,0,0.35);overflow:hidden}
+.cmdk-dialog.cmdk-dialog--fullview{
+  top:4vh !important;width:min(780px,calc(100vw - 32px));
+  height:92vh;display:flex;flex-direction:column;overflow:hidden}

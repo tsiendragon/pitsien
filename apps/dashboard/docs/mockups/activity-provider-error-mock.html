@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mock · 活动视图展示「模型请求失败」等异常</title>
+<style>
+  :root{
+    --bg:#fafafa;--bg-elevated:#fff;--bg-hover:#f0f0f0;--card:#fff;
+    --text:#3f3f46;--text-strong:#18181b;--muted:#71717a;--muted-strong:#52525b;--faint:#a1a1aa;
+    --border:#e4e4e7;--border-strong:#d4d4d8;
+    --accent:#1d5aaf;--accent-subtle:rgba(29,90,175,.12);
+    --ok:#11695e;--ok-subtle:rgba(17,105,94,.1);
+    --warn:#935b06;--warn-subtle:rgba(147,91,6,.1);
+    --danger:#c8196a;--danger-subtle:rgba(200,25,106,.1);
+    --aim:#7c3aed;--aim-subtle:rgba(124,58,237,.12);
+    --sans:'Inter',-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;
+    --mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+    --shadow-lg:1px 2px 3px hsl(220 40% 18%/.08),3px 6px 10px hsl(220 40% 18%/.07),6px 12px 22px hsl(220 40% 18%/.06);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:400 13px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+  .page{max-width:1040px;margin:0 auto;padding:26px 20px 90px}
+  h1{margin:0 0 4px;font-size:16px;color:var(--text-strong)}
+  h2{margin:26px 0 8px;font-size:13px;color:var(--text-strong)}
+  .lede{margin:0;color:var(--muted);font-size:12px}
+  .lede code,.mono{font-family:var(--mono);background:var(--bg-elevated);border:1px solid var(--border);border-radius:4px;padding:0 4px;font-size:11px}
+  .kbd{display:inline-block;font-family:var(--mono);background:var(--bg-elevated);border:1px solid var(--border-strong);border-bottom-width:2px;border-radius:4px;padding:0 4px;font-size:11px}
+
+  .panel{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+  .panel + .panel{margin-top:14px}
+  .panel.old{border-style:dashed}
+  .panel-hd{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+  .tag{display:inline-flex;align-items:center;border-radius:999px;padding:1px 8px;font-size:11px;line-height:18px;white-space:nowrap}
+  .tag.grey{background:var(--bg-hover);color:var(--muted-strong)}
+  .tag.blue{background:var(--accent-subtle);color:var(--accent)}
+  .tag.purple{background:var(--aim-subtle);color:var(--aim)}
+  .tag.ok{background:var(--ok-subtle);color:var(--ok)}
+  .tag.warn{background:var(--warn-subtle);color:var(--warn)}
+  .tag.danger{background:var(--danger-subtle);color:var(--danger)}
+  .panel-hd .note{font-size:11px;color:var(--muted)}
+
+  /* ── 活动卡片（与真实活动卡同一套观感） ── */
+  .act{border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--card)}
+  .act.blocked{border-color:rgba(200,25,106,.45)}
+  .act-hd{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted)}
+  .act-hd .idx{font-family:var(--mono);font-weight:600}
+  .chip-user{background:var(--aim-subtle);color:var(--aim);border-radius:999px;padding:0 8px;font-size:11px;line-height:18px}
+  .ask{margin:4px 0 2px;font-size:15px;font-weight:600;color:var(--aim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .badge{margin-left:auto;border-radius:999px;padding:0 8px;font-size:11px;line-height:18px;white-space:nowrap}
+  .badge.run{background:var(--accent-subtle);color:var(--accent)}
+  .badge.blocked{background:var(--danger-subtle);color:var(--danger);font-weight:500}
+  .badge.done{background:var(--ok-subtle);color:var(--ok)}
+  .badge.incomplete{background:var(--warn-subtle);color:var(--warn)}
+  .muted-line{font-size:12px;color:var(--muted);margin:6px 0 0}
+  .steps{list-style:none;margin:6px 0 0;padding:0;font-size:12px}
+  .steps li{margin:2px 0;padding-left:2px}
+  .steps .ok{color:var(--ok)}
+  .steps .run{color:var(--accent)}
+
+  /* 回复/追问那一栏（截图里「展开全部 / 弹窗阅读」的位置） */
+  .tl{margin-top:8px;border-top:1px solid var(--border);padding-top:6px}
+  .tl-hd{display:flex;gap:6px;align-items:center;font-size:11px;font-weight:600;color:var(--muted);margin-bottom:4px}
+  .tl-hd .right{margin-left:auto;font-weight:400}
+  .tl-row{display:flex;gap:6px;align-items:center;font-size:11px;color:var(--muted);padding:1px 0}
+  .tl-row .acts{margin-left:auto;display:flex;gap:8px;align-items:center;flex:none}
+  .link{border:0;background:transparent;padding:0;cursor:pointer;font:inherit;font-size:11px;color:var(--muted);font-family:var(--sans)}
+  .link:hover{color:var(--accent);text-decoration:underline}
+  .link.danger{color:var(--danger)}
+  .link.danger:hover{color:var(--danger);text-decoration:underline}
+
+  /* ── 新增：异常行（合并后只占一行） ── */
+  .err{border:1px solid rgba(200,25,106,.45);background:var(--danger-subtle);border-radius:7px;padding:4px 8px;margin:4px 0}
+  .err-hd{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--danger);font-weight:600}
+  .err-hd .icon{flex:none}
+  .err-hd .count{background:rgba(200,25,106,.16);border-radius:999px;padding:0 6px;font-size:10.5px;line-height:16px}
+  .err-hd .times{font-family:var(--mono);font-weight:400;color:var(--muted-strong);font-size:10.5px}
+  .err-hd .acts{margin-left:auto;display:flex;gap:8px;align-items:center;font-weight:400}
+  .err-body{margin:2px 0 0;font-family:var(--mono);font-size:11px;color:var(--muted-strong);
+            overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .err-why{margin:3px 0 0;font-size:11px;color:var(--muted)}
+  /* 折叠态更安静：只剩一行，展开后才是完整错误 */
+  .err.quiet{background:rgba(200,25,106,.05)}
+
+  /* 活动状态里的小徽章（步骤进度旁边） */
+  .progress{font-family:var(--mono)}
+
+  /* ── 弹窗：复用「读长文」那套尺寸 ── */
+  .overlay{position:fixed;inset:0;z-index:70;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.35);padding:16px}
+  .overlay.open{display:flex}
+  .sheet{display:flex;flex-direction:column;width:100%;max-width:min(900px,94vw);max-height:88vh;background:var(--card);
+         border:1px solid var(--border);border-radius:10px;overflow:hidden;box-shadow:var(--shadow-lg)}
+  .sheet-hd{display:flex;align-items:center;gap:12px;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--bg-elevated)}
+  .sheet-hd .ttl{font-size:12px;font-weight:600;color:var(--text-strong)}
+  .sheet-hd .meta{margin-top:2px;font-size:11px;color:var(--muted);font-family:var(--mono)}
+  .sheet-hd .close{margin-left:auto;flex:none;cursor:pointer;background:var(--bg);border:1px solid var(--border);border-radius:5px;padding:3px 9px;font-size:11px;color:var(--muted);font-family:var(--sans)}
+  .sheet-hd .close:hover{border-color:var(--accent);color:var(--accent)}
+  .sheet-bd{min-height:0;flex:1 1 auto;overflow-y:auto;padding:12px 14px 18px}
+  .sheet-ft{border-top:1px solid var(--border);background:var(--bg-elevated);padding:6px 12px;font-size:11px;color:var(--muted);display:flex;gap:12px;flex-wrap:wrap}
+
+  .block{border:1px solid rgba(200,25,106,.4);border-radius:8px;padding:8px 10px;margin-bottom:10px}
+  .block .bh{display:flex;gap:8px;align-items:center;font-size:11.5px;font-weight:600;color:var(--danger)}
+  .block .bh .when{font-family:var(--mono);font-weight:400;color:var(--muted-strong);font-size:10.5px}
+  .block .bh .acts{margin-left:auto;font-weight:400;display:flex;gap:8px}
+  .block pre{margin:4px 0 0;padding:6px 8px;background:var(--bg-hover);border-radius:5px;font-family:var(--mono);
+             font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-word;color:var(--muted-strong);max-height:14rem;overflow:auto}
+  .block .hint{margin:4px 0 0;font-size:11px;color:var(--muted)}
+
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+  th{font-size:11px;color:var(--muted);font-weight:600;background:var(--bg-elevated)}
+  td .pick{color:var(--ok);font-weight:600}
+  td .drop{color:var(--danger)}
+
+  .kv{font-size:12px;margin:4px 0}
+  .kv b{color:var(--text-strong);font-weight:600}
+  .check{list-style:none;margin:6px 0 0;padding:0;font-size:12px}
+  .check li{margin:3px 0;padding-left:20px;position:relative}
+  .check li:before{content:"✓";position:absolute;left:2px;color:var(--ok);font-weight:700}
+  .check li.todo:before{content:"○";color:var(--faint)}
+  .warnbox{margin-top:10px;border:1px solid var(--warn-subtle);background:rgba(147,91,6,.06);border-radius:8px;padding:8px 10px;font-size:12px;color:var(--muted-strong)}
+  .warnbox b{color:var(--warn)}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media (max-width:820px){.cols{grid-template-columns:1fr}}
+  .phone{width:360px;max-width:100%;border:1px solid var(--border-strong);border-radius:16px;padding:10px;background:var(--card)}
+  .phone .ask{font-size:13px}
+  .phone .err-hd{font-size:11px;flex-wrap:wrap;row-gap:2px}
+  .phone .err-hd .times{display:none}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>活动视图里看不到「模型请求失败」——怎么补</h1>
+  <p class="lede">需求：模型请求报错（429 限流、5xx、超时等）现在只在对话流里显示，切到活动视图就全丢了。本页是待评审的界面稿，红框里的「查看全部 / 详情」都能真点。</p>
+  <p class="lede" style="margin-top:6px">依据：我在本机 146 个会话记录里查到同类报错的实际形态——一条「助手消息」，正文为空，带 <code>stopReason: error</code> 和 <code>errorMessage</code>（如 <code>429 ... Too many requests</code>）。</p>
+
+  <!-- ============ 0. 结论 ============ -->
+  <h2>一、结论先说</h2>
+  <div class="panel">
+    <div class="kv"><b>为什么会丢</b>：这类报错在会话记录里是「助手消息 + 出错标记 + 错误原文，正文为空」。活动视图拼卡片时只认「有正文的回复 / 追问 / 工具调用」，空正文的报错整条被跳过。</div>
+    <div class="kv"><b>怎么补</b>：把报错当成<b>所属活动的一件事</b>挂在活动里，和回复、追问排在同一条时间线上（按发生时间），既不新开活动，也不进「执行步骤」假装是动作。</div>
+    <div class="kv"><b>关键约束</b>：报错常常连发（你截图里 14:58:41 / 43 / 47 / 55 连着四条 429）。<b>必须合并成一行</b>，否则一个活动卡能被刷满屏，反而更难读。</div>
+    <div class="kv"><b>状态也要跟着变</b>：出过错的活动，右上角不能再一直显示「进行中」，要变成红色的「受阻」，一眼就能看出这次请求卡住了。</div>
+  </div>
+
+  <!-- ============ 1. 现状 ============ -->
+  <h2>二、现在活动视图长什么样</h2>
+  <div class="panel old">
+    <div class="panel-hd"><span class="tag grey">现状</span><span class="note">对话流里四条 429，活动视图里只剩请求标题和一句「尚无可确认的执行步骤」</span></div>
+    <div class="act">
+      <div class="act-hd"><span class="idx">#1</span><span class="chip-user">用户请求</span><span class="mono">14:39</span><span class="badge incomplete" style="margin-left:auto">未完成</span></div>
+      <div class="ask">帮我分析一下中国的 ID drivers 的通过率 是不是真的是 0%</div>
+      <p class="muted-line">尚无可确认的执行步骤</p>
+    </div>
+    <ul class="check" style="margin-top:10px">
+      <li class="todo">报错全丢：不知道到底为什么停下来</li>
+      <li class="todo">状态容易误读：看着像「还在跑」或「没做事」，其实是模型侧限流</li>
+      <li class="todo">想核对原因只能切回对话流翻很久</li>
+      <li class="todo">连发四条 429 时，对话流本身也已经很吵</li>
+    </ul>
+  </div>
+
+  <!-- ============ 2. 方案 ============ -->
+  <h2>三、三种做法，我推荐 A</h2>
+  <div class="panel">
+    <table>
+      <thead><tr><th style="width:120px">方案</th><th>长什么样</th><th style="width:200px">好处 / 代价</th><th style="width:70px">取舍</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><b>A · 挂进活动时间线</b><br><span class="note" style="font-size:11px;color:var(--muted)">（同类连续报错合并）</span></td>
+          <td>活动卡里出现一行红框「⚠️ 模型请求失败 ×4 · 14:58:41–14:58:55」，右侧「查看全部」；点开逐条看完整错误</td>
+          <td>一次请求仍是一个活动；位置符合「什么时候出的错」；连发不占地方</td>
+          <td><span class="pick">推荐</span></td>
+        </tr>
+        <tr>
+          <td>B · 报错单独成活动卡</td>
+          <td>每条报错开一个「模型请求失败」卡片</td>
+          <td>显眼，但一次请求被拆成 5 个活动；连发时活动数暴涨，时间线全是红卡</td>
+          <td><span class="drop">不做</span></td>
+        </tr>
+        <tr>
+          <td>C · 只在卡头加红点和悬停</td>
+          <td>活动卡右上加个红点，鼠标悬停才看得到错误</td>
+          <td>最省地方，但手机上没悬停＝看不到；错误内容也读不全</td>
+          <td><span class="drop">不做</span></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- ============ 3. 改造后 ============ -->
+  <h2>四、改造后长这样（都能点）</h2>
+
+  <div class="panel">
+    <div class="panel-hd"><span class="tag purple">示例 1</span><span class="note">连发 4 条 429：合并成一行，点「查看全部」逐条读</span></div>
+    <div class="act blocked">
+      <div class="act-hd">
+        <span class="idx">#1</span><span class="chip-user">用户请求</span><span class="mono">14:39</span>
+        <span class="badge blocked">受阻</span>
+      </div>
+      <div class="ask">帮我分析一下中国的 ID drivers 的通过率 是不是真的是 0%</div>
+      <ul class="steps">
+        <li><span class="ok">✓</span> 读取 SQL 文件 <span class="mono" style="font-size:10.5px;color:var(--muted)">query.sql</span></li>
+      </ul>
+
+      <div class="tl">
+        <div class="tl-hd">过程记录 · 异常与回复<span class="right">按发生顺序</span></div>
+
+        <div class="tl-row"><span>进度说明</span><span class="acts"><span class="mono" style="font-size:10px;color:var(--faint)">86 字符</span></span></div>
+        <p style="margin:0 0 4px;font-size:12px;color:var(--text)">没有这张表的访问权限，所以没法直接算出结果。先按你给的 SQL 判断口径可能出问题的地方。</p>
+
+        <!-- 合并后的异常行 -->
+        <div class="err">
+          <div class="err-hd">
+            <span class="icon">⚠️</span>
+            <span>模型请求失败</span><span class="count">×4</span>
+            <span class="times">14:58:41 – 14:58:55</span>
+            <span class="acts">
+              <button class="link danger" type="button" onclick="openErrors()">查看全部</button>
+            </span>
+          </div>
+          <p class="err-body">429 status code (no body)</p>
+          <p class="err-why">模型服务限流。这不是你的操作问题，也不是会话坏了；稍等一会儿再发一次就行。</p>
+        </div>
+      </div>
+    </div>
+    <p class="muted-line">说明：进度说明、异常、回复按真实发生顺序排在同一条线上，异常在中间，就说明它是「读完 SQL、还没给出结论」的时候发生的。</p>
+  </div>
+
+  <div class="panel">
+    <div class="panel-hd"><span class="tag purple">示例 2</span><span class="note">只错一次（比如请求超时）：一行就够，点「详情」看原文</span></div>
+    <div class="act blocked">
+      <div class="act-hd">
+        <span class="idx">#2</span><span class="chip-user">用户请求</span><span class="mono">15:12</span>
+        <span class="badge blocked">受阻</span>
+      </div>
+      <div class="ask">把 pt 换成最近 7 天再跑一遍</div>
+      <div class="tl" style="margin-top:6px">
+        <div class="tl-hd">过程记录 · 异常<span class="right">按发生顺序</span></div>
+        <div class="err">
+          <div class="err-hd">
+            <span class="icon">⚠️</span><span>模型请求失败</span>
+            <span class="times">15:12:08</span>
+            <span class="acts"><button class="link danger" type="button" onclick="openErrors(true)">详情</button></span>
+          </div>
+          <p class="err-body">timeout: request did not complete within 600s</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-hd"><span class="tag purple">示例 3</span><span class="note">第一条请求就失败：没有任何活动可挂，必须自己开一张卡，不能让错误消失</span></div>
+    <div class="act blocked">
+      <div class="act-hd">
+        <span class="idx">#3</span><span class="chip-user" style="background:var(--danger-subtle);color:var(--danger)">异常</span><span class="mono">15:30</span>
+        <span class="badge blocked">受阻</span>
+      </div>
+      <div class="ask" style="color:var(--text-strong)">模型请求失败：这条请求没有得到任何回复</div>
+      <div class="tl" style="margin-top:6px">
+        <div class="tl-hd">过程记录 · 异常<span class="right">按发生顺序</span></div>
+        <div class="err">
+          <div class="err-hd"><span class="icon">⚠️</span><span>模型请求失败</span><span class="times">15:30:02</span>
+            <span class="acts"><button class="link danger" type="button" onclick="openErrors(true)">详情</button></span></div>
+          <p class="err-body">502 status code (no body)</p>
+          <p class="err-why">这一次请求没有产生任何回复；重新发送同一条输入即可。</p>
+        </div>
+      </div>
+    </div>
+    <p class="muted-line">这种情况只在「确实没有可归属的活动」时出现，不会把正常的请求拆开。</p>
+  </div>
+
+  <!-- ============ 4. 弹窗 ============ -->
+  <h2>五、点「查看全部」之后：逐条错误</h2>
+  <div class="panel">
+    <div class="kv">沿用刚才「读长文」的同一个弹窗（尺寸、Esc 关闭、关闭后焦点回按钮都一样），不新造组件。</div>
+    <div class="kv">每条错误单独一块：时间 + 精简后的原因 + 错误原文（等宽、可滚动、可复制）。连续四条就是四块，顺序和发生时间一致。</div>
+    <div class="kv">顶部一行汇总：<span class="mono">429 ×4 · 14:58:41–14:58:55 · 同一原因</span>，不用逐条猜。</div>
+    <div style="margin-top:10px"><button class="link danger" type="button" onclick="openErrors()" style="font-size:12px;border:1px solid rgba(200,25,106,.45);border-radius:6px;padding:2px 9px;background:rgba(200,25,106,.06)">打开「查看全部 4 条」弹窗</button></div>
+  </div>
+
+  <!-- ============ 5. 状态徽章 ============ -->
+  <h2>六、活动状态怎么标（要你定）</h2>
+  <div class="panel">
+    <div class="cols">
+      <div>
+        <div class="kv"><b>方案 1（推荐）新增「受阻」</b></div>
+        <p style="margin:4px 0"><span class="badge blocked">受阻</span> <span style="font-size:12px;color:var(--muted)">红色</span></p>
+        <div class="kv" style="color:var(--muted)">出过错、且之后没有新的成功执行时用它；后来恢复了就变成「已完成」。</div>
+      </div>
+      <div>
+        <div class="kv"><b>方案 2 沿用现有「未完成」</b></div>
+        <p style="margin:4px 0"><span class="badge incomplete">未完成</span> <span style="font-size:12px;color:var(--muted)">黄色</span></p>
+        <div class="kv" style="color:var(--muted)">不改状态种类，但「没跑完」和「模型报错」看不出区别。</div>
+      </div>
+    </div>
+    <div class="warnbox"><b>我的判断</b>：报错属于「这次请求被卡住」，和「还没跑完」是两件事，值得单独一个红徽章。代价是要在活动状态里多加一种取值。</div>
+  </div>
+
+  <!-- ============ 6. 手机 ============ -->
+  <h2>七、手机 / 窄屏</h2>
+  <div class="panel">
+    <div class="cols">
+      <div class="phone">
+        <div class="act blocked">
+          <div class="act-hd"><span class="idx">#1</span><span class="chip-user">用户请求</span><span class="badge blocked">受阻</span></div>
+          <div class="ask">帮我分析一下中国的 ID drivers 的通过率…</div>
+          <div class="err">
+            <div class="err-hd"><span class="icon">⚠️</span><span>模型请求失败</span><span class="count">×4</span>
+              <span class="acts"><button class="link danger" type="button" onclick="openErrors()">查看</button></span></div>
+            <p class="err-body">429 status code (no body)</p>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="kv"><b>窄屏规则</b>：时间区间省略，按钮从「查看全部」缩成「查看」；原因说明那一行保留（手机上最需要「这不是我操作错了」这句话）。</div>
+        <div class="kv"><b>弹窗</b>：和长文阅读弹窗一致，几乎全屏，错误原文可横向不换行滚动（太长的 JSON 不会撑破卡片）。</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 7. 实现与验收 ============ -->
+  <h2>八、实现代价与验收</h2>
+  <div class="panel">
+    <div class="cols">
+      <div>
+        <div class="kv"><b>改动点（纯前端，约 3 处）</b></div>
+        <ul class="check">
+          <li>拼装活动时识别「出错消息」和「自动重试事件」，不丢</li>
+          <li>连续同类报错合并成一条（同原因、间隔在 1 分钟内）</li>
+          <li>活动卡里渲染异常行 + 复用现有弹窗看逐条详情</li>
+          <li>活动状态多一种「受阻」</li>
+          <li>不动后端接口、不加依赖</li>
+        </ul>
+      </div>
+      <div>
+        <div class="kv"><b>验收怎么看</b></div>
+        <ul class="check">
+          <li>你截图那 4 条 429：活动视图出现一行「×4」</li>
+          <li>点开能看到四条各自的时间与完整原文</li>
+          <li>正常活动（没报错）样子完全不变</li>
+          <li>报错后又有成功执行 → 状态最终回到「已完成」</li>
+          <li>第一条请求就失败时，错误不消失</li>
+        </ul>
+      </div>
+    </div>
+    <div class="warnbox"><b>口径提醒</b>：这里只是把已有报错显示出来，不改请求、不自动重试、不影响统计。<b>「重试」按钮这次不做</b>，避免出现「点了没反应」的假功能。</div>
+  </div>
+
+  <!-- ============ 8. 待定 ============ -->
+  <h2>九、需要你定的四点</h2>
+  <div class="panel">
+    <div class="kv"><b>1. 合并规则</b>：同原因、间隔 1 分钟内算一次连发（合并成 ×N），还是不做合并、全列出来？我建议合并。默认按「同原因 + 60 秒内合并」做。</div>
+    <div class="kv"><b>2. 活动状态</b>：新增红色「受阻」，还是沿用黄色「未完成」？我建议新增「受阻」。默认按新增做。</div>
+    <div class="kv"><b>3. 要不要给人话解释</b>：像「模型服务限流，不是你的操作问题」这种一句话说明（按状态码生成）。我建议要，默认加。</div>
+    <div class="kv"><b>4. 自动重试提示要不要一起做</b>：实时流里本来就有「第几次重试 / 重试成功」的事件（只在运行中出现，本机 146 个会话记录里没找到落盘的记录）。我建议<b>这次先不做</b>，先只把真正报错显示全。默认不做。</div>
+  </div>
+</div>
+
+<!-- ===================== 弹窗：全部 4 条 ===================== -->
+<div class="overlay" id="overlay" onclick="if(event.target===this)closeErrors()">
+  <section class="sheet" role="dialog" aria-modal="true" aria-label="模型请求失败详情">
+    <header class="sheet-hd">
+      <div>
+        <div class="ttl">模型请求失败详情</div>
+        <div class="meta" id="sheetMeta">429 ×4 · 14:58:41–14:58:55 · 同一原因</div>
+      </div>
+      <button class="close" type="button" onclick="closeErrors()">关闭</button>
+    </header>
+    <div class="sheet-bd" id="sheetBody"></div>
+    <footer class="sheet-ft">
+      <span>来源：活动 #1 · 用户请求 14:39</span>
+      <span>只读视图，不会自动重试</span>
+      <span style="margin-left:auto">Esc 关闭</span>
+    </footer>
+  </section>
+</div>
+
+<script>
+  const ERROR_RAW = '429: {"message":"<429> InternalError.Algo: An error occurred in model serving, error message is: [Too many requests.]","type":"rate_limit_error","code":"rate_limit_exceeded"}'
+
+  function block(time, raw, hint) {
+    return '<div class="block">'
+      + '<div class="bh"><span>⚠️ 模型请求失败</span><span class="when">' + time + '</span>'
+      + '<span class="acts"><button class="link" type="button" onclick="copyText()">复制原文</button></span></div>'
+      + '<pre>' + raw.replace(/&/g,'&amp;').replace(/</g,'&lt;') + '</pre>'
+      + (hint ? '<p class="hint">' + hint + '</p>' : '')
+      + '</div>'
+  }
+
+  function openErrors(single) {
+    const body = document.getElementById('sheetBody')
+    const meta = document.getElementById('sheetMeta')
+    if (single) {
+      meta.textContent = '429 ×1 · 15:12:08'
+      body.innerHTML = block('15:12:08', 'timeout: request did not complete within 600s', '这次请求超时，没有产生任何回复。')
+    } else {
+      meta.textContent = '429 ×4 · 14:58:41–14:58:55 · 同一原因'
+      body.innerHTML = [
+        block('14:58:41', ERROR_RAW, '模型服务限流（429）。这不是你的操作问题。'),
+        block('14:58:43', ERROR_RAW, ''),
+        block('14:58:47', ERROR_RAW, ''),
+        block('14:58:55', ERROR_RAW, '连发 4 次后停下；之后再发的请求会正常排队。'),
+      ].join('')
+    }
+    document.getElementById('overlay').classList.add('open')
+  }
+  function closeErrors(){ document.getElementById('overlay').classList.remove('open') }
+  function copyText(){ /* 稿子里只示意按钮位置，不做真实复制 */ }
+  document.addEventListener('keydown', e => { if(e.key === 'Escape') closeErrors() })
+</script>
+</body>
+</html>
