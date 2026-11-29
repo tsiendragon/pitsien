@@ -60,6 +60,38 @@ const IGNORED_IPV4 = /^(?:127\.|0\.|255\.|169\.254\.|192\.0\.2\.|198\.51\.100\.|
 
 const INTERNAL_TLD = /(?<![\w.-])((?:[a-z0-9][a-z0-9-]*\.)+(?:internal|corp|intranet|intra|lan|local|home\.arpa))(?::\d{2,5})?\b/i;
 
+/**
+ * `.local` 这类后缀既可能是内网域名，也可能是包路径或文件名。只有处在主机位置的才是主机：
+ * 前面不是 `package`/`import` 之类的声明，后面也不跟文件扩展名或包成员。
+ * 例：`package com.acme.svc.data.local`、`ourModels.local.json`、`data.local.Store`。
+ */
+const HOST_NAMESPACE_BEFORE =
+  /(?:^|[^\w-])(?:package|import|namespace|using)\s+["'`]?$/i;
+
+/** 域名后面紧跟扩展名，说明那是文件（ourModels.local.json、x.corp.yaml）。 */
+const HOST_FILE_AFTER =
+  /^\.(?:json5?|jsonc|ya?ml|toml|ini|conf|cfg|env|txt|md|tsx?|jsx?|mjs|cjs|py|rb|go|rs|kt|kts|java|swift|sh|lock|db|sqlite3?|log|csv|xml|html|css|scss|png|jpe?g|gif|webp|svg|pdf|ico)\b/i;
+
+/** `data.local.Store` / `data.local.utils`：后面还有包段，属包路径。 */
+const HOST_PACKAGE_MEMBER_AFTER = /^\.[A-Za-z]/;
+
+/** `!cfg.internal)` —— 紧跟右括号说明是代码里的成员链，不是主机名。 */
+const HOST_CODE_TAIL_AFTER = /^\)/;
+
+/**
+ * 域名出现在包路径或文件名位置：`package com.acme.svc.data.local`、
+ * `import com.acme.svc.data.local.Store`、`ourModels.local.json`。
+ * 两条主机规则都用它，否则换一条规则去匹配同一串包名，误报只是换个命中类别。
+ */
+function inPackagePosition(before: string, after: string): boolean {
+  return (
+    HOST_NAMESPACE_BEFORE.test(before) ||
+    HOST_FILE_AFTER.test(after) ||
+    HOST_PACKAGE_MEMBER_AFTER.test(after) ||
+    HOST_CODE_TAIL_AFTER.test(after)
+  );
+}
+
 const K8S_HOST = /(?<![\w.-])((?:[a-z0-9][a-z0-9-]*\.){1,3}[a-z0-9][a-z0-9-]*\.svc(?:\.cluster\.local)?)(?::\d{2,5})?\b/i;
 
 const CREDENTIAL_URL = /[a-z][a-z0-9+.-]{1,15}:\/\/[^\s/:@"']{1,64}:[^\s/@"']{1,128}@[^\s/:@]+/i;
@@ -75,13 +107,74 @@ const PERSON_NAME_JSON =
 const CREDENTIAL_ASSIGNMENT =
   /(?:password|passwd|pwd|secret|api[_-]?key|apikey|access[_-]?key|secret[_-]?key|private[_-]?key|auth[_-]?token|access[_-]?token|client[_-]?secret)\s*[:=]\s*["']?([^\s"',;]{8,})/i;
 
-const ASSIGNMENT_PLACEHOLDER =
-  /^(?:\$\{?|<|\{\{|%\(|process\.env|os\.environ|os\.getenv|env\.|getenv|config\.|settings\.|.*(?:xxx|XXX|\*\*\*|placeholder|change-?me|redacted|dummy|sample|fake|example|todo|none|null|undefined|true|false))/i;
+const ASSIGNMENT_REFERENCE =
+  /^(?:\$\{?|<|\{\{|%\(|process\.env|os\.environ|os\.getenv|env\.|getenv|config\.|settings\.)/i;
+
+/**
+ * 占位词只有在「整个值就是它」时才算（`password = "changeme"`）。
+ * 早先的 `.*(?:example|sample|dummy)` 写法会把 `MyExamplePass2024` 这类真口令一起放过。
+ */
+const PLACEHOLDER_VALUE =
+  /^(?:placeholder|change-?me|redacted|dummy|sample|fake|example|todo|none|null|true|false)$/i;
+
+/**
+ * 值以掩码结尾（`sk-ant-...`、`secret***`、`sk-xxxxxxxxxxxx`）：文档里的占位写法。
+ * 真凭证不会把掩码写进密钥本体；但掩码只在值尾才算，`s3cr3t...V4lue` 照旧可疑。
+ */
+const MASKED_SUFFIX = /(?:x{6,}|\*{3,}|\.{3,}|…+)[\s"'`),;]*$/i;
+
+/**
+ * 整个凭据就是一个掩码组成（`sk-proj-xxxxxxxxxxxxxxxx`、`ghp_********`），
+ * 不区分大小写地按「前缀段 + 掩码段」判断。真实令牌不会这么规律。
+ */
+const MASKED_TOKEN = /^(?:[A-Za-z0-9]+[-_])*(?:x{6,}|\*{3,}|\.{3,}|…+)$/i;
+
+/** 赋值右侧是代码表达式而不是字面口令：函数调用、成员链、裸变量名。 */
+const CODE_CALL = /^[A-Za-z_$][\w$]*(?:\.[\w$]+)*\s*[([]/;
+const CODE_MEMBER_CHAIN = /^[A-Za-z_$][\w$]*(?:\??\.[\w$]+)+$/;
+const CODE_IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+
+/** 两个标识符共有的末尾长度（不区分大小写）。 */
+function commonSuffixLength(a: string, b: string): number {
+  const left = a.toLowerCase();
+  const right = b.toLowerCase();
+  let n = 0;
+  while (n < left.length && n < right.length && left[left.length - 1 - n] === right[right.length - 1 - n]) n += 1;
+  return n;
+}
+
+/**
+ * `apiKey = dashscopeApiKey()`、`appSecret: this.cfg.larkAppSecret`、
+ * `SecretKey = synchronized(lock)` 这类右侧是引用/调用，值本身在别处，
+ * 不是把口令写进了这一行。裸标识符只有一种情况算引用：它的尾部就是键名本身
+ * （`appSecret = keepExistingSecret`、`apiKey = apiKey`）。
+ * 所以 `password = hunter2hunter2`、`secret = topsecret` 不会被放过。
+ */
+function looksLikeCodeReference(value: string, prefix: string): boolean {
+  if (CODE_CALL.test(value)) return true;
+  if (CODE_MEMBER_CHAIN.test(value)) return true;
+  if (!CODE_IDENTIFIER.test(value)) return false;
+  const key = prefix.replace(/[\s:=]+$/g, "").toLowerCase();
+  if (key.length < 4) return false;
+  return commonSuffixLength(value, key) >= key.length;
+}
+
+/**
+ * 函数签名里的参数是类型注解（`secret: string):`、`token: string,`），不是赋值。
+ * 必须看到「标识符 + 标点尾巴」才算：值以 `, ) ] } ; :` 收尾的是签名或调用。
+ */
+function looksLikeTypeAnnotation(value: string): boolean {
+  return /^[A-Za-z_$][\w$]*(?:\[\])?(?:[?!])?[)\]};,:]+$/.test(value);
+}
 
 const EMAIL_EXCLUDE_DOMAINS = new Set([
   "example.com", "example.org", "example.net", "test.com", "localhost",
   "types", "media", "import", "param", "returns", "author", "license",
 ]);
+
+/** `icon_16x16@2x.png` 这类 Retina 资源名长得像邮箱，但域名段落在图片扩展名上。 */
+const ASSET_EXTENSION =
+  /\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|pdf|mp4|mov|webm|woff2?|ttf|otf|eot|zip|tgz|dmg|exe|apk|ipa)$/i;
 
 const EMAIL = /(?<![\w.+-])([A-Za-z0-9._%+-]{1,64})@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(?![\w.-])/;
 
@@ -240,13 +333,23 @@ const RULES: RuleSpec[] = [
     id: "internal-tld",
     category: "internal_host",
     tier: "soft",
-    match: (line) => firstMatch(line, INTERNAL_TLD),
+    match: (line) => {
+      const m = INTERNAL_TLD.exec(line);
+      if (!m) return undefined;
+      if (inPackagePosition(line.slice(0, m.index), line.slice(m.index + m[0].length))) return undefined;
+      return m[1];
+    },
   },
   {
     id: "k8s-service-host",
     category: "internal_host",
     tier: "soft",
-    match: (line) => firstMatch(line, K8S_HOST),
+    match: (line) => {
+      const m = K8S_HOST.exec(line);
+      if (!m) return undefined;
+      if (inPackagePosition(line.slice(0, m.index), line.slice(m.index + m[0].length))) return undefined;
+      return m[1];
+    },
   },
   {
     id: "personal-home-path",
@@ -268,6 +371,7 @@ const RULES: RuleSpec[] = [
       const m = EMAIL.exec(line);
       if (!m) return undefined;
       const before = line.slice(0, m.index);
+      const after = line.slice(m.index + m[0].length);
       // 数据库连接串里 “账号:口令@主机” 的 userinfo 部分不是邮箱
       const scheme = before.lastIndexOf("://");
       if (scheme >= 0 && !/\s/.test(before.slice(scheme))) return undefined;
@@ -277,7 +381,11 @@ const RULES: RuleSpec[] = [
       if (EMAIL_EXCLUDE_DOMAINS.has(domain)) return undefined;
       if (/^(?:noreply|no-reply|donotreply)$/.test(local)) return undefined;
       if (/^(?:user|test|example|foo|bar|email|mail|you|your|demo)$/.test(local)) return undefined;
-      if (/\bgit@/.test(before.slice(-8)) && /github|gitlab|bitbucket|gitee/.test(domain)) return undefined;
+      /** `@2x.png` 这类资源名：域名末段是图片/字体/压缩包扩展名，不是邮箱。 */
+      if (ASSET_EXTENSION.test(domain)) return undefined;
+      /** `git@host:path/repo.git` 是 scp 形式的 SSH 远端；带路径的 user@host:path 同理。 */
+      if (local === "git") return undefined;
+      if (/^:[^\s:]*\//.test(after)) return undefined;
       return m[0];
     },
   },
@@ -322,8 +430,12 @@ const RULES: RuleSpec[] = [
       const m = CREDENTIAL_ASSIGNMENT.exec(line);
       if (!m) return undefined;
       const value = m[1];
-      if (ASSIGNMENT_PLACEHOLDER.test(value)) return undefined;
-      return `${m[0].slice(0, m[0].length - value.length)}${value}`;
+      if (ASSIGNMENT_REFERENCE.test(value)) return undefined;
+      if (PLACEHOLDER_VALUE.test(value) || MASKED_SUFFIX.test(value)) return undefined;
+      if (looksLikeTypeAnnotation(value)) return undefined;
+      const prefix = m[0].slice(0, m[0].length - value.length);
+      if (looksLikeCodeReference(value, prefix)) return undefined;
+      return `${prefix}${value}`;
     },
   },
 ];
@@ -341,15 +453,52 @@ function shannon(value: string): number {
 }
 
 /**
+ * 单调递增/递减的连续片段（`abcdefghij...`、`9876543210...`）是人抄字符表写出来的。
+ * 真密钥不会出现 12 个连续码位的片段。
+ */
+function hasSequentialRun(value: string, minRun = 12): boolean {
+  let up = 1;
+  let down = 1;
+  for (let i = 1; i < value.length; i += 1) {
+    const delta = value.charCodeAt(i) - value.charCodeAt(i - 1);
+    up = delta === 1 ? up + 1 : 1;
+    down = delta === -1 ? down + 1 : 1;
+    if (up >= minRun || down >= minRun) return true;
+  }
+  return false;
+}
+
+/**
+ * 长驼峰（`traceHeadersShareOneShapeAndFailureIsAPill`、`wordUploadSendsBase64And...`）
+ * 是测试名/具名标识符。判据：“至少三个驼峰词 + 两段以上 ≥4 的小写自然词”。
+ * base64 密钥里连续 4 个小写字母已属罕见，两段几乎不会出现。
+ */
+function isCamelIdentifier(value: string): boolean {
+  if (!/^[A-Za-z][A-Za-z0-9]*$/.test(value)) return false;
+  if (/[a-z][A-Z]/.test(value) === false) return false;
+  if (/\d{6,}/.test(value)) return false;
+  if (value.split(/(?=[A-Z])/).filter(Boolean).length < 3) return false;
+  return (value.match(/[a-z]{4,}/g) ?? []).length >= 2;
+}
+
+/** base64 里的常见图片/文档前缀，说明是内联资源而非密钥。 */
+const INLINE_ASSET_PREFIX = /^(?:iVBORw0KGgo|\/9j\/|R0lGOD|JVBERi0|UEsDB)/;
+
+/**
  * 高熵随机串。
  * 字符集刻意不含 “-” 和 “_”：否则 kebab-case 文件名、URL 路径、
  * 长变量名都会被当成密钥。真正的 base64 / hex 密钥照样落进来。
+ * 哈希类靠“上下文关键词”排除（integrity/checksum/originHash/resolved 等），
+ * 不能仅凭“全是 hex”就放过：hex 编码的密钥也全是 hex。
  */
 function highEntropyMatch(line: string): string | undefined {
-  if (/(?:integrity|checksum|sha256|sha1|hash|digest|etag)\s*[:=]\s*["']?[0-9a-f]{32,}/i.test(line)) return undefined;
+  if (/(?:integrity|checksum|sha256|sha512|sha1|hash|digest|etag|originhash|resolved)["']?\s*[:=]\s*["']?[0-9a-f]{32,}/i.test(line)) return undefined;
   const candidates = line.match(/[A-Za-z0-9+=]{40,}/g);
   if (!candidates) return undefined;
   for (const candidate of candidates) {
+    if (INLINE_ASSET_PREFIX.test(candidate)) continue;
+    if (hasSequentialRun(candidate)) continue;
+    if (isCamelIdentifier(candidate)) continue;
     const classes = [/[a-z]/, /[A-Z]/, /[0-9]/].filter((re) => re.test(candidate)).length;
     if (classes < 2) continue;
     if (shannon(candidate) < 3.6) continue;
@@ -361,6 +510,9 @@ function highEntropyMatch(line: string): string | undefined {
 const HUNK_FILE_SKIP = /\.(?:md|txt|rst|adoc)$/i;
 
 export type LineScanner = (file: string, line: string, lineNumber: number) => Hit[];
+
+/** 这些类别命中的就是一个令牌本身，整串是掩码时没必要报。 */
+const TOKEN_CATEGORIES = new Set<Category>(["cloud_key", "provider_token", "jwt"]);
 
 interface CompiledPattern {
   id: string;
@@ -410,6 +562,7 @@ export function scanLine(
     const matched = rule.match(line);
     if (!matched) continue;
     if (isDocExample(matched) || isDocExample(line)) continue;
+    if (TOKEN_CATEGORIES.has(rule.category) && MASKED_TOKEN.test(matched)) continue;
     if (rule.category === "person_name" && GENERIC_NAMES.has(matched)) continue;
     hits.push({
       file,

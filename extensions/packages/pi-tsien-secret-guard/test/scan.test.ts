@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_CONFIG, loadConfig, matchesGlob, parseAllowlist } from "../src/config.ts";
 import { detectGitIntent } from "../src/index.ts";
-import { formatReport, parseDiffLines, scanDiff } from "../src/scan.ts";
+import { decodeGitPath, formatReport, parseDiffLines, scanDiff } from "../src/scan.ts";
 import { applyConfigGuards } from "../src/run.ts";
 import { createLineScanner, mask, scanLine } from "../src/rules.ts";
 import type { AiReviewer } from "../src/types.ts";
@@ -415,4 +415,115 @@ test("超出上限没扫到的行要在通过提示里说清楚", async () => {
   assert.equal(report.skippedLines, 7);
   const text = formatReport(report, { action: "commit" });
   assert.match(text, /还有 7 行没检查/);
+});
+
+// ---- 规则误报回归：下面每组都同时验证「误报被放过」和「真实凭证仍被检出」 ----
+
+test("Kotlin package/import 的 com.*.data.local 不是内网主机", () => {
+  assert.deepEqual(categories("package com.sam.pidash.data.local"), []);
+  assert.deepEqual(categories("package com.acme.svc.data.local"), []);
+  assert.deepEqual(categories("import com.sam.pidash.data.local.LiveCookieStore"), []);
+  assert.deepEqual(categories("import com.acme.svc.data.local.BackendStore"), []);
+  assert.deepEqual(categories(" * 映射放在 `ourModels.local.json`，不进仓库"), []);
+  assert.deepEqual(categories("frontend/src/data/ourModels.local.json"), []);
+  assert.deepEqual(categories("if (cfg.family === 'IPv4' && !cfg.internal) { ip = cfg.address }"), []);
+  // 真实内网主机照样检出
+  assert.ok(categories("host: 'worker.internal:7777'").includes("internal_host"));
+  assert.ok(categories("url = 'http://oss.local/a.wav'").includes("internal_host"));
+  assert.ok(categories("new URL(request.url, 'http://live-session.local')").includes("internal_host"));
+  assert.ok(categories("api: 'https://pay.corp/v1'").includes("internal_host"));
+});
+
+test("变量引用和函数调用不是明文口令赋值", () => {
+  const cases = [
+    "private fun key(): SecretKey = synchronized(lock) {",
+    "const apiKey = dashscopeApiKey()",
+    "apiKey = apiKey.trim().takeIf { it.isNotEmpty() },",
+    "appSecret: this.cfg.larkAppSecret, domain })",
+    "const appSecret = keepExistingSecret ? existing?.appSecret ?? '' : incomingSecret",
+    "const authToken = sharedDefaults.string(forKey: \"serverAuthToken\") ?? \"\"",
+    "export function maskSecret(secret: string): string {",
+    "export function readTokens(apiKey: string, secret: string) {",
+    "fun sign(token: Secret): String = token.value",
+    "password: process.env.DB_PASS",
+    "token: \"${GITHUB_TOKEN}\"",
+  ];
+  for (const line of cases) {
+    assert.deepEqual(categories(line), [], `不该命中：${line}`);
+  }
+  // 真实口令赋值照样检出
+  assert.ok(categories('password = "hunter2hunter2"').includes("credential_assignment"));
+  assert.ok(categories("api_key: '9f86d081884c7d659a2feaa'").includes("credential_assignment"));
+  assert.ok(categories('client_secret: "s3cr3tV4lue!"').includes("credential_assignment"));
+  assert.ok(categories("private_key: 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ'").includes("credential_assignment"));
+});
+
+test("引用豁免不能被口令字面量借用", () => {
+  // 裸标识符只有尾部就是键名本身才算引用；否则 `secret = topsecret9` 会被放过
+  assert.ok(categories("secret = topsecret9").includes("credential_assignment"));
+  // 占位词只在整值就是占位词时才算；`MyExamplePass2024` 是真口令
+  assert.ok(categories('password = "MyExamplePass2024"').includes("credential_assignment"));
+  assert.ok(categories('password = "changeme"').length === 0);
+});
+
+test("省略号占位符不是密钥", () => {
+  assert.deepEqual(categories("ANTHROPIC_API_KEY=sk-ant-..."), []);
+  assert.deepEqual(categories("OPENAI_API_KEY=sk-proj-..."), []);
+  assert.deepEqual(categories("# password: ..."), []);
+  assert.deepEqual(categories("AWS_SECRET_ACCESS_KEY=***"), []);
+  assert.deepEqual(categories('api_key: "sk-xxxxxxxxxxxxxxxxxxxx"'), []);
+  // 省略号只有占满值尾才算掩码，中间带省略号的值照旧可疑
+  assert.ok(categories("password = 's3cr3t...V4lue'").includes("credential_assignment"));
+  // 完整 key 仍然检出
+  assert.ok(categories("ANTHROPIC_API_KEY=sk-ant-api03-Zx9kLm3QpR7tYvW2sN8bH4cF6dG1jK5").includes("provider_token"));
+  assert.ok(categories('aws_secret_access_key = "K7MDENG/bPxRfiCYEXAMPLEaZq8Rt2Lm9Kp4Xw7Nb3Vc6Hd"').includes("credential_assignment"));
+});
+
+test("git@github.com 与 @2x.png 不是邮箱", () => {
+  assert.deepEqual(categories("expect(scrubRemote('git@github.com:a/b.git')).toBe('git@github.com:a/b.git')"), []);
+  assert.deepEqual(categories("| fork（`origin`） | `git@github.com:tsiendragon/pitsien.git` |"), []);
+  assert.deepEqual(categories("sips -z 32 32 icon.png --out icon.iconset/icon_16x16@2x.png"), []);
+  assert.deepEqual(categories("cp icon.png icon.iconset/icon_512x512@2x.png"), []);
+  // 真实邮箱照样检出；数字开头的本地部分与内部域名都不能被新豁免吞掉
+  assert.ok(categories('contact: "zhang.wei@qq.com"').includes("email"));
+  assert.ok(categories("mail: 'someone@company.com'").includes("email"));
+  assert.ok(categories('owner: "8ball@company.com"').includes("email"));
+});
+
+test("高熵规则只报疑似密钥，不报字符表/驼峰标识符/内联图片", () => {
+  assert.deepEqual(categories('val ALLOWED = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"'), []);
+  assert.deepEqual(categories("@Test fun traceHeadersShareOneShapeAndFailureIsAPill()"), []);
+  assert.deepEqual(categories("func wordUploadSendsBase64AndReturnsTheHostPath()"), []);
+  assert.deepEqual(categories("const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8'"), []);
+  // hex 上下文关键词排除哈希；但 hex 编码的密钥不能凭「全是 hex」放过
+  assert.deepEqual(categories('"originHash" : "7cc472d6ada6e18c219d3ed1e04c80d17dc18d32e7f2aa693bd975bf9670bdd5",'), []);
+  assert.ok(categories('const hexkey = "aa1f4c2b8d6e0f3a5c7b9d1e4f6a8c0b2d4e6f8a0c1e3b5d7f9a1c3e"').includes("high_entropy"));
+  // 真实 base64 密钥照样检出（固定的假密钥字面量，不是随机生成）
+  assert.ok(categories('const key = "2vn+3vLU6QBreBd5D+l7dbXx14DMBeo4+jNuvHCzYw2t"').includes("high_entropy"));
+  assert.ok(categories('const key = "TAqm7qWByJuM2ng6VmpEJnPkEXnPCg5So8bZ6+iCUIJb"').includes("high_entropy"));
+});
+
+test("引号转义的 diff 路径能还原，skipPaths 与 allowlist 才对得上", () => {
+  assert.equal(decodeGitPath('"b/docs/\\344\\270\\255.md"'), "docs/中.md");
+  assert.equal(decodeGitPath("b/apps/package-lock.json"), "apps/package-lock.json");
+  assert.equal(decodeGitPath('"b/dir with space/a.ts"'), "dir with space/a.ts");
+});
+
+test("转义路径的 diff 也能命中 allowlist", async () => {
+  const escaped = [
+    'diff --git "a/docs/\\344\\270\\255.md" "b/docs/\\344\\270\\255.md"',
+    '--- "a/docs/\\344\\270\\255.md"',
+    '+++ "b/docs/\\344\\270\\255.md"',
+    "@@ -0,0 +1,1 @@",
+    "+连接 10.20.30.40 这台机器",
+  ].join("\n");
+  const parsed = parseDiffLines(escaped);
+  assert.equal(parsed[0]?.file, "docs/中.md", "路径里的 octal 转义要还原成 UTF-8");
+  const report = await scanDiff({
+    diff: escaped,
+    allowRules: parseAllowlist("docs/*.md internal_host # 文档里的拓扑示例"),
+    config,
+  });
+  assert.equal(report.blocked.length, 0, "还原后的路径要能命中 docs/*.md 放行规则");
+  assert.equal(report.rescued[0]?.rescuedBy, "allowlist-file");
 });

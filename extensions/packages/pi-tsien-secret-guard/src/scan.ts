@@ -11,6 +11,38 @@ interface ParsedLine {
 }
 
 /**
+ * 还原 diff 里的路径。git 对含非 ASCII、空格、引号的路径会加引号并转义成 octal 字节，
+ * 例如 `+++ "b/docs/\344\270\255.md"`。不解开就会出现两个问题：
+ *  1. 路径带着 `b/` 前缀（引号内的反斜杠让旧的 `^[ab]\/` 正则对不上），
+ *     `docs/**` 这类 allowlist 规则全部失效；
+ *  2. 中文路径变成一片 `\344\270\255`，与 skipPaths/allowlist 的 glob 无法匹配。
+ */
+export function decodeGitPath(raw: string): string {
+  const text = raw.trim();
+  if (!text.startsWith('"')) return text.replace(/^[ab]\//, "");
+  const inner = text.slice(1, text.endsWith('"') ? -1 : undefined);
+  const bytes: number[] = [];
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch !== "\\") {
+      bytes.push(...Buffer.from(ch, "utf8"));
+      continue;
+    }
+    const oct = /^[0-7]{3}/.exec(inner.slice(i + 1));
+    if (oct) {
+      bytes.push(parseInt(oct[0], 8));
+      i += 3;
+      continue;
+    }
+    const esc = inner[i + 1] ?? "";
+    const literal = esc === "n" ? "\n" : esc === "t" ? "\t" : esc;
+    bytes.push(...Buffer.from(literal, "utf8"));
+    i += 1;
+  }
+  return Buffer.from(bytes).toString("utf8").replace(/^[ab]\//, "");
+}
+
+/**
  * 解析 unified diff，返回带新文件行号的每一行。
  * 保留上下文行是为了识别「上一行写了 secret-guard:allow」这种放行标记。
  */
@@ -32,7 +64,7 @@ export function parseDiffLines(diff: string): ParsedLine[] {
         skipping = true;
         continue;
       }
-      file = target.replace(/^[ab]\//, "").replace(/^"|"$/g, "");
+      file = decodeGitPath(target);
       continue;
     }
     if (skipping || !file) continue;
