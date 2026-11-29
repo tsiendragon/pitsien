@@ -3,13 +3,19 @@
  *
  * The old `/api/pi/packages/*` routes ran `execSync("pi install " + JSON.stringify(source))`, which
  * was unauthenticated, shell-interpolated, unbacked and unlogged. Everything now goes through here:
- *   - `execFile` (no shell, so a crafted source cannot inject commands);
- *   - a backup of `settings.json` and a before/after diff (via `SettingsStore`);
- *   - an audit record (via `ext-audit.ts`), including the backup path for rollback.
+ *   - the `pi` child runs with **no shell** (the service spawns the argv it was given), so a crafted
+ *     source cannot inject commands;
+ *   - the child runs *inside* the config-sync lock, between a backup and a fingerprint capture, so a
+ *     concurrent toggle/sync cannot interleave with it and the result says which files changed
+ *     (`config-sync/service.mjs` `installPackage`);
+ *   - an audit record (`ext-audit.ts`) keeps the backup path for rollback.
+ *
+ * The service does not pretend the two files commit atomically: `pi` writes `settings.json` itself,
+ * so the honest report is "these files have these new fingerprints, this backup is from before".
  */
-import { execFile } from 'child_process'
 import { appendAuditRecord, type ExtAuditAction, type ExtAuditRecord } from './ext-audit.js'
 import type { SettingsStore } from './settings-store.js'
+import { installPackage, ConfigSyncError } from './config-sync.js'
 
 export type PackageAction = 'install' | 'remove' | 'update'
 
@@ -23,16 +29,19 @@ export interface PackageOperationInput {
   cwd?: string
   timeoutMs?: number
 }
-
 export interface PackageOperationResult {
   ok: boolean
   action: PackageAction
   source: string
   output: string
   error?: string
+  /** `conflict` / `locked` / `operation-failed`: the class the UI branches on. */
+  code?: string
   before: string[]
   after: string[]
   backupPath: string | null
+  /** Files the child actually rewrote, as reported by the service (`settings`, `extensionConfig`). */
+  changed?: string[]
   audit: ExtAuditRecord
 }
 
@@ -42,7 +51,7 @@ function entryList(settings: Record<string, unknown>): string[] {
   const extensions = settings['extensions']
   const packages = settings['packages']
   const extensionList = Array.isArray(extensions) ? extensions.filter((item): item is string => typeof item === 'string') : []
-  // `packages[]` is a union: plain strings (load all) and objects with `source`.
+  
   const packageList = Array.isArray(packages)
     ? packages
         .map((item) =>
@@ -78,6 +87,7 @@ export async function runPackageOperation(input: PackageOperationInput): Promise
     error: string | undefined,
     backupPath: string | null,
     after: string[],
+    extra: { code?: string; changed?: string[] } = {},
   ): PackageOperationResult => {
     const audit = appendAuditRecord(store.agentDir, {
       action: action as ExtAuditAction,
@@ -90,31 +100,51 @@ export async function runPackageOperation(input: PackageOperationInput): Promise
       output,
       ...(error === undefined ? {} : { error }),
     })
-    return { ok, action, source, output, ...(error === undefined ? {} : { error }), before, after, backupPath, audit }
+    return {
+      ok,
+      action,
+      source,
+      output,
+      ...(error === undefined ? {} : { error }),
+      ...(extra.code === undefined ? {} : { code: extra.code }),
+      before,
+      after,
+      backupPath,
+      ...(extra.changed === undefined ? {} : { changed: extra.changed }),
+      audit,
+    }
   }
 
-  if (invalid) return finish(false, '', invalid, null, before)
+  if (invalid) return finish(false, '', invalid, null, before, { code: 'invalid-request' })
 
-  // Snapshot first so even a failed install leaves an audit record with a rollback point.
-  let backupPath: string | null = null
+  // The service owns the lock, the backup and the child; a failure here already kept the backup, so
+  // the caller can see what a half-finished command did.
+  let outcome: Awaited<ReturnType<typeof installPackage>>
   try {
-    backupPath = store.snapshot()
-  } catch {
-    backupPath = null
+    outcome = await installPackage({
+      agentDir: store.agentDir,
+      action,
+      source,
+      command: piBin,
+      childTimeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    })
+  } catch (error) {
+    const code = error instanceof ConfigSyncError ? error.code : 'operation-failed'
+    const details = error instanceof ConfigSyncError ? error.details : {}
+    const backupPath = typeof details['backup'] === 'object' && details['backup'] !== null
+      ? String((details['backup'] as { settingsPath?: unknown }).settingsPath ?? '') || null
+      : null
+    const changed = Array.isArray(details['changed']) ? (details['changed'] as string[]) : undefined
+    const output = typeof details['stderr'] === 'string' ? details['stderr'] : ''
+    const message = error instanceof Error ? error.message : String(error)
+    return finish(false, output, message, backupPath, entryList(store.read()), {
+      code,
+      ...(changed === undefined ? {} : { changed }),
+    })
   }
 
-  const output = await new Promise<{ ok: boolean; text: string }>((resolve) => {
-    execFile(
-      piBin,
-      [action, source],
-      { timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS, cwd: input.cwd, encoding: 'utf-8', env: process.env },
-      (error, stdout, stderr) => {
-        const text = `${stdout ?? ''}${stderr ?? ''}`.trim()
-        resolve({ ok: !error, text: error ? `${text}${text ? '\n' : ''}${error.message}` : text })
-      },
-    )
+  const output = [outcome.stdout, outcome.stderr].filter((part) => part.length > 0).join('\n')
+  return finish(true, output, undefined, outcome.backup.settingsPath, entryList(store.read()), {
+    changed: outcome.changed,
   })
-
-  const after = entryList(store.read())
-  return finish(output.ok, output.text, output.ok ? undefined : output.text, backupPath, after)
 }

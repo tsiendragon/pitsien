@@ -28,7 +28,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { captureFingerprints, changedFingerprintNames, fileFingerprint, sameFingerprints } from "./fingerprint.mjs";
 import { cloneJson, planSync, readSettingsDocument, sameJsonValue } from "./declaration.mjs";
 import { ConfigSyncError, ERROR_CODES } from "./errors.mjs";
-import { withConfigLock } from "./lock.mjs";
+import { configLockPath, readLockInfo, withConfigLock } from "./lock.mjs";
 
 /** Where the Dashboard's rollback route already looks for settings backups. */
 const SETTINGS_BACKUP_DIR = "backups";
@@ -112,8 +112,13 @@ export async function syncConfig(options) {
  * Read-modify-write `settings.json` under the lock.
  *
  * `mutate` receives the parsed document and returns the next one, or `undefined` to skip the write (no
- * backup, no fingerprint change). This is the entry point the Dashboard's toggle/reorder routes will use
- * instead of `SettingsStore.mutate`, so both writers share the lock and the conflict check.
+ * backup, no fingerprint change). This is the entry point the Dashboard's `SettingsStore.mutate` uses, so
+ * every in-process writer shares the cross-process lock and the conflict check.
+ *
+ * `allowMalformedSettings` keeps the Dashboard's whole-document `PUT /api/pi/settings` contract: a caller
+ * that is replacing the document anyway may treat an unparsable file as empty. The malformed bytes are
+ * still copied to the backup first (`backup.malformed`), so the replacement is recoverable; a sync or a
+ * toggle never passes it, so those operations keep failing loudly on a broken file.
  */
 export async function mutateSettings(options) {
 	const agentDir = resolve(requireAgentDir(options.agentDir));
@@ -123,9 +128,19 @@ export async function mutateSettings(options) {
 		async (lock) => {
 			const current = await fileFingerprint(settingsPath);
 			assertExpectedSettingsFingerprint(current, options.expectedFingerprint, settingsPath);
-			const before = readSettingsDocument(settingsPath);
+			let before;
+			let malformed = false;
+			try {
+				before = readSettingsDocument(settingsPath);
+			} catch (error) {
+				if (options.allowMalformedSettings !== true || error?.code !== ERROR_CODES.invalidSettings) throw error;
+				before = {};
+				malformed = true;
+			}
 			const next = options.mutate(cloneJson(before));
-			if (next === undefined || sameJsonValue(before, next)) {
+			// A malformed file always gets rewritten, even when the caller's document equals the empty
+			// fallback: leaving broken JSON in place is the one outcome nobody asked for.
+			if (next === undefined || (sameJsonValue(before, next) && !malformed)) {
 				return { changed: false, settingsPath, backup: null, settings: before, fingerprint: current };
 			}
 			if (next === null || typeof next !== "object" || Array.isArray(next)) {
@@ -138,7 +153,7 @@ export async function mutateSettings(options) {
 			return {
 				changed: true,
 				settingsPath,
-				backup,
+				backup: malformed ? { ...backup, malformed: true } : backup,
 				settings: next,
 				fingerprint: await fileFingerprint(settingsPath),
 			};
@@ -202,7 +217,16 @@ export async function installPackage(options) {
 				);
 			}
 			lock.assertHeld();
-			return { action, source: options.source, code: 0, backup, changed: changedNames, fingerprints: after };
+			return {
+				action,
+				source: options.source,
+				code: 0,
+				backup,
+				changed: changedNames,
+				fingerprints: after,
+				stdout: tail(child.stdout),
+				stderr: tail(child.stderr),
+			};
 		},
 	);
 }
@@ -240,11 +264,15 @@ export async function restoreBackup(options) {
 export async function readConfigState(options) {
 	const agentDir = resolve(requireAgentDir(options.agentDir));
 	const configPath = resolve(options.configPath ?? join(agentDir, "extensions.config.json"));
+	const lock = await readLockInfo(configLockPath(agentDir));
 	return {
 		agentDir,
 		configPath,
 		settingsPath: join(agentDir, "settings.json"),
 		fingerprints: await captureFingerprints(agentDir, { configPath }),
+		// Who is writing right now, if anyone: a reader that shows this can explain a `locked` answer
+		// instead of hanging. `null` means no lock file exists.
+		lock: lock === null ? null : { path: lock.path, holder: lock.info ?? null, heartbeatMs: lock.mtimeMs },
 	};
 }
 
@@ -253,7 +281,28 @@ export function planConfigSync(options) {
 	return planSync({ ...options, agentDir: resolve(requireAgentDir(options.agentDir)) });
 }
 
-function summarizePlan(plan) {
+/**
+ * Copy the current documents into dated backups without changing either one.
+ *
+ * The same `createBackup` the writes use, so a snapshot has exactly the shape (and the name) the
+ * Dashboard's rollback route validates; a snapshot taken here is therefore a rollback target too.
+ */
+export async function backupSettings(options) {
+	const agentDir = resolve(requireAgentDir(options.agentDir));
+	const configPath = resolve(options.configPath ?? join(agentDir, "extensions.config.json"));
+	return withConfigLock(
+		{ agentDir, operation: options.operation ?? "snapshot", timeoutMs: options.timeoutMs, staleMs: options.staleMs },
+		async () => createBackup({
+			agentDir,
+			settingsPath: join(agentDir, "settings.json"),
+			configPath: await exists(configPath) ? configPath : null,
+			now: options.now,
+		}),
+	);
+}
+
+/** The stable, JSON-safe subset of a plan that the CLI and the Dashboard show. */
+export function summarizePlan(plan) {
 	return {
 		packageAdds: plan.packageAdds,
 		packageUpdates: plan.packageUpdates,

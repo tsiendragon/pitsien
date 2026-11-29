@@ -17,10 +17,12 @@ export {
 	validateDeclaration,
 } from "./declaration.mjs";
 export {
+	backupSettings,
 	installPackage,
 	mutateSettings,
 	planConfigSync,
 	readConfigState,
 	restoreBackup,
+	summarizePlan,
 	syncConfig,
 } from "./service.mjs";

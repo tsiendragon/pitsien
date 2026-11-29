@@ -13,6 +13,10 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { describeError } from "./config-sync/errors.mjs";
+import { planSync as planConfigSync } from "./config-sync/declaration.mjs";
+import { summarizePlan, syncConfig } from "./config-sync/service.mjs";
+
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_REPO_ROOT = resolve(dirname(SCRIPT_PATH), "..");
 const EXTENSION_FILE = /\.(?:[cm]?[jt]s)$/;
@@ -305,6 +309,13 @@ function atomicWriteJson(path, value) {
 	renameSync(temporary, path);
 }
 
+/**
+ * Write a plan built by {@link buildSyncPlan} without the lock.
+ *
+ * Kept for the planner's own tests and for callers that already hold the lock; the CLI and the
+ * Dashboard go through `config-sync/service.mjs`, which is why this function has no conflict check,
+ * no quarantine of foreign temp files and no fingerprint.
+ */
 export function applySyncPlan(plan, { now = new Date() } = {}) {
 	if (!plan.changed) return { changed: false };
 	const stamp = timestamp(now);
@@ -328,6 +339,46 @@ export function applySyncPlan(plan, { now = new Date() } = {}) {
 	};
 }
 
+/**
+ * Formatted output for the declaration plan.
+ *
+ * Deliberately explicit about the two ways an entry can leave `settings.json`: entries the declaration
+ * does not mention are *kept* unless `--prune-unmanaged` was passed, and auto-discovered files the
+ * declaration excludes are quarantined — never deleted. A dry run that hid that distinction is how a
+ * Dashboard-installed extension would disappear without anyone asking for it.
+ */
+export function formatConfigPlan(plan, { pruneUnmanaged = false } = {}) {
+	const lines = [
+		plan.changed ? "Pi extension sync changes:" : "Pi extensions already match the ordered user config.",
+	];
+	for (const entry of plan.packageAdds) lines.push(`  package + ${entry.source}`);
+	for (const update of plan.packageUpdates) lines.push(`  package ~ managed install: ${update.to.source}`);
+	for (const entry of plan.prunedPackages) lines.push(`  package - ${packageSource(entry)} (undeclared, pruned)`);
+	if (plan.desiredPackages.length > 0) {
+		lines.push("  package install order:");
+		plan.desiredPackages.forEach((entry, index) => lines.push(`    ${index + 1}. ${entry.source}`));
+	}
+	for (const entry of plan.extensionAdds) lines.push(`  extension + ${entry.label}`);
+	for (const entry of plan.prunedExtensions) lines.push(`  extension - ${entry} (undeclared, pruned)`);
+	for (const entry of plan.preservedOverrides ?? []) lines.push(`  extension override kept: ${entry}`);
+	if (plan.orderedExtensions.length > 0) {
+		lines.push("  extension load order:");
+		plan.orderedExtensions.forEach((entry, index) => lines.push(`    ${index + 1}. ${entry.label}`));
+	}
+	for (const removal of plan.autoExtensionRemovals) lines.push(`  auto extension - ${removal.name} -> quarantine`);
+	for (const entry of plan.unmanagedPackages) lines.push(`  package ~ kept (undeclared): ${packageSource(entry)}`);
+	for (const entry of plan.unmanagedExtensions) lines.push(`  extension ~ kept (undeclared): ${entry}`);
+	const kept = plan.unmanagedPackages.length + plan.unmanagedExtensions.length;
+	if (kept > 0) {
+		lines.push(
+			pruneUnmanaged
+				? "  (--prune-unmanaged was given: nothing undeclared stays)"
+				: "  undeclared entries above are kept; pass --prune-unmanaged to remove them",
+		);
+	}
+	return lines.join("\n");
+}
+
 export function formatSyncPlan(plan) {
 	const lines = [plan.changed ? "Pi extension sync changes:" : "Pi extensions already match the ordered user config."];
 	for (const entry of plan.packageAdds) lines.push(`  package + ${entry.source}`);
@@ -349,10 +400,20 @@ export function formatSyncPlan(plan) {
 }
 
 function parseArgs(argv) {
-	const options = { apply: false, configPath: undefined, agentDir: join(homedir(), ".pi", "agent") };
+	const options = {
+		apply: false,
+		dryRun: false,
+		json: false,
+		pruneUnmanaged: false,
+		configPath: undefined,
+		agentDir: join(homedir(), ".pi", "agent"),
+	};
 	for (let index = 0; index < argv.length; index += 1) {
 		const arg = argv[index];
 		if (arg === "--apply") options.apply = true;
+		else if (arg === "--dry-run") options.dryRun = true;
+		else if (arg === "--json") options.json = true;
+		else if (arg === "--prune-unmanaged") options.pruneUnmanaged = true;
 		else if (arg === "--config") options.configPath = argv[++index];
 		else if (arg === "--agent-dir") options.agentDir = argv[++index];
 		else if (arg === "--help" || arg === "-h") options.help = true;
@@ -360,36 +421,95 @@ function parseArgs(argv) {
 	}
 	if (options.configPath === undefined) options.configPath = join(options.agentDir, "extensions.config.json");
 	if (!options.configPath || !options.agentDir) throw new Error("--config and --agent-dir require values");
+	if (options.apply && options.dryRun) throw new Error("--apply and --dry-run contradict each other; pick one");
 	return options;
 }
 
 function printHelp() {
-	console.log(`Usage: node scripts/pi-extension-sync.mjs [options]\n\nOptions:\n  --apply              Apply ordered install/load config (default: dry-run)\n  --config <path>      Config path (default: ~/.pi/agent/extensions.config.json)\n  --agent-dir <path>   Pi agent directory\n  -h, --help           Show this help`);
+	console.log(
+		`Usage: node scripts/pi-extension-sync.mjs [options]\n\n` +
+			"Without --apply this only prints the plan and writes nothing (same as --dry-run).\n\n" +
+			"Options:\n" +
+			"  --apply                Apply the ordered install/load config\n" +
+			"  --dry-run              Plan only; never write (the default)\n" +
+			"  --prune-unmanaged      Also remove settings.json entries the declaration does not\n" +
+			"                         list (package/extension a Dashboard install added). Off by\n" +
+			"                         default: undeclared entries are reported and kept.\n" +
+			"  --json                 Machine-readable result on stdout\n" +
+			"  --config <path>        Config path (default: <agent dir>/extensions.config.json)\n" +
+			"  --agent-dir <path>     Pi agent directory (default: ~/.pi/agent)\n" +
+			"  -h, --help             Show this help\n\n" +
+			"Every write takes <agent dir>/config-sync.lock, re-checks the file fingerprint before\n" +
+			"renaming, and leaves a backup in <agent dir>/backups/.",
+	);
 }
 
-function main() {
-	try {
-		const options = parseArgs(process.argv.slice(2));
-		if (options.help) {
-			printHelp();
+/**
+ * Repository root the declaration's `${PI_TSIEN_EXTENSION_ROOT}` resolves against.
+ *
+ * `PI_TSIEN_EXTENSION_ROOT` wins when set, so a sync can run from an installed copy; otherwise this
+ * script's own checkout is used, which is what the previous synchronous CLI did.
+ */
+function resolveRepoRoot(env) {
+	return env.PI_TSIEN_EXTENSION_ROOT ? resolve(env.PI_TSIEN_EXTENSION_ROOT) : DEFAULT_REPO_ROOT;
+}
+
+async function main() {
+	const options = parseArgs(process.argv.slice(2));
+	if (options.help) {
+		printHelp();
+		return;
+	}
+	const context = {
+		agentDir: resolve(options.agentDir),
+		configPath: resolve(options.configPath),
+		repoRoot: resolveRepoRoot(process.env),
+		env: process.env,
+	};
+
+	// The plan is computed twice: once here for the text/JSON report and once inside the service while
+	// it holds the lock. That is intentional — the report must not claim a state the write would violate,
+	// and the service's own plan is the one that decides what is written.
+	const plan = planConfigSync({ ...context, pruneUnmanaged: options.pruneUnmanaged });
+	if (!options.apply) {
+		if (options.json) {
+			process.stdout.write(
+				`${JSON.stringify({ mode: "dry-run", ...context, pruneUnmanaged: options.pruneUnmanaged, plan: summarizePlan(plan) }, null, 2)}\n`,
+			);
 			return;
 		}
-		const plan = buildSyncPlan(options);
-		console.log(formatSyncPlan(plan));
-		if (!options.apply) {
-			if (plan.changed) console.log("Dry-run only. Re-run with --apply to reconcile.");
-			return;
-		}
-		const result = applySyncPlan(plan);
-		if (result.changed) {
-			console.log(`Applied. Backup: ${result.backupDir}`);
-			if (result.quarantineDir) console.log(`Quarantine: ${result.quarantineDir}`);
-			console.log("Reload or restart Pi to use the ordered extension set.");
-		}
-	} catch (error) {
-		console.error(error instanceof Error ? error.message : String(error));
-		process.exitCode = 1;
+		console.log(formatConfigPlan(plan, { pruneUnmanaged: options.pruneUnmanaged }));
+		if (plan.changed) console.log("Dry-run only. Re-run with --apply to reconcile.");
+		return;
+	}
+
+	const result = await syncConfig({ ...context, pruneUnmanaged: options.pruneUnmanaged });
+	if (options.json) {
+		process.stdout.write(`${JSON.stringify({ mode: "apply", ...result }, null, 2)}\n`);
+		return;
+	}
+	console.log(formatConfigPlan(plan, { pruneUnmanaged: options.pruneUnmanaged }));
+	if (result.changed) {
+		console.log(`\nApplied. Backup: ${result.backup?.settingsPath ?? "(none)"}`);
+		if (result.backup?.configPath) console.log(`Declaration backup: ${result.backup.configPath}`);
+		if (result.quarantine) console.log(`Quarantine: ${result.quarantine.directory}`);
+		console.log("Reload or restart Pi to use the ordered extension set.");
 	}
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === SCRIPT_PATH) main();
+// Guarded so that importing this module (declaration.mjs reuses `buildSyncPlan`) never runs the CLI.
+if (process.argv[1] && resolve(process.argv[1]) === SCRIPT_PATH) {
+	main().catch((error) => {
+		const described = describeError(error);
+		if (process.argv.includes("--json")) {
+			process.stdout.write(`${JSON.stringify({ ok: false, ...described }, null, 2)}\n`);
+		} else {
+			console.error(`${described.code}: ${described.message}`);
+			if (described.code === "conflict") console.error("Re-read the current state and retry.");
+			if (described.code === "locked") {
+				console.error("Another writer holds the config-sync lock; try again when it is done.");
+			}
+		}
+		process.exitCode = 1;
+	});
+}

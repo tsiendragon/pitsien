@@ -1,20 +1,23 @@
 /**
  * Serialized writer for the pi agent directory's `settings.json`.
  *
- * Why a single module: `settings.json` used to be written by a full-file `PUT /api/pi/settings`, and
- * the Extensions page would write the same file for enable/disable and reorder. Two writers reading
- * and rewriting the whole document concurrently lose each other's changes (`system.ts` PUT vs a
- * toggle). Everything now goes through `mutate()`, which is serialized and always:
- *   1. reads the current file,
- *   2. copies it to `<agent dir>/backups/settings-<timestamp>.json`,
- *   3. applies the mutation,
- *   4. writes atomically (temp file + rename).
+ * Why a single module: `settings.json` has more than one writer — the full-document
+ * `PUT /api/pi/settings`, the Extensions page's enable/disable and reorder, `pi install`, and the
+ * config-sync CLI in another process. Two of them reading and rewriting the whole document
+ * concurrently lose each other's changes. So the sequence is not implemented here: it comes from the
+ * config-sync service (`extensions/scripts/config-sync/service.mjs`), which takes a cross-process
+ * lock file, fingerprints both documents, refuses a stale `expectedFingerprint` with `conflict`,
+ * copies the current file to `<agent dir>/backups/settings-<stamp>.json`, writes through a temp file
+ * plus `rename`, and re-checks the fingerprint immediately before the rename. That is the same
+ * sequence the CLI runs, which is the point — one implementation, two entry points.
  *
- * Only keys the mutator touches change; unrelated keys are preserved verbatim.
+ * This class keeps the shape its callers already use (`mutate(settings, save)`, `read()`,
+ * `snapshot()`, `backupsDir`) so the routes did not have to change; only the writer did.
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import { readFileSync } from 'fs'
 import { join } from 'path'
 import os from 'os'
+import { backupSettings, mutateSettings } from './config-sync.js'
 
 export interface SettingsMutationResult<T> {
   result: T
@@ -23,11 +26,28 @@ export interface SettingsMutationResult<T> {
   changed: boolean
   before: Record<string, unknown>
   after: Record<string, unknown>
+  /** Fingerprint of the file as written; the next caller should pass it back as `expectedFingerprint`. */
+  fingerprint: string | null
+}
+
+export interface SettingsMutateOptions {
+  /**
+   * Fingerprint of `settings.json` from an earlier read. When it no longer matches, the write is
+   * refused with `conflict` and nothing changes — the Extensions page passes the one it rendered.
+   */
+  expectedFingerprint?: string | null
+  /** Audit label recorded in the lock file (`toggle`, `order`, `settings-put`, ...). */
+  operation?: string
+  /**
+   * Treat a malformed document as empty instead of failing, and rewrite it.
+   *
+   * Only the whole-document `PUT /api/pi/settings` sets this: the user is replacing the file anyway,
+   * and the malformed bytes still land in the backup. Toggles and reorders keep failing loudly.
+   */
+  allowMalformedSettings?: boolean
 }
 
 export class SettingsStore {
-  private queue: Promise<unknown> = Promise.resolve()
-
   /**
    * `resolveAgentDir` is called per operation (not captured) so a later `PI_CODING_AGENT_DIR`
    * injection still applies.
@@ -42,6 +62,7 @@ export class SettingsStore {
     return join(this.agentDir, 'settings.json')
   }
 
+  /** Backups directory, as the rollback route validates paths against. */
   get backupsDir(): string {
     return join(this.agentDir, 'backups')
   }
@@ -56,61 +77,56 @@ export class SettingsStore {
     }
   }
 
-  /** Copy the current file into `backups/` without modifying it. Returns the backup path. */
-  snapshot(): string {
-    return this.writeBackup()
+  /**
+   * Copy the current documents into `backups/` without modifying them. Returns the settings backup path.
+   *
+   * Uses the service's own backup step (under the lock), so a snapshot has exactly the shape and name
+   * the rollback route accepts and cannot race a writer that is mid-operation.
+   */
+  async snapshot(): Promise<string> {
+    const backup = await backupSettings({ agentDir: this.agentDir, operation: 'snapshot' })
+    return backup.settingsPath
   }
 
   /**
-   * Run `mutator` against the current settings under a serialization lock.
+   * Run `mutator` against the current settings with the cross-process lock held.
    *
-   * Returning `undefined` from the mutator means "no change" and skips the write entirely.
+   * Returning `undefined` from the mutator means "no change" and skips the write entirely (no backup).
+   * The mutator runs *inside* the lock, so what it read is still what the write replaces.
    */
-  mutate<T>(mutator: (settings: Record<string, unknown>, save: (next: Record<string, unknown>) => void) => T | undefined): Promise<SettingsMutationResult<T | undefined>> {
-    const run = async (): Promise<SettingsMutationResult<T | undefined>> => {
-      const before = this.read()
-      let next: Record<string, unknown> | null = null
-      const save = (updated: Record<string, unknown>): void => {
-        next = updated
-      }
-      const result = mutator(structuredClone(before), save)
-      if (next === null) {
-        return { result, backupPath: null, changed: false, before, after: before }
-      }
-      const after = next as Record<string, unknown>
-      const backupPath = this.writeBackup()
-      this.writeAtomic(after)
-      return { result, backupPath, changed: true, before, after }
-    }
-    const chained = this.queue.then(run, run)
-    // Keep the chain alive even if a caller's mutation throws.
-    this.queue = chained.then(
-      () => undefined,
-      () => undefined,
-    )
-    return chained
-  }
+  async mutate<T>(
+    mutator: (settings: Record<string, unknown>, save: (next: Record<string, unknown>) => void) => T | undefined,
+    options: SettingsMutateOptions = {},
+  ): Promise<SettingsMutationResult<T | undefined>> {
+    let result: T | undefined
+    let before: Record<string, unknown> = {}
+    let next: Record<string, unknown> | null = null
 
-  private writeBackup(): string {
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-    const backupPath = join(this.backupsDir, `settings-${stamp}.json`)
-    try {
-      mkdirSync(this.backupsDir, { recursive: true })
-      if (existsSync(this.settingsPath)) copyFileSync(this.settingsPath, backupPath)
-      else writeFileSync(backupPath, '{}\n', 'utf-8')
-    } catch {
-      // A failed backup must not silently allow an unbacked write; surface it to the caller instead.
-      throw new Error(`could not back up settings.json to ${backupPath}`)
-    }
-    return backupPath
-  }
+    const outcome = await mutateSettings({
+      agentDir: this.agentDir,
+      ...(options.expectedFingerprint === undefined ? {} : { expectedFingerprint: options.expectedFingerprint }),
+      ...(options.operation === undefined ? {} : { operation: options.operation }),
+      ...(options.allowMalformedSettings === undefined ? {} : { allowMalformedSettings: options.allowMalformedSettings }),
+      mutate: (settings) => {
+        before = settings
+        result = mutator(settings, (updated) => {
+          next = updated
+        })
+        return next ?? undefined
+      },
+    })
 
-  private writeAtomic(settings: Record<string, unknown>): void {
-    const temp = `${this.settingsPath}.tmp-${process.pid}`
-    writeFileSync(temp, `${JSON.stringify(settings, null, 2)}\n`, 'utf-8')
-    renameSync(temp, this.settingsPath)
+    return {
+      result,
+      backupPath: outcome.backup?.settingsPath ?? null,
+      changed: outcome.changed,
+      before,
+      after: outcome.settings,
+      fingerprint: outcome.fingerprint,
+    }
   }
 }
+
 /** The agent directory Pi itself uses. */
 export function defaultAgentDir(): string {
   return process.env['PI_CODING_AGENT_DIR'] ?? join(os.homedir(), '.pi', 'agent')

@@ -445,7 +445,7 @@ export function registerSystemRoutes(deps: RouteDeps, auth?: LiveSessionBrowserA
       // enable/disable and reorder writes, backed up before writing, atomic rename.
       const outcome = await settingsStore.mutate((_current, save) => {
         save({ ...(req.body as Record<string, unknown>) })
-      })
+      }, { allowMalformedSettings: true, operation: 'settings-put' })
       res.json({ ok: true, changed: outcome.changed, backupPath: outcome.backupPath })
     } catch (e: any) { res.status(500).json({ error: e.message }) }
   }))
