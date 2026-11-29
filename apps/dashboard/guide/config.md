@@ -151,6 +151,7 @@ dashboard 不是自己跑 agent，而是为每个会话 slot 起一个 `pi --mod
 | `PI_TRACE_DIR` | `trajectory-recorder` trace 落点 | `<agent dir>/pi-traces`（可移植） |
 | `PI_TIMING_DIR` | `trajectory-recorder` 计时账本 | `<agent dir>/pi-timing`（可移植） |
 | `PI_OBSERVATION_DIR` | `observation-pack` 大结果归档 | `<agent dir>/archiv`（可移植） |
+| `PI_TSIEN_EXTENSION_ROOT` | Pi 扩展仓库根目录。supervisor 的默认扩展/角色资源从它解析到 `packages/pi-tsien-{goal,live-session,subagent-workbench}` 与 `extensions/supervisor/index.ts`；`extensions.config.json` 里的 `${PI_TSIEN_EXTENSION_ROOT}` 占位符也用它展开。不设时按目录布局探测：monorepo 内 `<repo>/extensions`，单仓 checkout 下与 dashboard 平级的 `pi-tsien-extension/` | 自动探测 |
 | `PI_TSIEN_MEMORY_DIR` | `pi-tsien-memory` 扩展的记忆数据目录；dashboard 的 `/memory` 页面只读同一路径下的 `memory.db`，两端读同一个变量名 | `~/.pi/tsien-memory` |
 | `PI_MEMORY_DRAFT_DIR` / `PI_MEMORY_PUBLISHED_DIR` | 夜间记忆草稿与批准后发布稿的落盘目录 | 记忆数据目录下的 `drafts` / `published` |
 | `PI_MEMORY_AGENTS_FILE` / `PI_MEMORY_SKILL_DIR` | 发布记忆时写入的 `AGENTS.md` 与 skills 目录 | `<agent dir>/AGENTS.md` / `<agent dir>/skills` |

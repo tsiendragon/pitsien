@@ -1,6 +1,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { readFile, realpath, readdir, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import type { SupervisorConfig } from '../../shared/src/supervisor.js'
@@ -19,12 +20,28 @@ export function normalizeEventTypes(value: unknown): string[] | null {
 export const supervisorRoot = path.join(os.homedir(), '.pi', 'dashboard', 'supervisor')
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 /**
+ * The Pi extension repo. Two layouts have to keep working:
+ *
+ * - this monorepo, where `extensions/` sits next to `apps/` (so two levels above the dashboard root);
+ * - a standalone checkout, where the extension repo is a sibling of the dashboard repo (one level up).
+ *
+ * `PI_TSIEN_EXTENSION_ROOT` wins over both, so a deployment can point at any checkout. The first
+ * existing candidate is taken; when neither exists the monorepo location is returned so the
+ * downstream `realpath` failure names the path the operator is expected to provide.
+ */
+export const extensionRoot = (() => {
+  const configured = process.env.PI_TSIEN_EXTENSION_ROOT?.trim()
+  if (configured) return path.resolve(configured)
+  const candidates = [path.resolve(repo, '../../extensions'), path.resolve(repo, '../pi-tsien-extension')]
+  return candidates.find(candidate => existsSync(candidate)) ?? candidates[0]
+})()
+/**
  * The dashboard launcher script (`liveSessions.launch.command`, e.g. pi-clean) appends its own CLI
  * flags to every pane. With `--no-extensions` those flags must be provided by an explicitly loaded
  * extension, so the goal extension is part of the default isolation set: pi-clean passes
  * `--goal-continuation`, which pi would otherwise reject as an unknown option and exit immediately.
  */
-export const goalExtensionPath = path.resolve(repo, '../pi-tsien-extension/packages/pi-tsien-goal/src/index.ts')
+export const goalExtensionPath = path.resolve(extensionRoot, 'packages/pi-tsien-goal/src/index.ts')
 export const supervisorTools = ['supervisor_context', 'event_objects', 'event_list', 'event_query', 'event_get', 'event_append', 'event_correct', 'supervisor_task_create', 'supervisor_task_update', 'supervisor_working_state', 'supervisor_action', 'supervisor_analyze', 'supervisor_report', 'supervisor_inspect', 'supervisor_coordinate']
 /**
  * Helper agents stay read-only: they scan and draft, the main session still does every write. The tools
@@ -32,7 +49,7 @@ export const supervisorTools = ['supervisor_context', 'event_objects', 'event_li
  */
 export const supervisorSubagentTools = ['subagent_start', 'subagent_results', 'subagent_cancel', 'subagent_workflow']
 export const supervisorAllTools = [...supervisorTools, ...supervisorSubagentTools]
-export const supervisorSubagentExtensionPath = path.resolve(repo, '../pi-tsien-extension/packages/pi-tsien-subagent-workbench/src/index.ts')
+export const supervisorSubagentExtensionPath = path.resolve(extensionRoot, 'packages/pi-tsien-subagent-workbench/src/index.ts')
 export const supervisorDefaultName = 'ts'
 const supervisorNamePattern = /^[\p{L}\p{N}_-]{1,16}$/u
 /** Falls back to the default for an empty or unusable name instead of failing the whole config. */
@@ -47,7 +64,7 @@ export function normalizeSupervisorConfig(raw: unknown): SupervisorConfig {
   const subagents = a?.subagents === true
   const allowedTools = strings(a?.allowedTools, supervisorTools)
   if (subagents) for (const tool of supervisorSubagentTools) if (!allowedTools.includes(tool)) allowedTools.push(tool)
-  const extensionPaths = strings(a?.extensionPaths, [path.resolve(repo, '../pi-tsien-extension/extensions/supervisor/index.ts'), path.resolve(repo, '../pi-tsien-extension/packages/pi-tsien-live-session/src/index.ts'), goalExtensionPath])
+  const extensionPaths = strings(a?.extensionPaths, [path.resolve(extensionRoot, 'extensions/supervisor/index.ts'), path.resolve(extensionRoot, 'packages/pi-tsien-live-session/src/index.ts'), goalExtensionPath])
   if (subagents && !extensionPaths.includes(supervisorSubagentExtensionPath)) extensionPaths.push(supervisorSubagentExtensionPath)
   return {
     enabled: r.enabled === true, name: normalizeSupervisorName(r.name), cwd: typeof r.cwd === 'string' ? r.cwd : repo,
@@ -65,7 +82,7 @@ export function normalizeSupervisorConfig(raw: unknown): SupervisorConfig {
 
 /**
  * Persisted supervisor config drops the resource paths that already equal the derived defaults.
- * Those defaults resolve from the dashboard repo location (and its sibling `pi-tsien-extension`), so
+ * Those defaults resolve from the dashboard repo location and `extensionRoot`, so
  * echoing them back into `~/.pi/dashboard.json` would freeze machine-specific absolute paths into the
  * config file and silently break the next time either repo moves.
  */

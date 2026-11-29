@@ -1,0 +1,64 @@
+#!/usr/bin/env node
+/**
+ * check-components.mjs — run the checks owned by the repositories that live inside this one.
+ *
+ * `extensions/` and `apps/dashboard/` are independent projects (own lockfile, tsconfig and `check`
+ * script). The root checks skip them (see `check-scope.mjs`), so this script is the other half of
+ * that boundary: nothing is silently ignored, every component's own command must pass.
+ *
+ * Each component is invoked through its own package script, so a component can change its pipeline
+ * without touching this file. A component whose directory is absent is skipped (the public
+ * pi checkout does not ship `apps/`); a component that fails makes this script exit with the same
+ * code, and the failing output is printed in full.
+ *
+ * Usage: node scripts/check-components.mjs [--quiet]
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
+/** Component directories and the package script that verifies each of them. */
+const components = [
+	{ name: "extensions", directory: "extensions", script: "check" },
+	{ name: "dashboard", directory: "apps/dashboard", script: "typecheck" },
+	{ name: "dashboard-backend-tests", directory: "apps/dashboard", script: "test" },
+];
+
+const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
+let failed = 0;
+
+for (const component of components) {
+	if (!existsSync(join(component.directory, "package.json"))) {
+		console.log(`[components] skip ${component.name}: ${component.directory}/package.json not present`);
+		continue;
+	}
+
+	console.log(`[components] ${component.name}: npm run ${component.script} (cwd ${component.directory})`);
+	// npm prints the child's output as it runs; a failure surfaces through the exit code below.
+	const result = spawnSync(npmCommand, ["run", component.script], {
+		cwd: component.directory,
+		stdio: "inherit",
+		env: process.env,
+	});
+
+	if (result.error) {
+		console.error(`[components] ${component.name}: could not start npm (${result.error.message})`);
+		failed += 1;
+		continue;
+	}
+
+	if (result.status !== 0) {
+		console.error(`[components] ${component.name}: npm run ${component.script} exited ${result.status}`);
+		failed += 1;
+		continue;
+	}
+
+	console.log(`[components] ${component.name}: ok`);
+}
+
+if (failed > 0) {
+	console.error(`[components] ${failed} component check(s) failed`);
+	process.exit(1);
+}
+
+console.log("[components] all component checks passed");
