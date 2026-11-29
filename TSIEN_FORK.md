@@ -138,7 +138,7 @@ rebase 后必做：
 
 数据目录提醒：`packages/ai/src/providers/data/` 是 gitignore 的生成产物，干净检出后需先跑
 `cd packages/ai && node catalog/generate.ts --strict`；Node 22.19 自带的类型剥离可能不可用，可改用
-`/home/tsien/pi-stack/runtime/node-v22.23.5-linux-x64/bin/node`。
+`<pi-stack>/runtime/node-v22.23.5-linux-x64/bin/node`。
 
 ## 5. GitHub 写操作用 `tsiendragon` 身份
 
@@ -146,7 +146,7 @@ rebase 后必做：
 发 Release）时，token 存在 Sekret，注入子进程使用，**不要**打印、导出或持久化 token 值：
 
 ```bash
-S=/mnt/workspace/lilong/envs/conda/envs/train/bin/sekret
+S="$(command -v sekret)"
 "$S" local exec tsien account -- /usr/bin/bash -c \
   'GH_TOKEN="$GH_TSIEN_TOKEN" gh issue create --repo earendil-works/pi --title "..." --body-file <file>'
 ```
@@ -159,8 +159,8 @@ S=/mnt/workspace/lilong/envs/conda/envs/train/bin/sekret
 
 | 资产 | 路径 |
 |---|---|
-| 整理前的 16 commit bundle | `/home/tsien/pi-tsien-16commits.bundle` |
-| 整理前的 16 个 patch | `/home/tsien/pi-tsien-patches/` |
+| 整理前的 16 commit bundle | `$HOME/pi-tsien-16commits.bundle` |
+| 整理前的 16 个 patch | `$HOME/pi-tsien-patches/` |
 | 整理前的分支 | `backup/feat-tsien-20260925` |
 
 已 drop：`d7b8339 test(tui): drop crash-dump test superseded by clip behavior` —— 上游已用新测试
@@ -183,7 +183,7 @@ S=/mnt/workspace/lilong/envs/conda/envs/train/bin/sekret
 `catalog/generate.ts` 直接用 Node 原生 TypeScript 类型剥离跑 `.ts`。本机 `/usr/bin/node`
 是 v22.22.1（`process.features.typescript === false`），会在 `build:offline` 的第一步
 `ERR_UNKNOWN_FILE_EXTENSION` 挂掉，`produceArtifactSet` 一个 tgz 都产不出来。把
-`/home/tsien/pi-stack/runtime/node-v22.23.5-linux-x64/bin` 置前 PATH 即可。打包报
+`<pi-stack>/runtime/node-v22.23.5-linux-x64/bin` 置前 PATH 即可。打包报
 「`.ts` 扩展名未知」时先查这一条，不要去翻依赖或 `files` 配置。
 
 **rebase 时 `chore(release)` 冲突解掉了两个包的元数据。** `packages/mcp/package.json` 丢了

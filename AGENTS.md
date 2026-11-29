@@ -158,7 +158,7 @@ For release preparation, publishing, verification, or recovery, load and follow 
 
 ## Local Install on the tsien machine
 
-The tsien DSW machine keeps repositories on an NFS NAS (`/mnt/workspace`, aliyun NAS
+The tsien workstation keeps repositories on an NFS NAS (`<nas-mount>`, aliyun NAS
 over NFSv3). NFS attribute/page-cache expiry makes cold reads slow, which used to add
 8-15s to pi startup. This was **not** caused by extensions: a full run with `-ne`
 (no extensions) still hit 10s on a cold cache.
@@ -174,8 +174,8 @@ Measured 2026-09-14 (TUI first frame, same cwd, 120s idle before the cold run):
 Current setup (pi 0.85.1 installed on the local overlay disk):
 
 ```text
-~/.local/bin/pi                      -> exec /home/tsien/local-pi/bin/pi "$@"
-/home/tsien/local-pi                 -> local npm prefix install
+~/.local/bin/pi                      -> exec $HOME/local-pi/bin/pi "$@"
+$HOME/local-pi                       -> local npm prefix install
 ~/.local/bin/pi.bak-20260914-184016  -> previous NFS launcher (rollback point)
 ```
 
@@ -190,7 +190,7 @@ Local pi artifacts (each directory has its own README.md):
 The interactive `pi` alias (`pi-clean`) calls `~/.local/bin/pi`, so that wrapper is the
 effective launcher. Already-running sessions keep their in-memory code; only newly
 started processes pick up the local install. Extensions still live on NFS (about
-0.4-1.5s of startup); localizing them is tracked in `/home/tsien/PLAN-repo-localization.md`.
+0.4-1.5s of startup); localizing them is tracked in `~/PLAN-repo-localization.md`.
 
 The conda install (`.../conda/envs/nodejs/bin/pi`) and `pi-local-release` still point at
 NFS and stay slow; prefer the `~/.local/bin/pi` wrapper.
@@ -198,8 +198,8 @@ NFS and stay slow; prefer the `~/.local/bin/pi` wrapper.
 Update the local install after a release:
 
 ```bash
-npm install -g --prefix /home/tsien/local-pi @earendil-works/pi-coding-agent@latest
-npm install -g --prefix /home/tsien/local-pi ~/pi-lical-dist/*.tgz   # offline tarballs
+npm install -g --prefix "$HOME/local-pi" @earendil-works/pi-coding-agent@latest
+npm install -g --prefix "$HOME/local-pi" ~/pi-lical-dist/*.tgz   # offline tarballs
 ```
 
 Startup diagnostics:
