@@ -58,13 +58,34 @@ describe('SettingsStore', () => {
   it('keeps working when settings.json is malformed or missing', async () => {
     writeFileSync(join(dir, 'settings.json'), '{ broken', 'utf-8')
     expect(store.read()).toEqual({})
-    const outcome = await store.mutate((settings, save) => {
-      settings['theme'] = 'light'
-      save(settings)
-    })
+    // The whole-document PUT opts in: the user is replacing the file, and the broken bytes must still
+    // be recoverable from the backup written before the rewrite.
+    const outcome = await store.mutate(
+      (settings, save) => {
+        settings['theme'] = 'light'
+        save(settings)
+      },
+      { allowMalformedSettings: true, operation: 'settings-put' },
+    )
     expect(outcome.changed).toBe(true)
     expect(read()).toEqual({ theme: 'light' })
+    expect(outcome.backupPath).toBeTruthy()
+    expect(readFileSync(outcome.backupPath!, 'utf-8')).toBe('{ broken')
     rmSync(join(dir, 'settings.json'))
     expect(store.read()).toEqual({})
+  })
+
+  it('fails loudly on a malformed file when the caller did not opt in', async () => {
+    writeFileSync(join(dir, 'settings.json'), '{ broken', 'utf-8')
+    // A toggle/reorder is not a whole-document replacement: rewriting the file from an empty fallback
+    // would silently drop every setting, so the error has to stay visible.
+    await expect(
+      store.mutate((settings, save) => {
+        settings['theme'] = 'light'
+        save(settings)
+      }),
+    ).rejects.toMatchObject({ code: 'invalid-settings' })
+    expect(readFileSync(join(dir, 'settings.json'), 'utf-8')).toBe('{ broken')
+    expect(existsSync(join(dir, 'backups'))).toBe(false)
   })
 })
