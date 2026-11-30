@@ -64,7 +64,7 @@ test("install writes releases/<version>, switches current and records the applie
 		"runtime/docs/index.md",
 		"dashboard/server.mjs",
 		"dashboard/node_modules/node-pty/build/Release/pty.node",
-		"dashboard/frontend-dist/index.html",
+		"frontend/dist/index.html",
 		"dashboard/package.json",
 		"extensions/pi-tsien-fixture-a/src/index.ts",
 		"manifest.json",
@@ -73,6 +73,17 @@ test("install writes releases/<version>, switches current and records the applie
 		assert.ok(existsSync(join(release, path)), `missing ${path}`);
 	}
 	assert.equal(existsSync(join(release, "dashboard", "dist")), false, "the dashboard backend tsc output is no longer copied");
+	assert.equal(
+		existsSync(join(release, "dashboard", "frontend-dist")),
+		false,
+		"the SPA lives at <release>/frontend/dist, which is what server.mjs resolves — not dashboard/frontend-dist",
+	);
+
+	
+	const installedIndex = join(release, "frontend", "dist", "index.html");
+	assert.ok(existsSync(installedIndex), "the SPA entry point is installed where the bundle serves it from");
+	const indexHtml = readFileSync(installedIndex, "utf8");
+	assert.match(indexHtml, /<div id="root"|<script/, "the installed index.html is the SPA shell, not an empty placeholder");
 	assert.equal(existsSync(join(release, "extensions", "pi-tsien-fixture-a", "test")), false, "extension tests are not installed");
 	assert.equal(existsSync(join(release, "node_modules")), false, "dependency trees are not copied");
 	const install = JSON.parse(readFileSync(join(release, "install.json"), "utf8"));

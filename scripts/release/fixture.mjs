@@ -92,7 +92,10 @@ export function buildReleaseFixture(t, { versions = ["1.0.0"], extensions } = {}
 	// every dependency inlined except node-pty, whose native binding travels beside it.
 	write(join(repoRoot, "apps", "dashboard", "dist-selfhost", "server.mjs"), `console.log("fixture dashboard");\n`);
 	write(join(repoRoot, "apps", "dashboard", "dist-selfhost", "node_modules", "node-pty", "build", "Release", "pty.node"), "fixture-binding\n");
-	write(join(repoRoot, "apps", "dashboard", "frontend", "dist", "index.html"), "<!doctype html>\n");
+	write(
+		join(repoRoot, "apps", "dashboard", "frontend", "dist", "index.html"),
+		'<!doctype html>\n<html>\n  <body>\n    <div id="root"></div>\n    <script type="module" src="/assets/index.js"></script>\n  </body>\n</html>\n',
+	);
 
 	mkdirSync(join(repoRoot, "releases"), { recursive: true });
 	copyFileSync(join(repositoryRoot, "releases", "schema.json"), join(repoRoot, "releases", "schema.json"));

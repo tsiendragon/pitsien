@@ -6,7 +6,11 @@
  *   1. 跑 `build-dashboard.mjs --json` 拿最新产物（可用 PITSEN_SELFHOST_SKIP_BUILD=1 复用现成产物）。
  *   2. 把 `apps/dashboard/dist-selfhost` 整个复制到 `/tmp/f-selfhost/dashboard`，只靠临时 HOME /
  *      PI_CODING_AGENT_DIR 运行 `node dashboard/server.mjs`（cwd 在 /tmp/f-selfhost，仓库源码不可见）。
- *   3. 轮询 `http://127.0.0.1:<port>/api/status` 最多 60s，必须 200 且 body 是 JSON 对象。
+ *      SPA 静态目录复制到 `/tmp/f-selfhost/frontend/dist` —— 这正是 bundle 里
+ *      `join(__dirname, '..', 'frontend', 'dist')` 解析出的位置（安装布局同样如此）。
+ *   3. 轮询 `http://127.0.0.1:<port>/api/status` 拿到 200 JSON；再断言 `GET /` 返回 200、
+ *      content-type 含 text/html、body 含 `<script`（即 SPA 入口，而不是 ENOENT 掉落的 404）。
+ *   4. SIGTERM 关闭，确认子进程真的退出；无论成败都清理子进程与临时目录。//127.0.0.1:<port>/api/status` 最多 60s，必须 200 且 body 是 JSON 对象。
  *   4. SIGTERM 关闭，确认子进程真的退出；无论成败都清理子进程与临时目录。
  *
  * 约束
@@ -30,12 +34,14 @@ const REPO_ROOT = resolve(HERE, "../..");
 const APP_DIR = join(REPO_ROOT, "apps", "dashboard");
 const DIST = join(APP_DIR, "dist-selfhost");
 const BUILD_SCRIPT = join(HERE, "build-dashboard.mjs");
+const FRONTEND_DIST = join(APP_DIR, "frontend", "dist");
 
 const SANDBOX_ROOT = process.env.PITSEN_SELFHOST_ROOT ?? "/tmp/f-selfhost";
 const SANDBOX_APP = join(SANDBOX_ROOT, "dashboard");
 const PORT = Number(process.env.PITSEN_SELFHOST_PORT ?? 7788);
 const REAL_DASH_PORT = 7777;
 const HEALTH_PATH = "/api/status";
+const SPA_PATH = "/";
 const BOOT_TIMEOUT_MS = 60_000;
 const TEST_TIMEOUT_MS = 90_000;
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -89,7 +95,7 @@ function stopChild(child) {
 }
 
 test(
-	"dist-selfhost 在无源码环境独立启动并 200 /api/status",
+	"dist-selfhost 在无源码环境独立启动并 200 /api/status + 200 GET /",
 	{ timeout: TEST_TIMEOUT_MS },
 	async (t) => {
 		t.diagnostic(`REPO_ROOT=${REPO_ROOT} SANDBOX=${SANDBOX_ROOT} PORT=${PORT}`);
@@ -114,6 +120,9 @@ test(
 		rmSync(SANDBOX_ROOT, { recursive: true, force: true });
 		mkdirSync(SANDBOX_ROOT, { recursive: true });
 		cpSync(DIST, SANDBOX_APP, { recursive: true, dereference: true });
+		
+		assert.ok(existsSync(join(FRONTEND_DIST, "index.html")), `缺少 SPA 入口 ${join(FRONTEND_DIST, "index.html")}（先跑 npm run bootstrap）`);
+		cpSync(FRONTEND_DIST, join(SANDBOX_ROOT, "frontend", "dist"), { recursive: true, dereference: true });
 
 		const home = mkdtempSync(join(tmpdir(), "f-selfhost-home-"));
 		const agentDir = mkdtempSync(join(tmpdir(), "f-selfhost-agent-"));
@@ -135,6 +144,10 @@ test(
 			assert.ok(!existsSync(join(SANDBOX_APP, "backend")), "不应包含 backend 源码");
 			assert.ok(!existsSync(join(SANDBOX_APP, "package.json")), "不应包含 package.json 依赖声明");
 			assert.ok(existsSync(join(SANDBOX_APP, "node_modules", "node-pty", "build", "Release")));
+		});
+
+		await t.test("沙箱里的 SPA 位于 bundle 期望的 ../frontend/dist", () => {
+			assert.ok(existsSync(join(SANDBOX_ROOT, "frontend", "dist", "index.html")), "服务器将从这里 serve index.html");
 		});
 
 		// 3) 端口必须空闲（避免撞上真实实例或上一轮残留）。
@@ -160,6 +173,7 @@ test(
 		child.stderr.on("data", (chunk) => stderr.push(chunk));
 
 		const url = `http://127.0.0.1:${PORT}${HEALTH_PATH}`;
+		const rootUrl = `http://127.0.0.1:${PORT}/`;
 		const startedAt = Date.now();
 		let health;
 		try {
@@ -176,6 +190,24 @@ test(
 			const parsed = JSON.parse(health.body);
 			assert.equal(typeof parsed, "object");
 			assert.ok(parsed !== null);
+		});
+
+		
+		await t.test(`GET ${SPA_PATH} 返回 200 的 SPA 页面`, async () => {
+			const response = await fetch(rootUrl, { signal: AbortSignal.timeout(5_000) });
+			const body = await response.text();
+			assert.equal(response.status, 200, `GET / 应为 200，实际 ${response.status}（body=${body.slice(0, 200)}）`);
+			assert.match(
+				response.headers.get("content-type") ?? "",
+				/text\/html/,
+				`GET / 的 content-type 应含 text/html，实际 ${response.headers.get("content-type")}`,
+			);
+			assert.match(body, /<script/, "GET / 的 body 应是 SPA 入口（含 <script>），不是 404 页面");
+
+			
+			const again = await fetch(url, { signal: AbortSignal.timeout(5_000) });
+			assert.equal(again.status, 200, `GET ${HEALTH_PATH} 仍应为 200`);
+			await again.text();
 		});
 		t.diagnostic(`HTTP 200 用时 ${elapsedMs}ms`);
 		t.diagnostic(`body=${health.body.slice(0, 200)}`);

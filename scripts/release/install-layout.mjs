@@ -48,6 +48,19 @@ export const RELEASE_DASHBOARD_DIRECTORY = "dashboard";
 /** The entry point of the self-hosted dashboard bundle, relative to the release directory. */
 export const RELEASE_DASHBOARD_SERVER = `${RELEASE_DASHBOARD_DIRECTORY}/server.mjs`;
 
+/**
+ * The built dashboard SPA inside a release directory, relative to the release directory.
+ *
+ * The bundle resolves it as `join(__dirname, "..", "frontend", "dist")` from
+ * `dashboard/server.mjs`, so the install must put it at `<release>/frontend/dist` — beside
+ * `dashboard/`, not inside it. A `dashboard/frontend-dist` copy would exist on disk and never be
+ * served (every `GET /` would 404 with ENOENT on `frontend/dist/index.html`).
+ */
+export const RELEASE_DASHBOARD_FRONTEND_DIRECTORY = "frontend/dist";
+
+/** The SPA entry point inside a release directory, relative to the release directory. */
+export const RELEASE_DASHBOARD_INDEX = `${RELEASE_DASHBOARD_FRONTEND_DIRECTORY}/index.html`;
+
 /** The same file in the checkout, relative to the repository root. */
 export const RELEASE_CLI_SOURCE = "packages/coding-agent/dist/bundle/cli.js";
 
@@ -133,7 +146,7 @@ export function requiredCopies() {
 			to: RELEASE_DASHBOARD_DIRECTORY,
 			what: "dashboard self-host bundle (server.mjs + node-pty)",
 		},
-		{ from: "apps/dashboard/frontend/dist", to: "dashboard/frontend-dist", what: "dashboard frontend build" },
+		{ from: "apps/dashboard/frontend/dist", to: RELEASE_DASHBOARD_FRONTEND_DIRECTORY, what: "dashboard frontend build" },
 		{ from: "apps/dashboard/package.json", to: "dashboard/package.json", what: "dashboard manifest" },
 		{ from: "extensions/packages", to: "extensions", what: "extension sources", exclude: ["test"] },
 	];
