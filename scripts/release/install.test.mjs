@@ -57,9 +57,22 @@ test("install writes releases/<version>, switches current and records the applie
 
 	// The release directory holds the built tree, the verified manifest and its own state file.
 	const release = join(fixture.prefix, "releases", "1.0.0");
-	for (const path of ["runtime/dist/bundle/cli.js", "dashboard/frontend-dist/index.html", "extensions/pi-tsien-fixture-a/src/index.ts", "manifest.json", "install.json"]) {
+	// The release carries the dashboard's self-host bundle (not the `tsc` output): `server.mjs` plus the
+	// node-pty binding travel together and run without a node_modules tree.
+	for (const path of [
+		"runtime/dist/bundle/cli.js",
+		"runtime/docs/index.md",
+		"dashboard/server.mjs",
+		"dashboard/node_modules/node-pty/build/Release/pty.node",
+		"dashboard/frontend-dist/index.html",
+		"dashboard/package.json",
+		"extensions/pi-tsien-fixture-a/src/index.ts",
+		"manifest.json",
+		"install.json",
+	]) {
 		assert.ok(existsSync(join(release, path)), `missing ${path}`);
 	}
+	assert.equal(existsSync(join(release, "dashboard", "dist")), false, "the dashboard backend tsc output is no longer copied");
 	assert.equal(existsSync(join(release, "extensions", "pi-tsien-fixture-a", "test")), false, "extension tests are not installed");
 	assert.equal(existsSync(join(release, "node_modules")), false, "dependency trees are not copied");
 	const install = JSON.parse(readFileSync(join(release, "install.json"), "utf8"));
@@ -67,7 +80,7 @@ test("install writes releases/<version>, switches current and records the applie
 	assert.equal(install.manifestVerified, true);
 	assert.match(install.treeSha256, /^[0-9a-f]{64}$/);
 	assert.match(install.buildTreeSha256, /^[0-9a-f]{64}$/);
-	assert.deepEqual(install.bin, ["bin/pi", "bin/pitsien"], "install.json records the entry points it created");
+	assert.deepEqual(install.bin, ["bin/pi", "bin/pitsien", "bin/pitsien-dashboard"], "install.json records the entry points it created");
 
 	// A release without an entry point is not installable in practice: the user must be able to run `pi`.
 	for (const name of ["pi", "pitsien"]) {
@@ -82,6 +95,37 @@ test("install writes releases/<version>, switches current and records the applie
 		assert.doesNotMatch(script, /\/usr\/bin\/node|\/bin\/node/, "node comes from PATH, never from an absolute path");
 		assert.match(script, /\$0/, "the release directory is resolved from $0");
 	}
+
+	// The dashboard service entry point runs the self-host bundle and documents the port variable it
+	// reads, so a supervisor can be written against it without reading the script.
+	const dashboardEntry = join(release, "bin", "pitsien-dashboard");
+	assert.ok(existsSync(dashboardEntry), "missing bin/pitsien-dashboard");
+	assert.equal((statSync(dashboardEntry).mode & 0o111) !== 0, true, "bin/pitsien-dashboard is not executable");
+	const dashboardScript = readFileSync(dashboardEntry, "utf8");
+	assert.match(dashboardScript, /exec node "\$release\/dashboard\/server\.mjs" "\$@"/);
+	assert.match(dashboardScript, /PI_DASH_PORT/, "the wrapper documents the port it honours");
+	assert.doesNotMatch(dashboardScript, /\/home\/|\/Users\//, "no build-machine path in bin/pitsien-dashboard");
+
+	// No installed file may carry a build-machine home directory: a release directory has to work when
+	// the prefix is copied to another machine or user. Scanned over the copied text files only (the
+	// node-pty binding is a binary and the SPA bundle is out of scope).
+	for (const relative of [
+		"runtime/dist/bundle/cli.js",
+		"runtime/docs/index.md",
+		"dashboard/server.mjs",
+		"dashboard/package.json",
+		"bin/pi",
+		"bin/pitsien",
+		"bin/pitsien-dashboard",
+	]) {
+		assert.doesNotMatch(readFileSync(join(release, relative), "utf8"), /\/home\/[a-z]/, `absolute home path in ${relative}`);
+	}
+
+	// The prefix's own entry point for the dashboard, resolved relatively through `current`: a switch or a
+	// moved prefix must not need to rewrite it.
+	const dashboardLink = join(fixture.prefix, "bin", "pitsien-dashboard");
+	assert.ok(existsSync(dashboardLink), "prefix/bin/pitsien-dashboard is the service entry point");
+	assert.equal(readlinkSync(dashboardLink), "../current/bin/pitsien-dashboard");
 
 	// The prefix entry point is a relative link through current/, so it follows a switch and a rollback.
 	const linked = join(fixture.prefix, "bin", "pi");
@@ -112,6 +156,27 @@ test("the installed bin/pi runs the installed runtime and reports its version", 
 	assert.match(argv[0], /\/node$/, "the wrapper execs node (resolved from PATH, not an absolute path)");
 	assert.equal(argv[1], join(fixture.prefix, "releases", "1.0.0", "runtime", "dist", "bundle", "cli.js"));
 	assert.deepEqual(argv.slice(2, 4), ["--version", "--flag"], "arguments are passed through unchanged");
+});
+
+test("the installed bin/pitsien-dashboard runs the release's self-host bundle", (t) => {
+	const fixture = buildReleaseFixture(t);
+	assert.equal(fixture.install([]).status, 0);
+
+	const stub = join(fixture.sandbox, "stub-bin");
+	mkdirSync(stub, { recursive: true });
+	const argvLog = join(fixture.sandbox, "dashboard-argv.txt");
+	writeFileSync(join(stub, "node"), `#!/bin/sh\nprintf '%s\\n' "$0" "$@" > ${argvLog}\nexit 0\n`, { mode: 0o755 });
+	const run = spawnSync(join(fixture.prefix, "bin", "pitsien-dashboard"), ["--flag"], {
+		encoding: "utf8",
+		env: { ...process.env, PATH: `${stub}:${process.env.PATH}` },
+	});
+	assert.equal(run.status, 0, run.stderr);
+	const argv = readFileSync(argvLog, "utf8").split("\n");
+	assert.match(argv[0], /\/node$/, "the wrapper execs node from PATH, never an absolute interpreter path");
+	assert.equal(argv[1], join(fixture.prefix, "releases", "1.0.0", "dashboard", "server.mjs"));
+	assert.deepEqual(argv.slice(2, 3), ["--flag"], "arguments are passed through unchanged");
+	// The port is read from the environment at run time, not baked into the wrapper.
+	assert.equal(run.stderr.includes("PI_DASH_PORT"), false);
 });
 
 test("a second version upgrades current and keeps the previous one for rollback", (t) => {

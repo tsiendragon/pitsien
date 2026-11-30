@@ -343,7 +343,7 @@ function writeBinEntries(releaseDirectory, entries) {
 	mkdirSync(directory, { recursive: true });
 	for (const entry of entries) {
 		const target = join(directory, entry.name);
-		writeFileSync(target, binScript(entry.target), { encoding: "utf8", mode: 0o755 });
+		writeFileSync(target, binScript(entry.target, { environment: entry.environment }), { encoding: "utf8", mode: 0o755 });
 		chmodSync(target, 0o755);
 	}
 	return entries.map((entry) => `${PREFIX_BIN_DIRECTORY}/${entry.name}`).sort();

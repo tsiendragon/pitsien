@@ -12,6 +12,10 @@ packages/ai/src/providers/data/
 packages/ai/src/providers/.model-generation-*/
 *.cpuprofile
 
+# Dashboard self-host bundle: build output of scripts/release/build-dashboard.mjs (~13 MB bundle
+# plus the node-pty binding). Regenerate with `npm run release:build-dashboard`; never commit it.
+apps/dashboard/dist-selfhost/
+
 # Environment
 .env
 

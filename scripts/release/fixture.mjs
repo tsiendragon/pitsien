@@ -87,7 +87,11 @@ export function buildReleaseFixture(t, { versions = ["1.0.0"], extensions } = {}
 	// Built output, as `npm run build` would leave it.
 	write(join(repoRoot, "packages", "coding-agent", "dist", "bundle", "cli.js"), "export const version = \"1.7.0-tsien.1\";\n");
 	write(join(repoRoot, "packages", "coding-agent", "dist", "index.js"), "export {};\n");
-	write(join(repoRoot, "apps", "dashboard", "dist", "backend", "index.js"), "export {};\n");
+	write(join(repoRoot, "packages", "coding-agent", "docs", "index.md"), "# Fixture documentation\n");
+	// The release copies the dashboard's self-host bundle (not the `tsc` output): one ESM file with
+	// every dependency inlined except node-pty, whose native binding travels beside it.
+	write(join(repoRoot, "apps", "dashboard", "dist-selfhost", "server.mjs"), `console.log("fixture dashboard");\n`);
+	write(join(repoRoot, "apps", "dashboard", "dist-selfhost", "node_modules", "node-pty", "build", "Release", "pty.node"), "fixture-binding\n");
 	write(join(repoRoot, "apps", "dashboard", "frontend", "dist", "index.html"), "<!doctype html>\n");
 
 	mkdirSync(join(repoRoot, "releases"), { recursive: true });

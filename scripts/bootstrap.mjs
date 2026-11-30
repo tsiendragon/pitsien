@@ -13,8 +13,10 @@
  *
  * 1. `npm ci --ignore-scripts` in the root and every component that has a lockfile;
  * 2. rebuild `node-pty` in `apps/dashboard` when the platform has no prebuild (Linux) or the built
- *    binding does not load, and build `apps/dashboard/frontend` when its gitignored `dist/` is absent
- *    (the dashboard backend tests serve the SPA from it);
+ *    binding does not load, build `apps/dashboard/frontend` when its gitignored `dist/` is absent
+ *    (the dashboard backend tests serve the SPA from it), and build `apps/dashboard/dist-selfhost`
+ *    when its bundle is absent (the release installer copies it as `dashboard/`, so `npm run
+ *    release:install` and `scripts/release/selfhost.test.mjs` need it);
  * 3. build `packages/tsien-protocol` when its gitignored `dist/` is absent. The package is the
  *    shared live-session wire protocol; nothing in this repository imports it yet (the dashboard
  *    and the extension keep their own copies until they are switched over), so no other build step
@@ -232,6 +234,39 @@ function ensureDashboardFrontend(force) {
 		throw new Error("dashboard-frontend build finished without producing dist/index.html");
 	}
 	log("dashboard-frontend: SPA bundle built");
+}
+
+/**
+ * Builds the dashboard's self-host bundle when it is absent.
+ *
+ * `apps/dashboard/dist-selfhost/` is a gitignored build product: one esbuild bundle (`server.mjs`,
+ * every dependency inlined except `node-pty`) plus the node-pty binding. An installed release copies
+ * it as `dashboard/`, so without it `scripts/release/install.mjs` refuses to install (`no built
+ * output`) and `scripts/release/selfhost.test.mjs` has nothing to start. It is also the only build
+ * product that needs the root `esbuild` and the SDK's self-contained `dist/bundle/index.js`, both of
+ * which exist by the time this step runs (root install, then `npm run build`).
+ *
+ * Only built when missing: a stale bundle is the dashboard's own concern, as with the SPA bundle, and
+ * rebuilding 13 MB on every bootstrap would make the idempotent path slow for no benefit.
+ */
+function ensureDashboardSelfhost(force) {
+	const bundle = join(repoRoot, "apps", "dashboard", "dist-selfhost", "server.mjs");
+	const script = join(repoRoot, "scripts", "release", "build-dashboard.mjs");
+	if (!existsSync(script)) {
+		log("dashboard-selfhost: no build script, skipping the bundle");
+		return;
+	}
+	if (!force && existsSync(bundle)) {
+		log("dashboard-selfhost: dist-selfhost/server.mjs present, skipping the bundle build");
+		return;
+	}
+
+	log("dashboard-selfhost: building the self-host bundle the release install copies");
+	run(process.execPath, [script], { cwd: repoRoot });
+	if (!existsSync(bundle)) {
+		throw new Error("build-dashboard.mjs finished without producing apps/dashboard/dist-selfhost/server.mjs");
+	}
+	log("dashboard-selfhost: self-host bundle built");
 }
 
 /** The `tsx` ESM loader bundled in a component's install, or `undefined`. */
@@ -466,6 +501,7 @@ async function main() {
 		}
 		ensureNodePty(join(repoRoot, "apps", "dashboard"), options.force);
 		ensureDashboardFrontend(options.force);
+		ensureDashboardSelfhost(options.force);
 	}
 
 	if (!options.skipModelData) await ensureModelData(options.force);
