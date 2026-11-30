@@ -1,0 +1,33 @@
+{
+	"name": "@earendil-works/pi-tsien-protocol",
+	"private": true,
+	"version": "0.1.0",
+	"description": "Live-session wire protocol shared by the dashboard broker and the pi live-session bridge",
+	"type": "module",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": {
+			"source": "./src/index.ts",
+			"types": "./dist/index.d.ts",
+			"import": "./dist/index.js"
+		}
+	},
+	"sideEffects": false,
+	"files": [
+		"dist",
+		"README.md"
+	],
+	"scripts": {
+		"clean": "node ../../scripts/package-files.mjs clean dist",
+		"build": "tsc -p tsconfig.build.json",
+		"test": "vitest --run"
+	},
+	"license": "MIT",
+	"engines": {
+		"node": ">=22.19.0"
+	},
+	"devDependencies": {
+		"vitest": "4.1.12"
+	}
+}
