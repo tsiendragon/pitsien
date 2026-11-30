@@ -1,0 +1,294 @@
+/**
+ * `scripts/release/install.mjs`: versioned install, atomic switch, rollback, prune, failure safety.
+ *
+ * Every case runs the real installer against a fixture checkout and a temp prefix (`fixture.mjs`).
+ * The assertions are on the install root on disk — `current`'s target, which directories exist, what
+ * one release directory contains — because that is what an operator and `pitsien doctor` see.
+ */
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+
+import { buildReleaseFixture } from "./fixture.mjs";
+
+function report(result) {
+	try {
+		return JSON.parse(result.stdout);
+	} catch {
+		assert.fail(`no JSON report (exit ${String(result.status)}):\n${result.stdout}\n${result.stderr}`);
+	}
+}
+
+/** The version `current` resolves to, or `undefined`. */
+function currentTarget(prefix) {
+	try {
+		return readlinkSync(join(prefix, "current")).replace(/^releases\//, "");
+	} catch {
+		return undefined;
+	}
+}
+
+function versions(prefix) {
+	return readdirSync(join(prefix, "releases"), { withFileTypes: true })
+		.filter((entry) => entry.isDirectory())
+		.map((entry) => entry.name)
+		.sort();
+}
+
+test("install writes releases/<version>, switches current and records the applied selection", (t) => {
+	const fixture = buildReleaseFixture(t);
+	const result = fixture.install(["--json"]);
+	assert.equal(result.status, 0, result.stderr);
+	const body = report(result);
+	assert.equal(body.ok, true);
+	assert.equal(body.status, "installed");
+	assert.equal(body.version, "1.0.0");
+	assert.equal(body.verified, true);
+
+	assert.deepEqual(versions(fixture.prefix), ["1.0.0"]);
+	assert.equal(currentTarget(fixture.prefix), "1.0.0");
+	assert.ok(existsSync(join(fixture.prefix, "shared")), "shared/ is created for config and data that survive a switch");
+
+	const state = fixture.readJson("prefix/stack.json");
+	assert.equal(state.applied, "1.0.0");
+	assert.equal(state.previous, undefined);
+
+	// The release directory holds the built tree, the verified manifest and its own state file.
+	const release = join(fixture.prefix, "releases", "1.0.0");
+	for (const path of ["runtime/dist/bundle/cli.js", "dashboard/frontend-dist/index.html", "extensions/pi-tsien-fixture-a/src/index.ts", "manifest.json", "install.json"]) {
+		assert.ok(existsSync(join(release, path)), `missing ${path}`);
+	}
+	assert.equal(existsSync(join(release, "extensions", "pi-tsien-fixture-a", "test")), false, "extension tests are not installed");
+	assert.equal(existsSync(join(release, "node_modules")), false, "dependency trees are not copied");
+	const install = JSON.parse(readFileSync(join(release, "install.json"), "utf8"));
+	assert.equal(install.kind, "pitsien-install-state");
+	assert.equal(install.manifestVerified, true);
+	assert.match(install.treeSha256, /^[0-9a-f]{64}$/);
+	assert.match(install.buildTreeSha256, /^[0-9a-f]{64}$/);
+});
+
+test("a second version upgrades current and keeps the previous one for rollback", (t) => {
+	const fixture = buildReleaseFixture(t, { versions: ["1.0.0"] });
+	assert.equal(fixture.install([]).status, 0);
+
+	fixture.addVersion("1.1.0");
+	assert.equal(fixture.manifest(["--version", "1.1.0"]).status, 0);
+	const upgrade = fixture.install(["--manifest", join(fixture.repoRoot, "releases", "pitsien-v1.1.0.json"), "--json"]);
+	assert.equal(upgrade.status, 0, upgrade.stderr);
+	assert.equal(report(upgrade).version, "1.1.0");
+
+	assert.deepEqual(versions(fixture.prefix), ["1.0.0", "1.1.0"]);
+	assert.equal(currentTarget(fixture.prefix), "1.1.0");
+	assert.equal(fixture.readJson("prefix/stack.json").previous, "1.0.0");
+	assert.equal(readFileSync(join(fixture.prefix, "releases", "1.0.0", "runtime", "dist", "bundle", "cli.js"), "utf8").includes("1.0.0"), true);
+	assert.equal(readFileSync(join(fixture.prefix, "releases", "1.1.0", "runtime", "dist", "bundle", "cli.js"), "utf8").includes("1.1.0"), true);
+});
+
+test("--rollback switches back to the previous version, twice for two upgrades", (t) => {
+	const fixture = buildReleaseFixture(t, { versions: ["1.0.0"] });
+	assert.equal(fixture.install([]).status, 0);
+	fixture.addVersion("1.1.0");
+	assert.equal(fixture.manifest(["--version", "1.1.0"]).status, 0);
+	assert.equal(fixture.install(["--manifest", join(fixture.repoRoot, "releases", "pitsien-v1.1.0.json")]).status, 0);
+
+	const rolled = fixture.install(["--rollback", "--json"]);
+	assert.equal(rolled.status, 0, rolled.stderr);
+	const body = report(rolled);
+	assert.equal(body.status, "rolled-back");
+	assert.equal(body.version, "1.0.0");
+	assert.equal(body.previous, "1.1.0");
+	assert.equal(currentTarget(fixture.prefix), "1.0.0");
+	const state = fixture.readJson("prefix/stack.json");
+	assert.equal(state.applied, "1.0.0");
+	assert.equal(state.previous, "1.1.0");
+
+	// Both versions still exist: a rollback never deletes the version it left.
+	assert.deepEqual(versions(fixture.prefix), ["1.0.0", "1.1.0"]);
+	assert.equal(fixture.install(["--rollback", "--json"]).status, 0);
+	assert.equal(currentTarget(fixture.prefix), "1.1.0");
+});
+
+test("--rollback refuses when there is no previous version and leaves current alone", (t) => {
+	const fixture = buildReleaseFixture(t);
+	assert.equal(fixture.install([]).status, 0);
+	const result = fixture.install(["--rollback", "--json"]);
+	assert.equal(result.status, 1);
+	assert.equal(report(result).ok, false);
+	assert.match(report(result).reason, /no previous version/);
+	assert.equal(currentTarget(fixture.prefix), "1.0.0");
+});
+
+test("--rollback ignores a recorded previous whose directory is gone", (t) => {
+	const fixture = buildReleaseFixture(t, { versions: ["1.0.0"] });
+	assert.equal(fixture.install([]).status, 0);
+	fixture.addVersion("1.1.0");
+	assert.equal(fixture.manifest(["--version", "1.1.0"]).status, 0);
+	assert.equal(fixture.install(["--manifest", join(fixture.repoRoot, "releases", "pitsien-v1.1.0.json")]).status, 0);
+	// Someone deleted the older directory by hand: stack.json still names it.
+	rmSync(join(fixture.prefix, "releases", "1.0.0"), { recursive: true, force: true });
+	const result = fixture.install(["--rollback", "--json"]);
+	assert.equal(result.status, 1);
+	assert.equal(currentTarget(fixture.prefix), "1.1.0");
+});
+
+test("an install that fails before the switch keeps the previous current", (t) => {
+	const fixture = buildReleaseFixture(t, { versions: ["1.0.0"] });
+	assert.equal(fixture.install([]).status, 0);
+	assert.equal(currentTarget(fixture.prefix), "1.0.0");
+
+	// The new version's build output is missing: the installer must refuse and touch nothing.
+	fixture.addVersion("1.1.0");
+	assert.equal(fixture.manifest(["--version", "1.1.0"]).status, 0);
+	rmSync(join(fixture.repoRoot, "packages", "coding-agent", "dist"), { recursive: true, force: true });
+	const result = fixture.install(["--manifest", join(fixture.repoRoot, "releases", "pitsien-v1.1.0.json"), "--json"]);
+	assert.equal(result.status, 1);
+	assert.match(report(result).error.message, /no built output/);
+	assert.equal(currentTarget(fixture.prefix), "1.0.0");
+	assert.deepEqual(versions(fixture.prefix), ["1.0.0"]);
+	assert.equal(existsSync(join(fixture.prefix, "releases", "1.1.0")), false);
+	// No dot-prefixed temporary is left behind either.
+	assert.deepEqual(
+		readdirSync(fixture.prefix).filter((name) => name.startsWith(".")),
+		[],
+	);
+});
+
+test("a manifest whose lockfile digest does not match the checkout is refused", (t) => {
+	const fixture = buildReleaseFixture(t);
+	const lockfile = fixture.readJson("repo/package-lock.json");
+	lockfile.packages = { "node_modules/left-pad": { version: "1.3.0" } };
+	fixture.write("repo/package-lock.json", `${JSON.stringify(lockfile, null, 2)}\n`);
+	const result = fixture.install(["--json"]);
+	assert.equal(result.status, 1);
+	assert.match(report(result).error.message, /not verified against this checkout/);
+	assert.equal(existsSync(join(fixture.prefix, "releases")), false);
+});
+
+test("a manifest that records another platform is refused", (t) => {
+	const fixture = buildReleaseFixture(t);
+	const path = join(fixture.repoRoot, "releases", "pitsien-v1.0.0.json");
+	const manifest = JSON.parse(readFileSync(path, "utf8"));
+	manifest.platforms = [process.platform === "linux" ? "darwin-arm64" : "linux-x64"];
+	writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+	const result = fixture.install(["--json"]);
+	assert.equal(result.status, 1);
+	assert.match(report(result).error.message, /was not verified on/);
+});
+
+test("re-installing the applied version is a no-op, and another tree needs --force", (t) => {
+	const fixture = buildReleaseFixture(t);
+	assert.equal(fixture.install([]).status, 0);
+	const again = fixture.install(["--json"]);
+	assert.equal(again.status, 0, again.stderr);
+	assert.equal(report(again).status, "unchanged");
+
+	// A modified release directory is not silently accepted as the installed version.
+	writeFileSync(join(fixture.prefix, "releases", "1.0.0", "runtime", "dist", "index.js"), "tampered\n");
+	const tampered = fixture.install(["--json"]);
+	assert.equal(tampered.status, 1);
+	assert.match(report(tampered).reason, /different tree/);
+	assert.equal(currentTarget(fixture.prefix), "1.0.0");
+
+	const forced = fixture.install(["--force", "--json"]);
+	assert.equal(forced.status, 0, forced.stderr);
+	assert.equal(report(forced).status, "installed");
+	assert.ok(!readFileSync(join(fixture.prefix, "releases", "1.0.0", "runtime", "dist", "index.js"), "utf8").includes("tampered"));
+});
+
+test("--no-switch installs a verified version without touching current", (t) => {
+	const fixture = buildReleaseFixture(t);
+	assert.equal(fixture.install([]).status, 0);
+	fixture.addVersion("1.1.0");
+	assert.equal(fixture.manifest(["--version", "1.1.0"]).status, 0);
+	const result = fixture.install(["--manifest", join(fixture.repoRoot, "releases", "pitsien-v1.1.0.json"), "--no-switch", "--json"]);
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(report(result).switched, false);
+	assert.equal(currentTarget(fixture.prefix), "1.0.0");
+	assert.deepEqual(versions(fixture.prefix), ["1.0.0", "1.1.0"]);
+});
+
+test("--prune keeps the current version and at least one rollback version", (t) => {
+	const fixture = buildReleaseFixture(t, { versions: ["1.0.0"] });
+	assert.equal(fixture.install([]).status, 0);
+	for (const version of ["1.1.0", "1.2.0", "1.3.0"]) {
+		fixture.addVersion(version);
+		assert.equal(fixture.manifest(["--version", version]).status, 0);
+		const result = fixture.install(["--manifest", join(fixture.repoRoot, "releases", `pitsien-v${version}.json`)]);
+		assert.equal(result.status, 0, result.stderr);
+	}
+	assert.deepEqual(versions(fixture.prefix), ["1.0.0", "1.1.0", "1.2.0", "1.3.0"]);
+	assert.equal(currentTarget(fixture.prefix), "1.3.0");
+
+	const pruned = fixture.install(["--prune", "--keep", "2", "--json"]);
+	assert.equal(pruned.status, 0, pruned.stderr);
+	const body = report(pruned);
+	assert.equal(body.status, "pruned");
+	assert.deepEqual(body.kept, ["1.2.0", "1.3.0"]);
+	assert.deepEqual(body.removed, ["1.0.0", "1.1.0"]);
+	assert.deepEqual(versions(fixture.prefix), ["1.2.0", "1.3.0"]);
+	assert.equal(currentTarget(fixture.prefix), "1.3.0");
+
+	// Two versions plus `--keep 2` is a no-op: the only rollback target stays.
+	const noop = fixture.install(["--prune", "--json"]);
+	assert.equal(noop.status, 0);
+	assert.deepEqual(report(noop).removed, []);
+	assert.deepEqual(versions(fixture.prefix), ["1.2.0", "1.3.0"]);
+});
+
+test("--prune can never delete the current version, even with a low --keep", (t) => {
+	const fixture = buildReleaseFixture(t);
+	assert.equal(fixture.install([]).status, 0);
+	const result = fixture.install(["--prune", "--keep", "1"]);
+	assert.equal(result.status, 2, "--keep below 2 is a usage error");
+	assert.equal(currentTarget(fixture.prefix), "1.0.0");
+	const single = fixture.install(["--prune", "--json"]);
+	assert.equal(single.status, 0);
+	assert.deepEqual(report(single).removed, []);
+	assert.deepEqual(versions(fixture.prefix), ["1.0.0"]);
+});
+
+test("the installer never copies or prints a secret, and the layout has no env file", (t) => {
+	const fixture = buildReleaseFixture(t);
+	fixture.write("repo/.env", "PI_FIXTURE_KEY=super-secret-value\n");
+	fixture.write("repo/apps/dashboard/dashboard.env", "PI_DASH_KEY=super-secret-value\n");
+	const result = fixture.install(["--json"]);
+	assert.equal(result.status, 0, result.stderr);
+	assert.doesNotMatch(result.stdout, /super-secret-value/);
+	assert.equal(existsSync(join(fixture.prefix, "releases", "1.0.0", ".env")), false);
+	assert.equal(existsSync(join(fixture.prefix, "releases", "1.0.0", "dashboard", "dashboard.env")), false);
+});
+
+test("--prefix wins over PI_STACK_ROOT, and the environment alone decides the install root", (t) => {
+	const fixture = buildReleaseFixture(t);
+	const other = join(fixture.sandbox, "prefix-from-env");
+
+	// Both are given: --prefix is the explicit choice and wins.
+	const both = fixture.install(["--json"], { PI_STACK_ROOT: other });
+	assert.equal(both.status, 0, both.stderr);
+	assert.equal(report(both).prefix, fixture.prefix);
+	assert.equal(existsSync(join(fixture.prefix, "releases", "1.0.0")), true);
+	assert.equal(existsSync(other), false, "--prefix must leave PI_STACK_ROOT untouched");
+
+	// Only the environment is given: it is the install root (never the default ~/pi-stack).
+	const viaEnv = fixture.installFromEnv(["--json"], { PI_STACK_ROOT: other });
+	assert.equal(viaEnv.status, 0, viaEnv.stderr);
+	assert.equal(report(viaEnv).prefix, other);
+	assert.equal(currentTarget(other), "1.0.0");
+});
+
+test("a missing manifest is refused with the command that generates one", (t) => {
+	const fixture = buildReleaseFixture(t, { versions: [] });
+	const result = fixture.install(["--json"]);
+	assert.equal(result.status, 1);
+	assert.match(report(result).error.message, /npm run release:manifest/);
+	assert.equal(existsSync(join(fixture.prefix, "releases")), false);
+});
+
+test("unknown flags are usage errors, not verdicts", (t) => {
+	const fixture = buildReleaseFixture(t);
+	const result = fixture.install(["--nonsense"]);
+	assert.equal(result.status, 2);
+	assert.equal(currentTarget(fixture.prefix), undefined);
+	assert.equal(fixture.install(["--rollback", "--prune"]).status, 2);
+});

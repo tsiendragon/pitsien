@@ -1,0 +1,99 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://github.com/tsiendragon/pitsien/releases/schema.json",
+	"title": "Pitsien product release manifest",
+	"description": "One immutable record per shipped product version: the official Pi base, the custom runtime, the dashboard, every extension and its exact version, the shared protocol, the verified toolchain, the lockfile digest and the verified platforms. `scripts/release/manifest.mjs` writes it; `npm run check:release` and the installer only read it. After the pitsien-v<version> tag exists the file must not change: an error means a new version, not an edited manifest.",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"schemaVersion",
+		"product",
+		"officialPiBase",
+		"runtime",
+		"dashboard",
+		"extensions",
+		"protocol",
+		"node",
+		"packageManager",
+		"lockfileSha256",
+		"platforms"
+	],
+	"properties": {
+		"schemaVersion": {
+			"description": "Version of this document format. A bump changes what the validator accepts.",
+			"const": 1
+		},
+		"product": {
+			"description": "Product version; also the version in the file name and the release tag suffix (pitsien-v<product>).",
+			"type": "string",
+			"pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+		},
+		"officialPiBase": {
+			"description": "The official upstream Pi release the product was built on. The commit is authoritative; the tag is its human-readable label.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["tag", "commit"],
+			"properties": {
+				"tag": {
+					"type": "string",
+					"minLength": 1,
+					"pattern": "^v\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+				},
+				"commit": {
+					"description": "Full upstream commit hash; short hashes are rejected so the record stays unambiguous.",
+					"type": "string",
+					"pattern": "^[0-9a-f]{40}$"
+				}
+			}
+		},
+		"runtime": {
+			"description": "Version of the custom Pi runtime (@earendil-works/pi-coding-agent).",
+			"type": "string",
+			"pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+		},
+		"dashboard": {
+			"description": "Version of the dashboard application.",
+			"type": "string",
+			"pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+		},
+		"extensions": {
+			"description": "Every installed extension, keyed by its npm package name, with the exact version that was verified. Ranges are rejected: a manifest records a combination, not a policy.",
+			"type": "object",
+			"minProperties": 1,
+			"additionalProperties": {
+				"type": "string",
+				"pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+			}
+		},
+		"protocol": {
+			"description": "Version of the shared live-session protocol package (@earendil-works/pi-tsien-protocol).",
+			"type": "string",
+			"pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+		},
+		"node": {
+			"description": "Exact Node.js version the combination was verified on.",
+			"type": "string",
+			"pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+		},
+		"packageManager": {
+			"description": "Package manager and its exact version, as `<name>@<version>`.",
+			"type": "string",
+			"pattern": "^(?:npm|pnpm|yarn)@\\d+\\.\\d+\\.\\d+$"
+		},
+		"lockfileSha256": {
+			"description": "SHA-256 of the root package-lock.json at the release commit; the installer refuses a manifest whose digest does not match its checkout.",
+			"type": "string",
+			"pattern": "^[0-9a-f]{64}$"
+		},
+		"platforms": {
+			"description": "Platforms the combination was verified on, as `<process.platform>-<process.arch>` (linux-x64, darwin-arm64, win32-x64).",
+			"type": "array",
+			"minItems": 1,
+			"uniqueItems": true,
+			"items": {
+				"type": "string",
+				"pattern": "^[a-z0-9]+-[a-z0-9]+$"
+			}
+		}
+	}
+}
