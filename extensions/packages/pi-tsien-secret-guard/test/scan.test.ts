@@ -660,3 +660,64 @@ test("某个 ref 的内容读不出来时直接报错，而不是当成干净", 
     "读不到就必须抛错，否则这个 ref 会被静默漏扫",
   );
 });
+
+test("外层 hook 的 GIT_DIR 不会把扫描目标改成别的仓库", async () => {
+  const { createHash } = await import("node:crypto");
+  const { readFileSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { readUnpushedDiffChunks, REPOSITORY_SELECTION_VARS, gitChildEnv } = await import("../src/git.ts");
+
+  const { root, git } = await makeRepo();
+  writeFileSync(join(root, "own.ts"), 'const k = "AKIAZ7Q2XWPLM4RTY6NB";\n');
+  git(["add", "-A"]);
+  git(["commit", "-q", "-m", "own"]);
+  const ownSha = git(["rev-parse", "HEAD"]).trim();
+
+  // 诱饵：模拟被 hijack 的对象——一个\"外层 hook\"所在的仓库
+  const bait = await makeRepo();
+  const baitGitDir = join(bait.root, ".git");
+  const baitConfig = join(baitGitDir, "config");
+  const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+  const configBefore = sha256(baitConfig);
+  const headBefore = bait.git(["rev-parse", "HEAD"]).trim();
+  const commitCountBefore = bait.git(["rev-list", "--count", "HEAD"]).trim();
+
+  // 直接改 process.env 模拟 hook 环境。文件里所有 test() 都是同步回调，
+  // 同步体之间不会交错，所以这里设置→断言→恢复不会影响其他用例的 git 调用。
+  const saved = new Map<string, string | undefined>();
+  for (const name of REPOSITORY_SELECTION_VARS) saved.set(name, process.env[name]);
+  try {
+    process.env.GIT_DIR = baitGitDir;
+    process.env.GIT_WORK_TREE = bait.root;
+    process.env.GIT_INDEX_FILE = join(baitGitDir, "index");
+
+    for (const name of REPOSITORY_SELECTION_VARS) {
+      assert.equal(gitChildEnv()[name], undefined, `${name} 不该传给 git 子进程`);
+    }
+    assert.equal(process.env.GIT_DIR, baitGitDir, "只影响子进程，不改父进程环境");
+
+    const stdin = `refs/heads/own ${ownSha} refs/heads/own ${"0".repeat(40)}`;
+    const scope = readUnpushedDiffChunks(root, stdin);
+    const chunks = [...scope.chunks()];
+    assert.equal(chunks.length, 1);
+    assert.match(chunks[0] ?? "", /^\+\+\+ b\/own\.ts$/m, "扫到的必须是临时仓库自己的改动");
+    assert.doesNotMatch(chunks[0] ?? "", /\+\+\+ b\/f\d+\.ts$/m, "不能扫到诱饵仓库的内容");
+
+    const names = (await import("../src/git.ts")).readUnpushedFileNames(root, stdin);
+    assert.deepEqual(names, ["own.ts"]);
+
+    // 临时仓库的提交也不能写进诱饵仓库
+    writeFileSync(join(root, "second.ts"), "export const x = 1;\n");
+    git(["add", "-A"]);
+    git(["commit", "-q", "-m", "second"]);
+    assert.equal(bait.git(["rev-list", "--count", "HEAD"]).trim(), commitCountBefore, "诱饵仓库不该多出提交");
+  } finally {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+
+  assert.equal(sha256(baitConfig), configBefore, "诱饵仓库 .git/config 一个字节都不能变");
+  assert.equal(bait.git(["rev-parse", "HEAD"]).trim(), headBefore, "诱饵仓库 HEAD 不变");
+});

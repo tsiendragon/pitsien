@@ -1,5 +1,36 @@
 import { execFileSync } from "node:child_process";
 
+/**
+ * 会把 git 指向"另一个仓库"的环境变量。
+ *
+ * 产品级修复：hook 里扫的是调用方给的 cwd，不能因为外层 hook 导出的 GIT_DIR 而改变。
+ * 在 linked worktree 里跑 pre-commit / pre-push 时，git 会导出
+ * GIT_DIR=<主仓>/.git/worktrees/<名字>（以及 GIT_INDEX_FILE 等），这些变量的优先级高于 cwd，
+ * 于是本进程的 git 子进程会去操作主仓而不是我们要扫的目录。
+ * 具体后果实测过：hook 里的测试代码 `git init` 一个临时仓库，实际改的是主仓 .git/config
+ * （core.bare=true、user.name=t），临时目录根本没有仓库——而断言读 rev-parse 还全都通过。
+ * 所以凡是选择仓库/索引/对象库/配置的变量，一律不往下传。
+ */
+export const REPOSITORY_SELECTION_VARS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_PREFIX",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+] as const;
+
+/** 子进程要用的环境：去掉上面那些会改写仓库选择的变量，其余保持原样（PATH、SSH_* 等照旧）。 */
+export function gitChildEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = { ...env };
+  for (const name of REPOSITORY_SELECTION_VARS) delete childEnv[name];
+  return childEnv;
+}
+
 export interface DiffScope {
   /** 描述这次扫描的范围，仅用于日志 */
   label: string;
@@ -40,6 +71,8 @@ const DEFAULT_MAX_BUFFER = 64 * 1024 * 1024;
 function run(cwd: string, args: string[], maxBuffer = DEFAULT_MAX_BUFFER): string {
   return execFileSync("git", args, {
     cwd,
+    // 仓库由 cwd 决定，不能让外层 hook 继承来的 GIT_DIR 抢走（见 REPOSITORY_SELECTION_VARS）。
+    env: gitChildEnv(),
     encoding: "utf8",
     maxBuffer,
     stdio: ["ignore", "pipe", "ignore"],
