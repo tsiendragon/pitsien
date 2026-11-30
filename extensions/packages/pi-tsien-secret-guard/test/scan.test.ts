@@ -558,6 +558,36 @@ test("高熵规则只报疑似密钥，不报字符表/驼峰标识符/内联图
   assert.ok(categories('const key = "TAqm7qWByJuM2ng6VmpEJnPkEXnPCg5So8bZ6+iCUIJb"').includes("high_entropy"));
 });
 
+test("commit/sha 上下文里的 40 位十六进制不报，裸 hex 与 api_key 仍报", () => {
+  const sha = "b9aae35961ad04dac4eba04fd64e66678efe9d12";
+  assert.deepEqual(categories(`    "commit": "${sha}"`, "releases/pitsien-v1.7.0-tsien.1.json"), []);
+  assert.deepEqual(categories(`  "officialPiBase": { "commit": "${sha}" }`, "releases/a.json"), []);
+  assert.deepEqual(categories(`commit: ${sha}`), []);
+  assert.deepEqual(categories(`sha=${sha}`), []);
+  assert.deepEqual(categories(`revision = "${sha}"`), []);
+  assert.deepEqual(categories(`officialPiBase.commit = "${sha}"`), []);
+  assert.deepEqual(categories(`"sha": "${sha}"`, "pnpm-lock.yaml"), [], "lockfile 的 resolution.sha 也是 git 对象名");
+
+  assert.deepEqual(categories(`api_key = "${sha}"`), ["credential_assignment"], "赋值上下文依然拦");
+  assert.ok(categories(`"${sha}"`).includes("high_entropy"), "裸字符串行照样报");
+  assert.ok(categories(`const key = "${sha}"`).includes("high_entropy"));
+  assert.ok(categories(`token: "${sha}"`).includes("high_entropy"), "非 commit/sha 键名不放行");
+  assert.ok(categories(`const sha = "${sha}"`).includes("high_entropy"), "变量名不是键名，不能当上下文");
+});
+
+test("20/32/64 位十六进制的判定不因 sha 豁免而改变", () => {
+  for (const hex20 of ["aa1f4c2b8d6e0f3a5c7b", "commit: \"aa1f4c2b8d6e0f3a5c7b\"", "sha: aa1f4c2b8d6e0f3a5c7b"]) {
+    assert.ok(!categories(hex20).includes("high_entropy"), `20 位 hex 本来就不报：${hex20}`);
+  }
+  for (const hex32 of ["aa1f4c2b8d6e0f3a5c7b9d1e4f6a8c0b", "commit: \"aa1f4c2b8d6e0f3a5c7b9d1e4f6a8c0b\""]) {
+    assert.ok(!categories(hex32).includes("high_entropy"), `32 位 hex 本来就不报：${hex32}`);
+  }
+  const hex64 = ("a1b2c3d4e5f60718").repeat(4);
+  assert.equal(hex64.length, 64);
+  assert.ok(categories(`commit: "${hex64}"`).includes("high_entropy"), "64 位 hex 不属豁免范围");
+  assert.ok(categories(`sha: ${hex64}`).includes("high_entropy"), "64 位 hex 不属豁免范围");
+});
+
 test("引号转义的 diff 路径能还原，skipPaths 与 allowlist 才对得上", () => {
   assert.equal(decodeGitPath('"b/docs/\\344\\270\\255.md"'), "docs/中.md");
   assert.equal(decodeGitPath("b/apps/package-lock.json"), "apps/package-lock.json");

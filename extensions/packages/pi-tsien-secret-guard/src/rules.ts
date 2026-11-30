@@ -484,6 +484,38 @@ function isCamelIdentifier(value: string): boolean {
 /** base64 里的常见图片/文档前缀，说明是内联资源而非密钥。 */
 const INLINE_ASSET_PREFIX = /^(?:iVBORw0KGgo|\/9j\/|R0lGOD|JVBERi0|UEsDB)/;
 
+/** 40 位小写十六进制：git 对象名的形状。 */
+const GIT_SHA_SHAPE = /^[0-9a-f]{40}$/;
+
+/**
+ * 候选串紧前面的键名（同一行、中间只隔引号/冒号/等号/空白）。
+ * `"commit": "…`、`sha = …`、`officialPiBase: …` 都算；`sha256:` 不算，
+ * 因为键名后面紧跟 `2` 而不是分隔符。
+ */
+const GIT_SHA_KEY_BEFORE = /(?:^|[^a-z0-9_])(?:commit(?:_?sha)?|sha|revision|rev|officialpibase)["']?\s*[:=]\s*["']?\s*$/i;
+
+/**
+ * 变量声明（`const sha = "…`）不是键名：这里的 sha 只是一个普通变量，
+ * 当成上下文就会放过「随便换个变量名的真密钥」。
+ */
+const GIT_SHA_DECLARATION = /(?:^|[^a-z0-9_])(?:const|let|var|final|static|val)[\s=]+[A-Za-z0-9_$]+["']?\s*[:=]\s*["']?\s*$/i;
+
+/**
+ * commit/sha 上下文里的 40 位十六进制是 git 对象名，不是密钥。
+ * 只认“紧邻键名”这一种上下文：裸 hex、`api_key = "…"`、变量声明、20/32/64 位 hex
+ * 都不放宽，以免连带放过 hex 编码的真密钥。
+ * 候选串可能把 `=` 一并吃进来（`sha=<hex>` 里的 `=` 属于高熵字符集），所以先剥前缀。
+ */
+function isGitShaInContext(line: string, candidate: string, index: number): boolean {
+  const eq = candidate.lastIndexOf("=");
+  const value = eq >= 0 ? candidate.slice(eq + 1) : candidate;
+  if (!GIT_SHA_SHAPE.test(value)) return false;
+  const start = eq >= 0 ? index + eq + 1 : index;
+  const before = line.slice(0, start);
+  if (GIT_SHA_DECLARATION.test(before)) return false;
+  return GIT_SHA_KEY_BEFORE.test(before);
+}
+
 /**
  * 高熵随机串。
  * 字符集刻意不含 “-” 和 “_”：否则 kebab-case 文件名、URL 路径、
@@ -493,10 +525,11 @@ const INLINE_ASSET_PREFIX = /^(?:iVBORw0KGgo|\/9j\/|R0lGOD|JVBERi0|UEsDB)/;
  */
 function highEntropyMatch(line: string): string | undefined {
   if (/(?:integrity|checksum|sha256|sha512|sha1|hash|digest|etag|originhash|resolved)["']?\s*[:=]\s*["']?[0-9a-f]{32,}/i.test(line)) return undefined;
-  const candidates = line.match(/[A-Za-z0-9+=]{40,}/g);
-  if (!candidates) return undefined;
-  for (const candidate of candidates) {
+  const candidates = line.matchAll(/[A-Za-z0-9+=]{40,}/g);
+  for (const candidateMatch of candidates) {
+    const candidate = candidateMatch[0];
     if (INLINE_ASSET_PREFIX.test(candidate)) continue;
+    if (isGitShaInContext(line, candidate, candidateMatch.index)) continue;
     if (hasSequentialRun(candidate)) continue;
     if (isCamelIdentifier(candidate)) continue;
     const classes = [/[a-z]/, /[A-Z]/, /[0-9]/].filter((re) => re.test(candidate)).length;
