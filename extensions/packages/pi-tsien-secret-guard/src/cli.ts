@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { isGitRepo } from "./git.ts";
+import { installedHookScript, repoHookScript, type HookKind } from "./hook-shim.ts";
 import { runScan, type GitAction } from "./run.ts";
 import { formatReport } from "./scan.ts";
 
@@ -13,7 +14,8 @@ const USAGE = `secret-guard — 提交/推送前扫描敏感信息
   secret-guard scan [--staged|--push] [--no-ai]   手动扫一次并打印报告
   secret-guard hook pre-commit                     git 钩子入口
   secret-guard hook pre-push                       git 钩子入口（从 stdin 读推送范围）
-  secret-guard install-hooks [--repo]              安装 git 钩子（默认用户级全局）
+  secret-guard install-hooks [--repo]              安装 git 钩子（默认用户级全局；识别 core.hooksPath）
+  secret-guard hook-template <pre-commit|pre-push> 打印受版本管理的钩子内容（写 .husky/<hook> 用）
   secret-guard allow <glob> <类别|*> <原因>         往 .secret-guard-allow 追加一条放行
 
 退出码：0 通过 / 1 发现敏感信息 / 2 自身出错
@@ -87,34 +89,6 @@ function backupExistingHook(file: string): string | undefined {
   return backup;
 }
 
-function shimScript(kind: "pre-commit" | "pre-push", cliPath: string): string {
-  const guard = kind === "pre-push"
-    ? `input=$(cat)
-printf "%s" "$input" | node $NODE_FLAGS "$SG_CLI" hook pre-push
-code=$?
-if [ $code -ne 0 ]; then exit $code; fi`
-    : `node $NODE_FLAGS "$SG_CLI" hook pre-commit
-code=$?
-if [ $code -ne 0 ]; then exit $code; fi`;
-  const chain = kind === "pre-push"
-    ? `if [ -x "$REAL" ] && [ "$REAL" != "$0" ]; then printf "%s" "$input" | "$REAL" "$@"; fi`
-    : `if [ -x "$REAL" ] && [ "$REAL" != "$0" ]; then exec "$REAL" "$@"; fi`;
-  return `#!/bin/sh
-# 由 pi-tsien-secret-guard 安装。删掉本文件或把 core.hooksPath 改回去即可卸载。
-if [ "$SECRET_GUARD_DISABLE" = "1" ]; then exit 0; fi
-SG_CLI="${cliPath}"
-# Node 22.6 以下不认 TypeScript，退回 tsx 失败时不要卡住提交。
-NODE_FLAGS=""
-SG_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
-if [ "$SG_MAJOR" -ge 23 ] 2>/dev/null; then NODE_FLAGS=""; else NODE_FLAGS="--experimental-strip-types"; fi
-${guard}
-HOOKS="$(git rev-parse --git-common-dir 2>/dev/null)/hooks"
-REAL="$HOOKS/${kind}${BACKUP_SUFFIX}"
-if [ ! -x "$REAL" ]; then REAL="$HOOKS/${kind}"; fi
-${chain}
-exit 0
-`;
-}
 
 const PRIVATE_CONFIG = ".secret-guard.local.json";
 
@@ -143,6 +117,40 @@ function ensurePrivateConfigTemplate(cwd: string): string | undefined {
   return file;
 }
 
+function gitConfig(key: string): string | undefined {
+  try {
+    const value = execFileSync("git", ["config", "--get", key], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 仓库设了 `core.hooksPath`（husky 的 `.husky`）时，`.git/hooks` 里的文件永远不会执行。
+ * 装到那个目录才算装上；但那个目录通常受版本管理，所以必须提醒提交 / 改用 hook-template。
+ */
+function resolveRepoHooksDir(cwd: string): { dir: string; viaHooksPath: boolean; existing: string[] } {
+  const configured = gitConfig("core.hooksPath");
+  if (configured) {
+    const dir = path.resolve(cwd, configured);
+    const existing = ["pre-commit", "pre-push"].filter((kind) => fs.existsSync(path.join(dir, kind)));
+    return { dir, viaHooksPath: true, existing };
+  }
+  return { dir: path.join(cwd, ".git", "hooks"), viaHooksPath: false, existing: [] };
+}
+
+async function commandHookTemplate(args: string[]): Promise<number> {
+  const kind = args[0];
+  if (kind !== "pre-commit" && kind !== "pre-push") {
+    process.stderr.write("用法：secret-guard hook-template <pre-commit|pre-push>\n");
+    return 2;
+  }
+  process.stdout.write(repoHookScript(kind));
+  return 0;
+}
+
 async function commandInstallHooks(args: string[]): Promise<number> {
   const cliPath = path.join(here(), "cli.ts");
   if (isGitRepo(process.cwd())) {
@@ -152,20 +160,33 @@ async function commandInstallHooks(args: string[]): Promise<number> {
     if (template) process.stdout.write(`私有规则文件：${template}\n`);
   }
   const useRepo = args.includes("--repo");
-  const target = useRepo ? path.join(process.cwd(), ".git", "hooks") : path.join(os.homedir(), ".git-hooks");
+  const repoHooks = useRepo ? resolveRepoHooksDir(process.cwd()) : undefined;
+  const target = repoHooks ? repoHooks.dir : path.join(os.homedir(), ".git-hooks");
+  if (repoHooks?.viaHooksPath) {
+    // core.hooksPath 目录（husky 的 .husky）是受版本管理的：里面的钩子应该由仓库自己提供、
+    // 随仓库一起提交（内容用 hook-template 生成），这里写进去只会变成一份没提交的本机改动。
+    process.stdout.write(
+      `检测到 core.hooksPath=${gitConfig("core.hooksPath")}：.git/hooks 在该仓库不会执行，删掉也没用。\n`,
+    );
+    process.stdout.write(
+      `用 \`secret-guard hook-template pre-push\` / \`... pre-commit\` 生成内容，写到受版本管理的 ${target} 并提交；\n` +
+        "  模板里的 CLI 与运行器都相对仓库根解析，不含绝对路径，新克隆直接可用。\n",
+    );
+    if (repoHooks.existing.length > 0) {
+      process.stdout.write(`已存在：${repoHooks.existing.join("、")}（未改动）\n`);
+    }
+    return 0;
+  }
   fs.mkdirSync(target, { recursive: true });
   for (const kind of ["pre-commit", "pre-push"] as const) {
     const file = path.join(target, kind);
     const backup = backupExistingHook(file);
-    fs.writeFileSync(file, shimScript(kind, cliPath), "utf8");
+    fs.writeFileSync(file, installedHookScript(kind, cliPath), "utf8");
     fs.chmodSync(file, 0o755);
     process.stdout.write(`已写入 ${file}\n`);
     if (backup) process.stdout.write(`原有钩子已备份为 ${backup}，之后会被链式调用\n`);
   }
-  if (useRepo) {
-    process.stdout.write("提示：仓库若设置了 core.hooksPath（例如 husky），本钩子不会生效。\n");
-    return 0;
-  }
+  if (useRepo) return 0;
   try {
     execFileSync("git", ["config", "--global", "core.hooksPath", target], { stdio: "ignore" });
   } catch (error: unknown) {
@@ -174,6 +195,9 @@ async function commandInstallHooks(args: string[]): Promise<number> {
   }
   process.stdout.write(`已设置全局 core.hooksPath = ${target}\n`);
   process.stdout.write("之后每个仓库的提交和推送都会先经过这里；仓库自己的 core.hooksPath（如 husky）会覆盖它。\n");
+  process.stdout.write(
+    "仓库自己设了 core.hooksPath 时，用 `secret-guard hook-template pre-push` 生成同内容的 .husky/pre-push 并提交。\n",
+  );
   return 0;
 }
 
@@ -198,6 +222,8 @@ async function main(): Promise<number> {
       return commandScan(rest);
     case "hook":
       return commandHook(rest[0] ?? "pre-commit");
+    case "hook-template":
+      return commandHookTemplate(rest);
     case "install-hooks":
       return commandInstallHooks(rest);
     case "allow":

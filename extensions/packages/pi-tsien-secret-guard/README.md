@@ -37,10 +37,44 @@ node packages/pi-tsien-secret-guard/src/cli.ts install-hooks
 
 # 只装当前仓库
 node packages/pi-tsien-secret-guard/src/cli.ts install-hooks --repo
+
+# 打印受版本管理的钩子内容（写 .husky/<hook> 用）
+node packages/pi-tsien-secret-guard/src/cli.ts hook-template pre-push
 ```
 
-装了钩子之后，仓库自己的 `.git/hooks/pre-commit` 会被链式调用，不会丢；
-但仓库若设置了 `core.hooksPath`（例如 husky），仓库级配置会覆盖用户级钩子。
+装了钩子之后，仓库自己的 `.git/hooks/pre-commit` 会被链式调用，不会丢。
+
+### 仓库设了 `core.hooksPath`（husky）怎么办
+
+`core.hooksPath` 一旦指向 `.husky`，`.git/hooks` 下的文件**永远不会执行**，装在那里等于没装。
+这种仓库必须把钩子放进 `.husky` 并随仓库提交，内容由模板生成：
+
+```bash
+node extensions/packages/pi-tsien-secret-guard/src/cli.ts hook-template pre-push > .husky/pre-push
+chmod +x .husky/pre-push
+git add .husky/pre-push
+node extensions/packages/pi-tsien-secret-guard/src/cli.ts hook-template pre-commit > .husky/pre-commit  # 带原逻辑时要手工合并
+```
+
+模板里的 CLI 路径与运行器都**相对仓库根**解析（`$REPO_ROOT/extensions/...`），不含任何
+绝对 home 路径，所以换机器、换 worktree、新克隆都不用改。此时 `install-hooks --repo`
+只提示、不写入，避免覆盖受版本管理的钩子。
+
+### 运行器解析顺序
+
+`.husky/<hook>` 与 `install-hooks` 装出来的钩子一致：
+
+1. `$SECRET_GUARD_RUNNER`（显式指定，不存在则 exit 1）
+2. `$REPO_ROOT/extensions/node_modules/.bin/tsx`（本仓库 `npm install` 之后就有）
+3. `$REPO_ROOT/node_modules/.bin/tsx`
+4. `command -v tsx`（全局装的 tsx）
+5. `node`，且实测支持 TypeScript（探测 `module.stripTypeScriptTypes`）
+6. 都没有 → `exit 1` 并说明修法（不要静默放过）
+
+逃生口只有一个：显式 `SECRET_GUARD_DISABLE=1`；其它取值不算。
+
+回归测试：`extensions/packages/pi-tsien-secret-guard/test/hook-shim.test.ts`
+（临时仓库里跑真实 `git push`，验证拦截生效、干净推送 exit 0、运行器缺失 exit 1）。
 
 ## 用法
 
