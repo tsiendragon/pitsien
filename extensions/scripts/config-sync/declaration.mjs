@@ -69,6 +69,8 @@ export function planSync(options) {
 		packageAdds: plan.packageAdds,
 		packageUpdates: plan.packageUpdates,
 		extensionAdds: plan.extensionAdds,
+		extensionMoves: plan.extensionMoves,
+		overrideMoves: plan.overrideMoves,
 		unmanagedPackages: plan.packageRemovals,
 		unmanagedExtensions: plan.extensionRemovals,
 		prunedPackages: pruneUnmanaged ? plan.packageRemovals : [],

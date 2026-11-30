@@ -307,6 +307,8 @@ export function summarizePlan(plan) {
 		packageAdds: plan.packageAdds,
 		packageUpdates: plan.packageUpdates,
 		extensionAdds: plan.extensionAdds,
+		extensionMoves: plan.extensionMoves ?? [],
+		overrideMoves: plan.overrideMoves ?? [],
 		unmanagedPackages: plan.unmanagedPackages,
 		unmanagedExtensions: plan.unmanagedExtensions,
 		prunedPackages: plan.prunedPackages,

@@ -69,6 +69,8 @@ export interface SyncPlanSummary {
 	packageAdds: unknown[];
 	packageUpdates: unknown[];
 	extensionAdds: unknown[];
+	extensionMoves: { from: string; to: string; label: string }[];
+	overrideMoves: { from: string; to: string }[];
 	unmanagedPackages: unknown[];
 	unmanagedExtensions: unknown[];
 	prunedPackages: unknown[];
@@ -90,6 +92,10 @@ export interface SyncPlan {
 	packageAdds: unknown[];
 	packageUpdates: unknown[];
 	extensionAdds: unknown[];
+	/** Declared packages whose entry exists at a different path (e.g. after an install moved the sources). */
+	extensionMoves: { from: string; to: string; label: string }[];
+	/** Allow-list overrides rewritten to a moved source, keeping their verdict. */
+	overrideMoves: { from: string; to: string }[];
 	unmanagedPackages: unknown[];
 	unmanagedExtensions: string[];
 	prunedPackages: unknown[];

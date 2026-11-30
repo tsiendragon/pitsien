@@ -1,5 +1,18 @@
 #!/usr/bin/env node
 
+/**
+ * Command line front end for the configuration-sync service.
+ *
+ * This file owns two things and nothing else: turning `argv` into a service request, and printing the
+ * result. Every write goes through `config-sync/service.mjs`, so the CLI shares the cross-process lock,
+ * the fingerprint conflict check, the backup and the atomic rename with the Dashboard — a second writer
+ * here would be a second set of those rules, which is exactly the bug the service exists to prevent.
+ *
+ * The planner (`buildSyncPlan`) stays exported from this module because it is the pure, synchronous part:
+ * tests and `scripts/doctor` build a plan without touching the lock or the disk. `applySyncPlan` is kept
+ * for the planner's own tests; the CLI does not use it.
+ */
+
 import {
 	copyFileSync,
 	existsSync,
@@ -10,17 +23,19 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describeError } from "./config-sync/errors.mjs";
-import { planSync as planConfigSync } from "./config-sync/declaration.mjs";
-import { summarizePlan, syncConfig } from "./config-sync/service.mjs";
+import { planConfigSync, readConfigState, summarizePlan, syncConfig } from "./config-sync/service.mjs";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_REPO_ROOT = resolve(dirname(SCRIPT_PATH), "..");
 const EXTENSION_FILE = /\.(?:[cm]?[jt]s)$/;
 const PACKAGE_ID = /^[a-z][a-z0-9-]*$/;
+
+/** Raised for arguments the CLI itself rejects; exits 2, never 1 (see `run`). */
+class UsageError extends Error {}
 
 function readJson(path) {
 	return JSON.parse(readFileSync(path, "utf8"));
@@ -79,6 +94,25 @@ function packageIdentity(source, baseDir) {
 	return `local:${resolve(baseDir, source)}`;
 }
 
+/**
+ * The directory name of a *local* package source, or `null` for npm/git sources.
+ *
+ * This is the second matching key: a managed install that moved from one checkout to another (the
+ * migration off a legacy repository checkout onto the release tree) keeps its directory name,
+ * which is the declaration's package id. Matching on that reports the move as an update instead of a
+ * removal plus an addition, so the plan says "this entry now points at the release" rather than
+ * "delete everything and add everything".
+ */
+function localDirectoryName(identity) {
+	return identity.startsWith("local:") ? basename(identity.slice("local:".length)) : null;
+}
+
+/** Does `absolute` sit at `<...>/<packageId>/<relPath>`? The relocation test for load-order entries. */
+function relocatesTo(absolute, entry) {
+	if (typeof entry.packageId !== "string" || typeof entry.path !== "string") return false;
+	return absolute.replaceAll("\\", "/").endsWith(`/${entry.packageId}/${entry.path.replaceAll("\\", "/")}`);
+}
+
 function packageInstallRoot(source, agentDir) {
 	if (source.startsWith("npm:")) return join(agentDir, "npm", "node_modules", npmName(source));
 	if (/^(?:git:|https?:|ssh:|git:\/\/)/.test(source)) {
@@ -99,9 +133,6 @@ function createContext({ repoRoot, agentDir, env }) {
 		[env.PI_TSIEN_EXTENSION_ROOT, repoRoot],
 		"${PI_TSIEN_EXTENSION_ROOT}; set PI_TSIEN_EXTENSION_ROOT",
 	);
-	// Resolved lazily: configs that never reference the marketplace checkout
-	// (for example the standalone profile) must sync on machines that do not
-	// have pi-marketplace installed.
 	let marketplaceRoot;
 	return {
 		piTsienRoot,
@@ -178,7 +209,7 @@ function normalizeLoadOrder(entries, packages, context) {
 		if (!EXTENSION_FILE.test(absolute)) throw new Error(`Unsupported extension file: ${label}`);
 		if (seen.has(absolute)) throw new Error(`Duplicate extension in loadOrder: ${label}`);
 		seen.add(absolute);
-		return { absolute, label };
+		return { absolute, label, packageId: entry.package, path: entry.path };
 	});
 }
 
@@ -190,6 +221,15 @@ function timestamp(date = new Date()) {
 	return date.toISOString().replace(/[:.]/g, "-");
 }
 
+/**
+ * Pure plan builder: reads the declaration and `settings.json`, writes nothing, takes no lock.
+ *
+ * Matching is two-staged. First by package identity (npm name, git host/path, absolute local path), which
+ * is what makes a changed `autoload` flag show up as an update. Then — only for entries that found no
+ * identity match — by the declared package id against the local directory name, and by
+ * `<packageId>/<relPath>` for load-order entries. The second stage is what turns a checkout move into
+ * `package ~ managed install: <old> -> <new>` instead of a full delete/re-add.
+ */
 export function buildSyncPlan({
 	configPath,
 	agentDir = join(homedir(), ".pi", "agent"),
@@ -228,23 +268,56 @@ export function buildSyncPlan({
 	const desiredByIdentity = new Map(
 		desiredPackages.map((entry) => [packageIdentity(entry.source, absoluteAgentDir), entry]),
 	);
+	const idByIdentity = new Map(packages.map(({ id, source }) => [packageIdentity(source, absoluteAgentDir), id]));
+
 	const packageAdds = [];
 	const packageUpdates = [];
-	const packageRemovals = [];
+	const claimedCurrent = new Set();
 	for (const [identity, entry] of desiredByIdentity) {
-		const current = currentByIdentity.get(identity);
-		if (!current) packageAdds.push(entry);
-		else if (!sameEntry(current, entry)) packageUpdates.push({ from: current, to: entry });
+		const current = currentByIdentity.has(identity) ? currentByIdentity.get(identity) : undefined;
+		if (current !== undefined) {
+			claimedCurrent.add(identity);
+			if (!sameEntry(current, entry)) packageUpdates.push({ from: current, to: entry });
+			continue;
+		}
+		const id = idByIdentity.get(identity);
+		const relocated = id === undefined
+			? undefined
+			: [...currentByIdentity.keys()].find(
+				(candidate) => !claimedCurrent.has(candidate) && localDirectoryName(candidate) === id,
+			);
+		if (relocated !== undefined) {
+			claimedCurrent.add(relocated);
+			packageUpdates.push({ from: currentByIdentity.get(relocated), to: entry });
+			continue;
+		}
+		packageAdds.push(entry);
 	}
+	const packageRemovals = [];
 	for (const [identity, entry] of currentByIdentity) {
-		if (!desiredByIdentity.has(identity)) packageRemovals.push(entry);
+		if (!claimedCurrent.has(identity)) packageRemovals.push(entry);
 	}
 
 	// Pi supports `-path` (disabled), `+path` (force enabled) and `!path` (excluded) override entries.
 	// They are user intent written by Pi's own /config UI or the dashboard, so strict pruning must
 	// keep them verbatim instead of treating them as unknown paths and dropping them.
 	const isOverrideEntry = (entry) => typeof entry === "string" && /^[!+-]/.test(entry);
-	const preservedOverrides = currentExtensions.filter(isOverrideEntry);
+
+	// An override can name a path that moved with the checkout (`-/old/packages/x/src/index.ts`). Pi
+	// treats it as "this exact path is off", so leaving it pointed at the old tree would silently
+	// re-enable the extension in the new one. The sign is kept and only the path is rewritten.
+	const relocatedOverride = (absolute) =>
+		orderedExtensions.find((candidate) => candidate.absolute !== absolute && relocatesTo(absolute, candidate));
+	const overrideMoves = [];
+	const preservedOverrides = currentExtensions.filter(isOverrideEntry).map((entry) => {
+		const absolute = resolve(absoluteAgentDir, entry.slice(1));
+		if (desiredExtensions.includes(absolute)) return entry;
+		const relocated = relocatedOverride(absolute);
+		if (relocated === undefined) return entry;
+		const moved = `${entry[0]}${relocated.absolute}`;
+		overrideMoves.push({ from: entry, to: moved });
+		return moved;
+	});
 	const disabledByOverride = new Set(
 		preservedOverrides
 			.filter((entry) => entry.startsWith("-") || entry.startsWith("!"))
@@ -253,21 +326,35 @@ export function buildSyncPlan({
 	const managedCurrentExtensions = currentExtensions.filter((entry) => !isOverrideEntry(entry));
 	const effectiveExtensions = desiredExtensions.filter((entry) => !disabledByOverride.has(entry));
 	const normalizedCurrentExtensions = managedCurrentExtensions.map((entry) => resolve(absoluteAgentDir, entry));
-	const desiredSet = new Set(effectiveExtensions);
-	const currentSet = new Set(normalizedCurrentExtensions);
+	const effectiveSet = new Set(effectiveExtensions);
+
+	const claimedDesired = new Set();
+	const extensionMoves = [];
+	const extensionRemovals = [];
+	for (const [index, entry] of managedCurrentExtensions.entries()) {
+		const absolute = normalizedCurrentExtensions[index];
+		if (effectiveSet.has(absolute)) {
+			claimedDesired.add(absolute);
+			continue;
+		}
+		const relocated = orderedExtensions.find(
+			(candidate) => effectiveSet.has(candidate.absolute) && !claimedDesired.has(candidate.absolute) && relocatesTo(absolute, candidate),
+		);
+		if (relocated !== undefined) {
+			claimedDesired.add(relocated.absolute);
+			extensionMoves.push({ from: absolute, to: relocated.absolute, label: relocated.label });
+			continue;
+		}
+		if (disabledByOverride.has(absolute)) continue;
+		extensionRemovals.push(entry);
+	}
 	const extensionAdds = orderedExtensions.filter(
-		(entry) => !currentSet.has(entry.absolute) && !disabledByOverride.has(entry.absolute),
-	);
-	const extensionRemovals = managedCurrentExtensions.filter(
-		(_entry, index) => !desiredSet.has(normalizedCurrentExtensions[index]),
+		(entry) => effectiveSet.has(entry.absolute) && !claimedDesired.has(entry.absolute),
 	);
 	const packageOrderChanged = !sameEntry(currentPackages, desiredPackages);
 	const loadOrderChanged = !sameEntry(normalizedCurrentExtensions, effectiveExtensions);
 
 	const autoExtensionsDir = join(absoluteAgentDir, "extensions");
-	// 外部安装器（例如 marketplace 的插件安装流程）也会往这个目录写扩展。
-	// 这些文件不归本同步器管，列进保留名单即可，否则会把安装器装好的扩展
-	// 当“未托管”隔离掉。
 	const autoExtensionKeep = new Set(
 		(Array.isArray(config.prune?.autoExtensionKeep) ? config.prune.autoExtensionKeep : [])
 			.filter((name) => typeof name === "string"),
@@ -276,7 +363,7 @@ export function buildSyncPlan({
 		? readdirSync(autoExtensionsDir, { withFileTypes: true })
 			.filter((entry) => entry.isFile() && /\.(?:[cm]?[jt]s)(?:\.disabled)?$/.test(entry.name))
 			.map((entry) => ({ name: entry.name, path: join(autoExtensionsDir, entry.name) }))
-			.filter((entry) => !desiredSet.has(resolve(entry.path)))
+			.filter((entry) => !effectiveSet.has(resolve(entry.path)))
 			.filter((entry) => !autoExtensionKeep.has(entry.name))
 			.sort((left, right) => left.name.localeCompare(right.name))
 		: [];
@@ -295,6 +382,8 @@ export function buildSyncPlan({
 		packageRemovals,
 		extensionAdds,
 		extensionRemovals,
+		extensionMoves,
+		overrideMoves,
 		packageOrderChanged,
 		loadOrderChanged,
 		autoExtensionRemovals,
@@ -339,36 +428,55 @@ export function applySyncPlan(plan, { now = new Date() } = {}) {
 	};
 }
 
+function sourceOf(entry) {
+	return entry !== null && typeof entry === "object" && typeof entry.source === "string" ? entry.source : packageSource(entry);
+}
+
 /**
- * Formatted output for the declaration plan.
+ * Human-readable plan.
  *
  * Deliberately explicit about the two ways an entry can leave `settings.json`: entries the declaration
  * does not mention are *kept* unless `--prune-unmanaged` was passed, and auto-discovered files the
  * declaration excludes are quarantined — never deleted. A dry run that hid that distinction is how a
  * Dashboard-installed extension would disappear without anyone asking for it.
  */
-export function formatConfigPlan(plan, { pruneUnmanaged = false } = {}) {
+export function formatSyncPlan(plan, { pruneUnmanaged = false } = {}) {
 	const lines = [
 		plan.changed ? "Pi extension sync changes:" : "Pi extensions already match the ordered user config.",
 	];
-	for (const entry of plan.packageAdds) lines.push(`  package + ${entry.source}`);
-	for (const update of plan.packageUpdates) lines.push(`  package ~ managed install: ${update.to.source}`);
-	for (const entry of plan.prunedPackages) lines.push(`  package - ${packageSource(entry)} (undeclared, pruned)`);
-	if (plan.desiredPackages.length > 0) {
+	const addCount = plan.packageAdds?.length ?? 0;
+	const updateCount = plan.packageUpdates?.length ?? 0;
+	const moveCount = (plan.extensionMoves?.length ?? 0) + (plan.overrideMoves?.length ?? 0);
+	if (addCount + updateCount + moveCount > 0) {
+		lines.push(
+			`  summary: ${String(updateCount)} package update(s), ${String(addCount)} package add(s), ${String(moveCount)} extension path rewrite(s)`,
+		);
+	}
+	for (const entry of plan.packageAdds ?? []) lines.push(`  package + ${sourceOf(entry)}`);
+	for (const update of plan.packageUpdates ?? []) {
+		lines.push(`  package ~ managed install: ${sourceOf(update.from)} -> ${sourceOf(update.to)}`);
+	}
+	for (const entry of plan.prunedPackages ?? []) lines.push(`  package - ${sourceOf(entry)} (undeclared, pruned)`);
+	if (plan.packageOrderChanged !== false && (plan.desiredPackages?.length ?? 0) > 0) {
 		lines.push("  package install order:");
-		plan.desiredPackages.forEach((entry, index) => lines.push(`    ${index + 1}. ${entry.source}`));
+		plan.desiredPackages.forEach((entry, index) => lines.push(`    ${String(index + 1)}. ${sourceOf(entry)}`));
 	}
-	for (const entry of plan.extensionAdds) lines.push(`  extension + ${entry.label}`);
-	for (const entry of plan.prunedExtensions) lines.push(`  extension - ${entry} (undeclared, pruned)`);
+	for (const move of plan.extensionMoves ?? []) lines.push(`  extension ~ relocated: ${move.from} -> ${move.to}`);
+	for (const move of plan.overrideMoves ?? []) lines.push(`  extension override relocated: ${move.from} -> ${move.to}`);
+	for (const entry of plan.extensionAdds ?? []) lines.push(`  extension + ${entry.label ?? String(entry)}`);
+	for (const entry of plan.prunedExtensions ?? []) lines.push(`  extension - ${String(entry)} (undeclared, pruned)`);
 	for (const entry of plan.preservedOverrides ?? []) lines.push(`  extension override kept: ${entry}`);
-	if (plan.orderedExtensions.length > 0) {
+	if (plan.loadOrderChanged !== false && (plan.orderedExtensions?.length ?? 0) > 0) {
 		lines.push("  extension load order:");
-		plan.orderedExtensions.forEach((entry, index) => lines.push(`    ${index + 1}. ${entry.label}`));
+		plan.orderedExtensions.forEach((entry, index) => lines.push(`    ${String(index + 1)}. ${entry.label ?? String(entry)}`));
 	}
-	for (const removal of plan.autoExtensionRemovals) lines.push(`  auto extension - ${removal.name} -> quarantine`);
-	for (const entry of plan.unmanagedPackages) lines.push(`  package ~ kept (undeclared): ${packageSource(entry)}`);
-	for (const entry of plan.unmanagedExtensions) lines.push(`  extension ~ kept (undeclared): ${entry}`);
-	const kept = plan.unmanagedPackages.length + plan.unmanagedExtensions.length;
+	for (const removal of plan.autoExtensionRemovals ?? []) {
+		const name = typeof removal === "string" ? removal : removal.name;
+		lines.push(`  auto extension - ${name} -> quarantine`);
+	}
+	for (const entry of plan.unmanagedPackages ?? []) lines.push(`  package ~ kept (undeclared): ${sourceOf(entry)}`);
+	for (const entry of plan.unmanagedExtensions ?? []) lines.push(`  extension ~ kept (undeclared): ${String(entry)}`);
+	const kept = (plan.unmanagedPackages?.length ?? 0) + (plan.unmanagedExtensions?.length ?? 0);
 	if (kept > 0) {
 		lines.push(
 			pruneUnmanaged
@@ -379,24 +487,29 @@ export function formatConfigPlan(plan, { pruneUnmanaged = false } = {}) {
 	return lines.join("\n");
 }
 
-export function formatSyncPlan(plan) {
-	const lines = [plan.changed ? "Pi extension sync changes:" : "Pi extensions already match the ordered user config."];
-	for (const entry of plan.packageAdds) lines.push(`  package + ${entry.source}`);
-	for (const update of plan.packageUpdates) lines.push(`  package ~ managed install: ${update.to.source}`);
-	for (const entry of plan.packageRemovals) lines.push(`  package - ${packageSource(entry)}`);
-	if (plan.packageOrderChanged) {
-		lines.push("  package install order:");
-		plan.desiredPackages.forEach((entry, index) => lines.push(`    ${index + 1}. ${entry.source}`));
-	}
-	for (const entry of plan.extensionAdds) lines.push(`  extension + ${entry.label}`);
-	for (const entry of plan.extensionRemovals) lines.push(`  extension - ${entry}`);
-	for (const entry of plan.preservedOverrides ?? []) lines.push(`  extension override kept: ${entry}`);
-	if (plan.loadOrderChanged) {
-		lines.push("  extension load order:");
-		plan.orderedExtensions.forEach((entry, index) => lines.push(`    ${index + 1}. ${entry.label}`));
-	}
-	for (const removal of plan.autoExtensionRemovals) lines.push(`  auto extension - ${removal.name} -> quarantine`);
-	return lines.join("\n");
+/** Backwards-compatible name: the Dashboard and `scripts/doctor` import this one. */
+export const formatConfigPlan = formatSyncPlan;
+
+/** Everything that changed, as counts, for `--json` consumers that do not render text. */
+function changesOf(plan) {
+	return {
+		packageAdds: plan.packageAdds?.length ?? 0,
+		packageUpdates: plan.packageUpdates?.length ?? 0,
+		packageRemovals: plan.packageRemovals?.length ?? plan.prunedPackages?.length ?? 0,
+		extensionAdds: plan.extensionAdds?.length ?? 0,
+		extensionMoves: plan.extensionMoves?.length ?? 0,
+		extensionRemovals: plan.extensionRemovals?.length ?? plan.prunedExtensions?.length ?? 0,
+		overrideMoves: plan.overrideMoves?.length ?? 0,
+		unmanagedPackages: plan.unmanagedPackages?.length ?? 0,
+		unmanagedExtensions: plan.unmanagedExtensions?.length ?? 0,
+		autoExtensionRemovals: plan.autoExtensionRemovals?.length ?? 0,
+	};
+}
+
+function takeValue(argv, index, flag) {
+	const value = argv[index];
+	if (value === undefined || value.startsWith("--")) throw new UsageError(`${flag} needs a value`);
+	return value;
 }
 
 function parseArgs(argv) {
@@ -404,9 +517,13 @@ function parseArgs(argv) {
 		apply: false,
 		dryRun: false,
 		json: false,
+		help: false,
 		pruneUnmanaged: false,
 		configPath: undefined,
 		agentDir: join(homedir(), ".pi", "agent"),
+		repoRoot: undefined,
+		expectSettingsFingerprint: undefined,
+		expectConfigFingerprint: undefined,
 	};
 	for (let index = 0; index < argv.length; index += 1) {
 		const arg = argv[index];
@@ -414,14 +531,20 @@ function parseArgs(argv) {
 		else if (arg === "--dry-run") options.dryRun = true;
 		else if (arg === "--json") options.json = true;
 		else if (arg === "--prune-unmanaged") options.pruneUnmanaged = true;
-		else if (arg === "--config") options.configPath = argv[++index];
-		else if (arg === "--agent-dir") options.agentDir = argv[++index];
-		else if (arg === "--help" || arg === "-h") options.help = true;
-		else throw new Error(`Unknown argument: ${arg}`);
+		else if (arg === "--config") options.configPath = takeValue(argv, ++index, "--config");
+		else if (arg === "--agent-dir") options.agentDir = takeValue(argv, ++index, "--agent-dir");
+		else if (arg === "--repo-root") options.repoRoot = takeValue(argv, ++index, "--repo-root");
+		else if (arg === "--expect-fingerprint") {
+			options.expectSettingsFingerprint = takeValue(argv, ++index, "--expect-fingerprint");
+		}
+		else if (arg === "--expect-config-fingerprint") {
+			options.expectConfigFingerprint = takeValue(argv, ++index, "--expect-config-fingerprint");
+		} else if (arg === "--help" || arg === "-h") options.help = true;
+		else throw new UsageError(`unknown argument: ${arg}`);
 	}
-	if (options.configPath === undefined) options.configPath = join(options.agentDir, "extensions.config.json");
-	if (!options.configPath || !options.agentDir) throw new Error("--config and --agent-dir require values");
-	if (options.apply && options.dryRun) throw new Error("--apply and --dry-run contradict each other; pick one");
+	if (options.apply && options.dryRun) throw new UsageError("--apply and --dry-run contradict each other; pick one");
+	options.configPath = resolve(options.configPath ?? join(options.agentDir, "extensions.config.json"));
+	options.agentDir = resolve(options.agentDir);
 	return options;
 }
 
@@ -438,7 +561,16 @@ function printHelp() {
 			"  --json                 Machine-readable result on stdout\n" +
 			"  --config <path>        Config path (default: <agent dir>/extensions.config.json)\n" +
 			"  --agent-dir <path>     Pi agent directory (default: ~/.pi/agent)\n" +
+			"  --repo-root <path>     Extension root ${'${PI_TSIEN_EXTENSION_ROOT}'} resolves against\n" +
+			"                         (default: this checkout, or $PI_TSIEN_EXTENSION_ROOT)\n" +
+			"  --expect-fingerprint <sha256>\n" +
+			"                         Fail with 'conflict' unless settings.json still has this\n" +
+			"                         fingerprint (see --json output, or `sha256sum`)\n" +
+			"  --expect-config-fingerprint <sha256>\n" +
+			"                         Same for extensions.config.json\n" +
 			"  -h, --help             Show this help\n\n" +
+			"Exit codes: 0 applied or nothing to do, 1 conflict/locked/other failure (JSON on stderr,\n" +
+			"or on stdout with --json), 2 usage error.\n\n" +
 			"Every write takes <agent dir>/config-sync.lock, re-checks the file fingerprint before\n" +
 			"renaming, and leaves a backup in <agent dir>/backups/.",
 	);
@@ -454,62 +586,128 @@ function resolveRepoRoot(env) {
 	return env.PI_TSIEN_EXTENSION_ROOT ? resolve(env.PI_TSIEN_EXTENSION_ROOT) : DEFAULT_REPO_ROOT;
 }
 
-async function main() {
-	const options = parseArgs(process.argv.slice(2));
-	if (options.help) {
-		printHelp();
-		return;
+/**
+ * The `--expect-fingerprint` check the service performs, filled in for the file the caller did not name.
+ *
+ * The unnamed half is read outside the lock on purpose: it is a passthrough, and a file that changes
+ * between that read and the lock produces a `conflict` — the safe direction.
+ */
+async function expectedFingerprints(options, target) {
+	if (options.expectSettingsFingerprint === undefined && options.expectConfigFingerprint === undefined) return undefined;
+	const state = await readConfigState({ agentDir: target.agentDir, configPath: target.configPath });
+	return {
+		settings: options.expectSettingsFingerprint ?? state.fingerprints.settings,
+		extensionConfig: options.expectConfigFingerprint ?? state.fingerprints.extensionConfig,
+	};
+}
+
+/** Dry run: plan only. Returns the exit code (0 even when the plan has changes — nothing failed). */
+function dryRun(options, target) {
+	const plan = planConfigSync({ ...target, pruneUnmanaged: options.pruneUnmanaged });
+	if (options.json) {
+		process.stdout.write(
+			`${JSON.stringify(
+				{
+					mode: "dry-run",
+					changed: plan.changed,
+					pruneUnmanaged: options.pruneUnmanaged,
+					agentDir: target.agentDir,
+					configPath: target.configPath,
+					settingsPath: plan.settingsPath,
+					changes: changesOf(plan),
+					plan: summarizePlan(plan),
+				},
+				null,
+				2,
+			)}\n`,
+		);
+		return 0;
 	}
-	const context = {
-		agentDir: resolve(options.agentDir),
-		configPath: resolve(options.configPath),
-		repoRoot: resolveRepoRoot(process.env),
+	console.log(formatSyncPlan(plan, { pruneUnmanaged: options.pruneUnmanaged }));
+	console.log(plan.changed ? "Dry-run only. Re-run with --apply to reconcile." : "Nothing to do.");
+	return 0;
+}
+
+async function applyRun(options, target) {
+	const expected = await expectedFingerprints(options, target);
+	const result = await syncConfig({ ...target, pruneUnmanaged: options.pruneUnmanaged, expectedFingerprint: expected });
+	if (options.json) {
+		process.stdout.write(
+			`${JSON.stringify(
+				{
+					mode: "apply",
+					...result,
+					changes: changesOf(result.plan),
+				},
+				null,
+				2,
+			)}\n`,
+		);
+		return 0;
+	}
+	console.log(formatSyncPlan(result.plan, { pruneUnmanaged: options.pruneUnmanaged }));
+	if (!result.changed) {
+		console.log("Nothing to do.");
+		return 0;
+	}
+	console.log(`\nApplied. Backup: ${result.backup?.settingsPath ?? "(none)"}`);
+	if (result.backup?.configPath) console.log(`Declaration backup: ${result.backup.configPath}`);
+	if (result.quarantine) console.log(`Quarantine: ${result.quarantine.directory}`);
+	console.log("Reload or restart Pi to use the ordered extension set.");
+	return 0;
+}
+
+function targetOf(options) {
+	return {
+		agentDir: options.agentDir,
+		configPath: options.configPath,
+		repoRoot: resolve(options.repoRoot ?? resolveRepoRoot(process.env)),
 		env: process.env,
 	};
-
-	// The plan is computed twice: once here for the text/JSON report and once inside the service while
-	// it holds the lock. That is intentional — the report must not claim a state the write would violate,
-	// and the service's own plan is the one that decides what is written.
-	const plan = planConfigSync({ ...context, pruneUnmanaged: options.pruneUnmanaged });
-	if (!options.apply) {
-		if (options.json) {
-			process.stdout.write(
-				`${JSON.stringify({ mode: "dry-run", ...context, pruneUnmanaged: options.pruneUnmanaged, plan: summarizePlan(plan) }, null, 2)}\n`,
-			);
-			return;
-		}
-		console.log(formatConfigPlan(plan, { pruneUnmanaged: options.pruneUnmanaged }));
-		if (plan.changed) console.log("Dry-run only. Re-run with --apply to reconcile.");
-		return;
-	}
-
-	const result = await syncConfig({ ...context, pruneUnmanaged: options.pruneUnmanaged });
-	if (options.json) {
-		process.stdout.write(`${JSON.stringify({ mode: "apply", ...result }, null, 2)}\n`);
-		return;
-	}
-	console.log(formatConfigPlan(plan, { pruneUnmanaged: options.pruneUnmanaged }));
-	if (result.changed) {
-		console.log(`\nApplied. Backup: ${result.backup?.settingsPath ?? "(none)"}`);
-		if (result.backup?.configPath) console.log(`Declaration backup: ${result.backup.configPath}`);
-		if (result.quarantine) console.log(`Quarantine: ${result.quarantine.directory}`);
-		console.log("Reload or restart Pi to use the ordered extension set.");
-	}
 }
 
-// Guarded so that importing this module (declaration.mjs reuses `buildSyncPlan`) never runs the CLI.
-if (process.argv[1] && resolve(process.argv[1]) === SCRIPT_PATH) {
-	main().catch((error) => {
+/**
+ * Run the CLI and return its exit code.
+ *
+ * `0` means applied *or* nothing to do: a sync with no changes is a success, and a script that had to
+ * distinguish them reads `changed` from `--json`. `1` is any failure the service or the planner reported
+ * (`conflict`, `locked`, invalid files, io), `2` is the caller's own mistake in `argv`.
+ */
+async function run(argv) {
+	let options;
+	try {
+		options = parseArgs(argv);
+	} catch (error) {
+		if (error instanceof UsageError) {
+			process.stderr.write(`usage error: ${error.message}\nTry --help.\n`);
+			return 2;
+		}
+		throw error;
+	}
+	if (options.help) {
+		printHelp();
+		return 0;
+	}
+	try {
+		return options.apply ? await applyRun(options, targetOf(options)) : dryRun(options, targetOf(options));
+	} catch (error) {
 		const described = describeError(error);
-		if (process.argv.includes("--json")) {
-			process.stdout.write(`${JSON.stringify({ ok: false, ...described }, null, 2)}\n`);
+		const body = JSON.stringify({ ok: false, mode: options.apply ? "apply" : "dry-run", ...described }, null, 2);
+		if (options.json) {
+			process.stdout.write(`${body}\n`);
 		} else {
-			console.error(`${described.code}: ${described.message}`);
-			if (described.code === "conflict") console.error("Re-read the current state and retry.");
+			process.stderr.write(`${body}\n`);
+			if (described.code === "conflict") process.stderr.write("Re-read the current state and retry.\n");
 			if (described.code === "locked") {
-				console.error("Another writer holds the config-sync lock; try again when it is done.");
+				process.stderr.write("Another writer holds the config-sync lock; try again when it is done.\n");
 			}
 		}
-		process.exitCode = 1;
-	});
+		return 1;
+	}
 }
+
+if (process.argv[1] && resolve(process.argv[1]) === SCRIPT_PATH) {
+	process.exitCode = await run(process.argv.slice(2));
+}
+
+export { run };
