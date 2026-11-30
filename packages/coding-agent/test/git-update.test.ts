@@ -11,20 +11,23 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+// Git children must not inherit a repository selection from the caller; see the helper's header.
+import { installProcessGitEnv, isolatedGitEnv, runGit } from "../../../scripts/test/git-isolation.mjs";
 import { DefaultPackageManager } from "../src/core/package-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { allowNetwork } from "./test-network-env.ts";
 
+// A git hook of a linked worktree exports `GIT_DIR` (plus `GIT_INDEX_FILE`), and `GIT_DIR` outranks
+// both `cwd` and `-C`. A bare `git init` / `git config` in a fixture directory then rewrites the
+// checkout that runs the suite instead of the fixture (that is how a real `.git/config` ended up
+// with `core.bare = true`). So every git call here runs with `isolatedGitEnv`, and `process.env` is
+// isolated per test so the git children `DefaultPackageManager` spawns see the same clean environment.
+let gitEnv: NodeJS.ProcessEnv;
+let restoreProcessGitEnv: (() => void) | undefined;
+
 // Helper to run git commands in a directory
 function git(args: string[], cwd: string): string {
-	const result = spawnSync("git", args, {
-		cwd,
-		encoding: "utf-8",
-	});
-	if (result.status !== 0) {
-		throw new Error(`Command failed: git ${args.join(" ")}\n${result.stderr}`);
-	}
-	return result.stdout.trim();
+	return runGit(cwd, args, gitEnv);
 }
 
 function initGitRepo(repoDir: string): void {
@@ -90,6 +93,10 @@ describe("DefaultPackageManager git update", () => {
 
 		mkdirSync(agentDir, { recursive: true });
 
+		// Fake HOME next to the fixture repositories; repository discovery stops at `tempDir`.
+		gitEnv = isolatedGitEnv({ home: join(tempDir, "home"), ceiling: tempDir });
+		restoreProcessGitEnv = installProcessGitEnv(gitEnv);
+
 		settingsManager = SettingsManager.inMemory();
 		packageManager = new DefaultPackageManager({
 			cwd: tempDir,
@@ -99,6 +106,8 @@ describe("DefaultPackageManager git update", () => {
 	});
 
 	afterEach(() => {
+		restoreProcessGitEnv?.();
+		restoreProcessGitEnv = undefined;
 		if (tempDir && existsSync(tempDir)) {
 			rmSync(tempDir, { recursive: true, force: true });
 		}
@@ -144,6 +153,7 @@ describe("DefaultPackageManager git update", () => {
 				const result = spawnSync(command, args, {
 					cwd: options?.cwd,
 					encoding: "utf-8",
+					env: gitEnv,
 				});
 				if (result.status !== 0) {
 					throw new Error(`Command failed: ${command} ${args.join(" ")}\n${result.stderr}`);
@@ -212,7 +222,7 @@ describe("DefaultPackageManager git update", () => {
 				if (commandLine === "git clean -fdx" && failClean) {
 					throw new Error("git clean -fdx failed with code 1");
 				}
-				const result = spawnSync(command, args, { cwd: options?.cwd, encoding: "utf-8" });
+				const result = spawnSync(command, args, { cwd: options?.cwd, encoding: "utf-8", env: gitEnv });
 				if (result.status !== 0) {
 					throw new Error(`Command failed: ${commandLine}\n${result.stderr}`);
 				}

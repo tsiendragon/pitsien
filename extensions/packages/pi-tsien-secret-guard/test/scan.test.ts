@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+// 测试自己建仓时不能被外层 hook 注入的 GIT_DIR 改写主仓 .git/config，见 helper 顶部说明。
+import { isolatedGitEnv, runGit } from "../../../../scripts/test/git-isolation.mjs";
 import { DEFAULT_CONFIG, loadConfig, matchesGlob, parseAllowlist } from "../src/config.ts";
 import { detectGitIntent } from "../src/index.ts";
 import { decodeGitPath, formatReport, iterateDiffLines, parseDiffLines, scanDiff, scanDiffChunks } from "../src/scan.ts";
@@ -584,13 +586,17 @@ test("转义路径的 diff 也能命中 allowlist", async () => {
 // ---- 多 ref 真实 git 路径：每个 ref 独立扫描，读不到就必须报错而不是放过 ----
 
 async function makeRepo(): Promise<{ root: string; git: (args: string[]) => string }> {
-  const { mkdtempSync } = await import("node:fs");
+  const { mkdirSync, mkdtempSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
-  const { execFileSync } = await import("node:child_process");
-  const root = mkdtempSync(join(tmpdir(), "sg-refs-"));
-  const git = (args: string[]) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  // HOME 必须是仓库的兄弟目录：放在仓库里会被 `git add -A` 带进提交，改写断言。
+  const sandbox = mkdtempSync(join(tmpdir(), "sg-refs-"));
+  const root = join(sandbox, "repo");
+  mkdirSync(root);
+  // 裸 `git -C <root>` 会被外层 hook 的 GIT_DIR 抢走仓库选择权：`git init` 会把主仓改成
+  // bare=true，`git config` 写进主仓 .git/config。这里改用共享 helper 清理这些变量。
+  const env = isolatedGitEnv({ home: join(sandbox, "home") });
+  const git = (args: string[]) => runGit(root, args, env);
   git(["init", "-q"]);
   git(["config", "user.email", "t@example.com"]);
   git(["config", "user.name", "t"]);

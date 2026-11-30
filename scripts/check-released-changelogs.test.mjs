@@ -1,20 +1,33 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { isolatedGitEnv, runGit } from "./test/git-isolation.mjs";
 
 const script = fileURLToPath(new URL("./check-released-changelogs.mjs", import.meta.url));
 
 const RELEASED = "## [1.0.0] - 2026-01-01\n\n### Fixed\n\n- Fixed the first bug\n";
 
+/**
+ * Git environment for the fixture repository at `root`.
+ *
+ * A leaked `GIT_DIR` (exported by git hooks in a linked worktree) outranks `cwd`, so both the
+ * setup calls below and the checked script must run without it, or they read and write the
+ * checkout that runs the suite instead of the fixture.
+ */
+function gitEnvFor(root) {
+	return isolatedGitEnv({ home: join(root, "home") });
+}
+
 /** A repository with one published package whose changelog was released as 1.0.0 and tagged v1.0.0. */
 function releasedRepository(t) {
 	const root = mkdtempSync(join(tmpdir(), "pi-released-changelogs-"));
 	t.after(() => rmSync(root, { recursive: true, force: true }));
-	const git = (...args) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+	const env = gitEnvFor(root);
+	const git = (...args) => runGit(root, args, env);
 	mkdirSync(join(root, "packages", "ai"), { recursive: true });
 	writeFileSync(join(root, "packages", "ai", "package.json"), '{"name":"@test/ai","version":"1.0.0"}\n');
 	writeFileSync(join(root, "packages", "ai", "CHANGELOG.md"), `# Changelog\n\n${RELEASED}`);
@@ -30,7 +43,7 @@ function writeChangelog(root, text) {
 }
 
 function check(root) {
-	return spawnSync(process.execPath, [script], { cwd: root, encoding: "utf8" });
+	return spawnSync(process.execPath, [script], { cwd: root, encoding: "utf8", env: gitEnvFor(root) });
 }
 
 test("passes when new entries are under [Unreleased]", (t) => {

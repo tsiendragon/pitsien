@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, parse } from "node:path";
 import test from "node:test";
+import { installProcessGitEnv, isolatedGitEnv, runGit } from "./test/git-isolation.mjs";
 import { produceArtifactSet, readArtifactSet } from "./package-artifacts.mjs";
 
 function writePackage(directory, manifest, files) {
@@ -19,6 +19,10 @@ function writePackage(directory, manifest, files) {
 test("produces a verified, content-addressed artifact set", (t) => {
 	const temporaryRoot = mkdtempSync(join(tmpdir(), "pi-package-artifacts-test-"));
 	t.after(() => rmSync(temporaryRoot, { recursive: true, force: true }));
+	// A leaked GIT_DIR (git hooks in a linked worktree export it) outranks `cwd`, so isolate both the
+	// git calls below and the git children `produceArtifactSet` starts for this repository.
+	const gitEnv = isolatedGitEnv({ home: join(temporaryRoot, "home") });
+	t.after(installProcessGitEnv(gitEnv));
 	const repoRoot = join(temporaryRoot, "repo with spaces");
 	mkdirSync(repoRoot);
 	writeFileSync(join(repoRoot, "package.json"), '{"name":"fixture","private":true}\n');
@@ -32,11 +36,11 @@ test("produces a verified, content-addressed artifact set", (t) => {
 		{ name: "@pi-package-test/target", version: "1.0.0", files: ["dist"] },
 		{ "dist/index.js": 'export const target = true;\n' },
 	);
-	execFileSync("git", ["init", "--quiet"], { cwd: repoRoot });
-	execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoRoot });
-	execFileSync("git", ["config", "user.name", "Test"], { cwd: repoRoot });
-	execFileSync("git", ["add", "."], { cwd: repoRoot });
-	execFileSync("git", ["commit", "--quiet", "-m", "fixture"], { cwd: repoRoot });
+	runGit(repoRoot, ["init", "--quiet"], gitEnv);
+	runGit(repoRoot, ["config", "user.email", "test@example.com"], gitEnv);
+	runGit(repoRoot, ["config", "user.name", "Test"], gitEnv);
+	runGit(repoRoot, ["add", "."], gitEnv);
+	runGit(repoRoot, ["commit", "--quiet", "-m", "fixture"], gitEnv);
 
 	const artifactSet = produceArtifactSet({ build: false, outDir: join(repoRoot, ".artifacts", "package set"), repoRoot });
 	assert.deepEqual(artifactSet.packages.map((pkg) => pkg.name), ["@pi-package-test/shared", "@pi-package-test/target"]);
