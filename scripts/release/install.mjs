@@ -61,6 +61,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CURRENT_LINK, INSTALL_STATE_FILE, SHARED_DIRECTORY, binEntries, binScript, describeInstalledTree } from "./install-layout.mjs";
+import { dependencyRecord, writeDependencies } from "./deps.mjs";
 import { DEFAULT_REPO_ROOT, currentPlatform, manifestPath, readProductVersion, sha256File, validateManifestSchema, verifyManifestContent } from "./manifest.mjs";
 
 /** Default install root from the design (§14.1). */
@@ -320,7 +321,7 @@ function stageRelease({ prefix, version, repoRoot, layout, state, manifestPath: 
 	rmSync(staging, { recursive: true, force: true });
 	try {
 		mkdirSync(staging, { recursive: true });
-		copyEntries(repoRoot, layout.files, staging);
+		copyEntries(repoRoot, layout.files, staging, layout.dependencies);
 		const bin = writeBinEntries(staging, layout.bin);
 		cpSync(manifestFile, join(staging, "manifest.json"), { dereference: true });
 		writeFileSync(join(staging, INSTALL_STATE_FILE), `${JSON.stringify({ ...state, bin }, null, 2)}\n`, "utf8");
@@ -343,17 +344,27 @@ function writeBinEntries(releaseDirectory, entries) {
 	mkdirSync(directory, { recursive: true });
 	for (const entry of entries) {
 		const target = join(directory, entry.name);
-		writeFileSync(target, binScript(entry.target, { environment: entry.environment }), { encoding: "utf8", mode: 0o755 });
+		writeFileSync(target, binScript(entry.target, { environment: entry.environment, extensions: entry.extensions }), {
+			encoding: "utf8",
+			mode: 0o755,
+		});
 		chmodSync(target, 0o755);
 	}
 	return entries.map((entry) => `${PREFIX_BIN_DIRECTORY}/${entry.name}`).sort();
 }
 
-function copyEntries(repoRoot, files, destination) {
+function copyEntries(repoRoot, files, destination, dependencies) {
 	if (typeof repoRoot !== "string" || repoRoot === "") {
 		throw new Error("the install layout has no source checkout; refusing to copy an undefined path");
 	}
 	for (const entry of files) {
+		if (entry.dependencies === true) {
+			// The dependency closure has no single source directory: it is resolved package by package
+			// from the checkout's `node_modules` and written flat into `<release>/node_modules`.
+			if (dependencies === undefined) throw new Error("the install layout has no resolved dependencies");
+			writeDependencies({ packages: dependencies.packages, destination });
+			continue;
+		}
 		const target = join(destination, entry.to);
 		mkdirSync(join(target, ".."), { recursive: true });
 		cpSync(join(repoRoot, entry.from), target, {
@@ -366,7 +377,8 @@ function copyEntries(repoRoot, files, destination) {
 
 /**
  * Refusals, in the order they must be checked: manifest well-formed, manifest matching this checkout,
- * platform recorded, build output present. Each one leaves the install root untouched.
+ * platform recorded, build output present, dependencies installed. Each one leaves the install root
+ * untouched.
  *
  * The two manifest checks are deliberately different. A manifest that violates the schema can never be
  * installed (`--force` does not exist to override a malformed contract), while a well-formed manifest
@@ -399,6 +411,12 @@ function preflight(options) {
 	if (layout.missing.length > 0) {
 		throw new Error(
 			`the checkout has no built output: ${layout.missing.join(", ")}. Run 'npm run build' before installing`,
+		);
+	}
+	if (layout.missingDependencies.length > 0) {
+		throw new Error(
+			`the checkout has no installed dependencies: ${layout.missingDependencies.join(", ")}. Run 'npm run bootstrap' ` +
+				"before installing: the release carries its own node_modules, resolved from this checkout's dependencies",
 		);
 	}
 	return { manifestFile, manifest, layout, verified };
@@ -449,6 +467,7 @@ function installVersion(options) {
 			buildTreeSha256: layout.buildTreeSha256,
 			installedAt: new Date().toISOString(),
 			previous: current,
+			...dependencyRecord(layout.dependencies),
 		},
 	});
 
@@ -484,6 +503,8 @@ function installVersion(options) {
 		bin: entryPoints ?? [],
 		treeSha256,
 		verified,
+		depsBytes: layout.dependencies.bytes,
+		dependencyCount: layout.dependencies.packages.length,
 	};
 }
 

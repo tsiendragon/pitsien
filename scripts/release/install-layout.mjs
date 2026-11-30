@@ -4,14 +4,17 @@
  * The install directory is not a copy of the checkout. It holds the built output of the two
  * runnable components (the Pi runtime and the dashboard), the extension sources the agent loads, the
  * product manifest that was verified, and the documents a user needs to identify the install.
- * Dependency trees, secrets, data and logs stay out:
+ * Secrets, data and logs stay out.
  *
- * - `node_modules` is deliberately excluded. It is 789 MB of workspace links and third-party
- *   packages, it is not reproducible from the release bytes, and a copy would silently mix the
- *   checkout's hoisting with the installed version. Hydrating dependencies into a release is the job
- *   of the (not yet written) `pitsien update`, which runs the recorded package manager.
- * - `.env`, `dashboard.env`, `stack.json` and the agent directory are never read or copied; the
- *   installer only creates `<prefix>/shared/`, which is where the machine keeps those.
+ * `node_modules` is not the checkout's (789 MB of workspace links and third-party packages), it is the
+ * *closure* the installed tree needs at run time, resolved and flattened by `deps.mjs`: `jiti` (loaded
+ * by the runtime bundle with a run-time `createRequire`), the third-party specifiers the extension
+ * sources import, and this repository's extension packages, which the extensions import by bare name.
+ * Without it every extension fails to load with `Cannot find module` (see
+ * `reports/JITI_PLACEMENT_EXPERIMENT.md`).
+ *
+ * `.env`, `dashboard.env`, `stack.json` and the agent directory are never read or copied; the
+ * installer only creates `<prefix>/shared/`, which is where the machine keeps those.
  *
  * Every source path is relative to the repository root, so one layout describes a checkout, a test
  * fixture and the tree an install produces.
@@ -20,6 +23,8 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+
+import { DEPENDENCY_DIRECTORY, describeDependencies, dependencyRecord, writeDependencies } from "./deps.mjs";
 
 /** File recording what one release directory contains; written by the installer, read by doctor/rollback. */
 export const INSTALL_STATE_FILE = "install.json";
@@ -32,6 +37,16 @@ export const SHARED_DIRECTORY = "shared";
 
 /** Directory holding the user-facing entry points of one release, relative to the release directory. */
 export const BIN_DIRECTORY = "bin";
+
+/**
+ * Extension root of one installed release, relative to the release directory.
+ *
+ * The extensions are installed as `<release>/extensions/packages/<pkg>` (the `packages` level is kept,
+ * because the dashboard resolves `goalExtensionPath` and the supervisor extension from
+ * `extensionRoot/packages/...`), so pointing the wrappers at `<release>/extensions` makes the release
+ * self-sufficient: no `~/repos/pi-tsien-extension` and no absolute build path is involved.
+ */
+export const RELEASE_EXTENSIONS_DIRECTORY = "extensions";
 
 /** The file inside a release directory that a `bin/` entry point runs, relative to the release directory. */
 export const RELEASE_CLI_PATH = "runtime/dist/bundle/cli.js";
@@ -80,13 +95,20 @@ export const RELEASE_CLI_SOURCE = "packages/coding-agent/dist/bundle/cli.js";
  */
 export function binEntries() {
 	return [
-		{ name: "pi", target: RELEASE_CLI_PATH, source: RELEASE_CLI_SOURCE, what: "Pi coding agent" },
-		{ name: "pitsien", target: RELEASE_CLI_PATH, source: RELEASE_CLI_SOURCE, what: "Pitsien product entry point (same CLI)" },
+		{ name: "pi", target: RELEASE_CLI_PATH, source: RELEASE_CLI_SOURCE, what: "Pi coding agent", extensions: true },
+		{
+			name: "pitsien",
+			target: RELEASE_CLI_PATH,
+			source: RELEASE_CLI_SOURCE,
+			what: "Pitsien product entry point (same CLI)",
+			extensions: true,
+		},
 		{
 			name: "pitsien-dashboard",
 			target: RELEASE_DASHBOARD_SERVER,
 			source: "apps/dashboard/dist-selfhost/server.mjs",
 			what: "Pitsien dashboard server",
+			extensions: true,
 			environment: ["PI_DASH_PORT"],
 		},
 	];
@@ -100,13 +122,22 @@ export function binEntries() {
  * because those are the knobs an operator sets in the supervisor's unit — they are read from the
  * environment at run time, never baked into the wrapper (`PI_DASH_PORT` defaults to the dashboard's
  * own 7777 when unset, so the wrapper stays correct on any machine and any port).
+ *
+ * `extensions: true` exports `PI_TSIEN_EXTENSION_ROOT` as the release's own `extensions/` directory,
+ * derived from `$0` like everything else. Both sides read it: Pi expands the `${PI_TSIEN_EXTENSION_ROOT}`
+ * placeholders of `settings.json`/`extensions.config.json`, and the dashboard's supervisor resolves its
+ * default extension paths from it. The `:=` form keeps an explicit operator value, so a deployment can
+ * still point at a checkout of the extensions while the release keeps working out of the box.
  */
-export function binScript(target, { environment = [] } = {}) {
+export function binScript(target, { environment = [], extensions = false } = {}) {
 	const envDefaults = { PI_DASH_PORT: "7777" };
 	const envComment = environment.map((name) => {
 		const fallback = envDefaults[name];
 		return `#   ${name}=${fallback ?? ""}${fallback === undefined ? "" : " (default when unset)"}`;
 	});
+	if (extensions) {
+		envComment.push(`#   PI_TSIEN_EXTENSION_ROOT=<release>/${RELEASE_EXTENSIONS_DIRECTORY} (default when unset; an explicit value wins)`);
+	}
 	return [
 		"#!/bin/sh",
 		`# Generated by scripts/release/install.mjs: runs ${target} of the release this file was installed in.`,
@@ -122,6 +153,14 @@ export function binScript(target, { environment = [] } = {}) {
 		`  esac`,
 		`done`,
 		`release=$(cd -- "$(dirname -- "$self")/.." && pwd -P)`,
+		...(extensions
+			? [
+					"# The release carries its own extension sources; this is what Pi and the dashboard resolve.",
+					// `${...}` is shell syntax here, not a JS template placeholder.
+					': "${PI_TSIEN_EXTENSION_ROOT:=$release/' + RELEASE_EXTENSIONS_DIRECTORY + '}"',
+					`export PI_TSIEN_EXTENSION_ROOT`,
+				]
+			: []),
 		`exec node "$release/${target}" "$@"`,
 		"",
 	].join("\n");
@@ -131,6 +170,10 @@ export function binScript(target, { environment = [] } = {}) {
  * The copy list: `from` is relative to the repository, `to` relative to the release directory.
  * `exclude` drops top-level entries of a copied directory — the extensions' `test` directories are
  * megabytes of fixtures that no install runs.
+ *
+ * An entry with `dependencies: true` has no single source directory in the checkout: `describeInstalledTree`
+ * resolves the closure (`deps.mjs`) and `copyEntries` writes it. It is listed here so `layout.files`
+ * describes the whole installed tree, which is what the tests and `pitsien doctor` read.
  */
 export function requiredCopies() {
 	return [
@@ -148,7 +191,58 @@ export function requiredCopies() {
 		},
 		{ from: "apps/dashboard/frontend/dist", to: RELEASE_DASHBOARD_FRONTEND_DIRECTORY, what: "dashboard frontend build" },
 		{ from: "apps/dashboard/package.json", to: "dashboard/package.json", what: "dashboard manifest" },
-		{ from: "extensions/packages", to: "extensions", what: "extension sources", exclude: ["test"] },
+		{
+			// Keeps the `packages/` level: the dashboard resolves extension paths as
+			// `extensionRoot/packages/<pkg>/src/index.ts` (supervisor/config.ts), and `extensionRoot`
+			// is the `extensions/` directory the wrappers export.
+			from: "extensions/packages",
+			to: `${RELEASE_EXTENSIONS_DIRECTORY}/packages`,
+			what: "extension package sources",
+			exclude: ["test"],
+		},
+		{
+			// `extensions/supervisor/index.ts` is loaded by the dashboard's supervisor, not by Pi's
+			// extension list. It lives in `extensions/extensions/` in the checkout, which becomes
+			// `<release>/extensions/extensions/supervisor/index.ts` — the path `supervisor/config.ts`
+			// derives from `extensionRoot`. Renaming it to `supervisor/` would need a logic change there.
+			from: "extensions/extensions",
+			to: `${RELEASE_EXTENSIONS_DIRECTORY}/extensions`,
+			what: "supervisor extension source",
+			exclude: ["test"],
+		},
+		{
+			// The extension packages import each other's modules by package name
+			// (`pi-tsien-shared/src/lib/live-observer.ts`), which Node resolves through `node_modules`.
+			// The checkout satisfies that with workspace symlinks under `extensions/node_modules`; an
+			// installed tree cannot (a symlink breaks the tree digest and points at the build machine),
+			// so the extension project gets real copies of its own packages, one level up from
+			// `extensions/packages/<pkg>/src`. `extensions/node_modules` is not published, so an
+			// extension cannot pin a stale copy of another one.
+			from: "extensions/packages",
+			to: `${RELEASE_EXTENSIONS_DIRECTORY}/${DEPENDENCY_DIRECTORY}`,
+			what: "extension packages, resolvable by bare name",
+			exclude: ["test"],
+		},
+		{
+			// Vendored sources an extension reaches with a relative path (`../../vendor/...`), which the
+			// per-package dependency closure does not see.
+			from: "extensions/vendor",
+			to: `${RELEASE_EXTENSIONS_DIRECTORY}/vendor`,
+			what: "vendored extension sources",
+			exclude: ["test"],
+		},
+		{
+			// `pi-tsien-secret-guard` reads its own `config/` from the repository root of the extension
+			// project (secretGuardRoot), not from `node_modules`.
+			from: "extensions/config",
+			to: `${RELEASE_EXTENSIONS_DIRECTORY}/config`,
+			what: "extension configuration",
+		},
+		{
+			dependencies: true,
+			to: DEPENDENCY_DIRECTORY,
+			what: "runtime and extension dependencies (node_modules)",
+		},
 	];
 }
 
@@ -179,6 +273,10 @@ export function describeInstalledTree({ repoRoot }) {
 	const files = [];
 	const missing = [];
 	for (const entry of requiredCopies()) {
+		if (entry.dependencies === true) {
+			files.push(entry);
+			continue;
+		}
 		const source = join(root, entry.from);
 		if (!existsSync(source)) {
 			missing.push(entry.from);
@@ -189,11 +287,14 @@ export function describeInstalledTree({ repoRoot }) {
 	if (missing.length === 0 && !existsSync(join(root, RELEASE_CLI_SOURCE))) {
 		missing.push(RELEASE_CLI_SOURCE);
 	}
+	const dependencies = missing.length === 0 ? describeDependencies({ repoRoot: root }) : undefined;
 	return {
 		repoRoot: root,
 		files,
 		bin: binEntries(),
 		missing,
+		missingDependencies: dependencies === undefined ? [] : dependencies.missing.map((entry) => entry.name),
+		dependencies,
 		sourceCommit: readGitCommit(root),
 		buildTreeSha256: digestSources(root, files),
 	};
@@ -210,7 +311,14 @@ function readGitCommit(repoRoot) {
 	}
 }
 
-/** Digest over the build inputs an install copies: relative path, then bytes, in sorted order. */
+/**
+ * Digest over the build inputs an install copies: relative path, then bytes, in sorted order.
+ *
+ * The resolved dependency closure is deliberately not part of it. It is 25 MB of third-party bytes
+ * that `install.json` records per name and version (`resolvedDependencies`), and the tree digest the
+ * install computes over the installed files (`treeSha256`) already covers them; folding them in here
+ * would only make every build digest depend on the version of an indirect dependency.
+ */
 export function digestSources(repoRoot, files) {
 	const hash = createHash("sha256");
 	const walk = (path, relative, exclude) => {
@@ -227,10 +335,13 @@ export function digestSources(repoRoot, files) {
 		hash.update(readFileSync(path));
 		hash.update("\0");
 	};
-	for (const entry of files) walk(join(repoRoot, entry.from), entry.from, entry.exclude);
+	for (const entry of files) {
+		if (entry.dependencies === true) continue;
+		walk(join(repoRoot, entry.from), entry.from, entry.exclude);
+	}
 	for (const entry of binEntries()) {
 		hash.update(`f\0${BIN_DIRECTORY}/${entry.name}\0`);
-		hash.update(binScript(entry.target, { environment: entry.environment }));
+		hash.update(binScript(entry.target, { environment: entry.environment, extensions: entry.extensions }));
 		hash.update("\0");
 	}
 	return hash.digest("hex");

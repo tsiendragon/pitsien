@@ -59,7 +59,7 @@
 		"release:manifest": "node scripts/release/manifest.mjs",
 		"release:build-dashboard": "node scripts/release/build-dashboard.mjs",
 		"release:install": "node scripts/release/install.mjs",
-		"check:release": "node scripts/release/manifest.mjs --check && node --test --test-reporter=tap --test-timeout=240000 scripts/release/manifest.test.mjs scripts/release/install.test.mjs scripts/release/selfhost.test.mjs",
+		"check:release": "node scripts/release/manifest.mjs --check && node --test --test-reporter=tap --test-timeout=240000 scripts/release/manifest.test.mjs scripts/release/install.test.mjs scripts/release/selfhost.test.mjs scripts/release/extensions.test.mjs",
 		"release:p3:local": "node --disable-warning=ExperimentalWarning apps/p3/scripts/release-local.ts",
 		"pack:packages": "node scripts/pack-packages.mjs",
 		"install-lock:coding-agent": "node scripts/generate-coding-agent-install-lock.mjs",

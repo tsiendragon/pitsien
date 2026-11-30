@@ -30,6 +30,18 @@ function currentTarget(prefix) {
 	}
 }
 
+/** Every symlink below `directory`, as a path relative to it — the release must not contain any. */
+function symlinks(directory, prefix = "") {
+	const found = [];
+	for (const entry of readdirSync(directory, { withFileTypes: true })) {
+		const relative = join(prefix, entry.name);
+		const path = join(directory, entry.name);
+		if (entry.isSymbolicLink()) found.push(relative);
+		else if (entry.isDirectory()) found.push(...symlinks(path, relative));
+	}
+	return found;
+}
+
 function versions(prefix) {
 	return readdirSync(join(prefix, "releases"), { withFileTypes: true })
 		.filter((entry) => entry.isDirectory())
@@ -66,7 +78,7 @@ test("install writes releases/<version>, switches current and records the applie
 		"dashboard/node_modules/node-pty/build/Release/pty.node",
 		"frontend/dist/index.html",
 		"dashboard/package.json",
-		"extensions/pi-tsien-fixture-a/src/index.ts",
+		"extensions/packages/pi-tsien-fixture-a/src/index.ts",
 		"manifest.json",
 		"install.json",
 	]) {
@@ -84,14 +96,53 @@ test("install writes releases/<version>, switches current and records the applie
 	assert.ok(existsSync(installedIndex), "the SPA entry point is installed where the bundle serves it from");
 	const indexHtml = readFileSync(installedIndex, "utf8");
 	assert.match(indexHtml, /<div id="root"|<script/, "the installed index.html is the SPA shell, not an empty placeholder");
-	assert.equal(existsSync(join(release, "extensions", "pi-tsien-fixture-a", "test")), false, "extension tests are not installed");
-	assert.equal(existsSync(join(release, "node_modules")), false, "dependency trees are not copied");
+	assert.equal(
+		existsSync(join(release, "extensions", "packages", "pi-tsien-fixture-a", "test")),
+		false,
+		"extension tests are not installed",
+	);
+
+	// The release is self-sufficient: third-party and shared packages are resolved into a flat
+	// `node_modules` at the release root, the extension root keeps its `packages/` level (what the
+	// dashboard's `config.ts` resolves) and cross-extension imports resolve through
+	// `extensions/node_modules`.
+	assert.ok(existsSync(join(release, "node_modules")), "dependency trees are copied into the release");
+	assert.ok(existsSync(join(release, "node_modules", "jiti", "package.json")), "jiti is installed with the release");
+	assert.ok(
+		existsSync(join(release, "node_modules", "fixture-leaf", "package.json")),
+		"a hoisted-only dependency (not under any package's own node_modules) is resolved too",
+	);
+	assert.equal(existsSync(join(release, "node_modules", "jiti", "test")), false, "dependency tests are not installed");
+	assert.equal(existsSync(join(release, "node_modules", "jiti", "docs")), false, "dependency docs are not installed");
+	assert.ok(
+		existsSync(join(release, "extensions", "node_modules", "pi-tsien-fixture-a", "src", "index.ts")),
+		"extension cross-imports resolve from <release>/extensions/node_modules",
+	);
+	assert.ok(
+		existsSync(join(release, "extensions", "extensions", "supervisor", "index.ts")),
+		"the supervisor extension ships under extensions/extensions",
+	);
+
+	for (const link of symlinks(join(release))) {
+		assert.fail(`the release must contain real files, not symlinks: ${link}`);
+	}
+
 	const install = JSON.parse(readFileSync(join(release, "install.json"), "utf8"));
 	assert.equal(install.kind, "pitsien-install-state");
 	assert.equal(install.manifestVerified, true);
 	assert.match(install.treeSha256, /^[0-9a-f]{64}$/);
 	assert.match(install.buildTreeSha256, /^[0-9a-f]{64}$/);
 	assert.deepEqual(install.bin, ["bin/pi", "bin/pitsien", "bin/pitsien-dashboard"], "install.json records the entry points it created");
+	assert.ok(Array.isArray(install.resolvedDependencies) && install.resolvedDependencies.length > 0, "install.json records the resolved dependency closure");
+	assert.ok(install.depsBytes > 0, "install.json records the bytes the dependency closure costs");
+	for (const dependency of install.resolvedDependencies) {
+		assert.equal(typeof dependency.name, "string");
+		assert.equal(typeof dependency.version, "string");
+	}
+	assert.ok(
+		readFileSync(join(release, "bin", "pi"), "utf8").includes("PI_TSIEN_EXTENSION_ROOT"),
+		"bin/pi exports PI_TSIEN_EXTENSION_ROOT so extensions resolve inside the release",
+	);
 
 	// A release without an entry point is not installable in practice: the user must be able to run `pi`.
 	for (const name of ["pi", "pitsien"]) {

@@ -25,6 +25,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { isolatedGitEnv, runGit } from "../test/git-isolation.mjs";
+import { DEPENDENCY_ROOTS } from "./deps.mjs";
 
 const releaseDirectory = fileURLToPath(new URL(".", import.meta.url));
 const repositoryRoot = dirname(dirname(releaseDirectory));
@@ -48,6 +49,38 @@ function writeJson(path, value) {
 /** The lockfile the fixture checkout carries; any change to it must invalidate a manifest. */
 function lockfileFor(version) {
 	return { name: "pitsien-fixture", version, lockfileVersion: 3, requires: true, packages: {} };
+}
+
+/** Version recorded for every fixture dependency package, so an assertion can name it. */
+export const FIXTURE_DEPENDENCY_VERSION = "99.0.0";
+
+/**
+ * The dependency closure the installer resolves (`deps.mjs`) has to exist in any installable checkout:
+ * every root package, plus one dependency that only the flat search root provides, plus the directories
+ * the closure must skip. Stand-ins are enough — the closure walk reads `package.json` and the copy is
+ * byte-wise — and they keep the release tests from needing a real `npm ci`.
+ */
+function writeFixtureDependencies(repoRoot) {
+	const projectModules = join(repoRoot, "extensions", "node_modules");
+	for (const root of DEPENDENCY_ROOTS) {
+		const directory = join(projectModules, root.name);
+		writeJson(join(directory, "package.json"), {
+			name: root.name,
+			version: FIXTURE_DEPENDENCY_VERSION,
+			dependencies: { "fixture-leaf": "^1.0.0" },
+		});
+		write(join(directory, "index.js"), `module.exports = ${JSON.stringify(root.name)};\n`);
+		// Directories the closure must not install: no release runs a dependency's tests or docs.
+		write(join(directory, "test", "index.test.js"), "throw new Error('not installed');\n");
+		write(join(directory, "docs", "guide.md"), "# not installed\n");
+	}
+	// A dependency of a dependency, present only in the flat root: the "package-local first, root
+	// fallback" rule has to find it, and the installed tree has to carry it.
+	writeJson(join(projectModules, "fixture-leaf", "package.json"), {
+		name: "fixture-leaf",
+		version: FIXTURE_DEPENDENCY_VERSION,
+	});
+	write(join(projectModules, "fixture-leaf", "index.js"), "module.exports = 1;\n");
 }
 
 /**
@@ -88,6 +121,12 @@ export function buildReleaseFixture(t, { versions = ["1.0.0"], extensions } = {}
 	write(join(repoRoot, "packages", "coding-agent", "dist", "bundle", "cli.js"), "export const version = \"1.7.0-tsien.1\";\n");
 	write(join(repoRoot, "packages", "coding-agent", "dist", "index.js"), "export {};\n");
 	write(join(repoRoot, "packages", "coding-agent", "docs", "index.md"), "# Fixture documentation\n");
+	// The extension project the release copies beside its packages: the supervisor extension the
+	// dashboard loads, vendored sources and the configuration a secret-guard extension reads.
+	write(join(repoRoot, "extensions", "extensions", "supervisor", "index.ts"), "export default () => {};\n");
+	write(join(repoRoot, "extensions", "vendor", "pi-web-tools", "VENDORED.md"), "# vendored\n");
+	writeJson(join(repoRoot, "extensions", "config", "extensions.standalone.json"), { version: 1, packages: [] });
+	writeFixtureDependencies(repoRoot);
 	// The release copies the dashboard's self-host bundle (not the `tsc` output): one ESM file with
 	// every dependency inlined except node-pty, whose native binding travels beside it.
 	write(join(repoRoot, "apps", "dashboard", "dist-selfhost", "server.mjs"), `console.log("fixture dashboard");\n`);
