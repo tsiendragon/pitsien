@@ -9,7 +9,7 @@
  * namespaced sessions.
  */
 import { execFileSync, execSync } from 'child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { agentDir } from './env-file.js'
 
@@ -73,6 +73,8 @@ export interface CreateTmuxSessionOptions {
   /** Extra names to carry over from this process's environment (see
    *  `panePassthroughEnv`). Pass `[]` to skip. */
   passthroughEnv?: readonly string[]
+  /** Override the "is a tmux server already running?" probe (used by tests). */
+  serverRunning?: () => boolean
 }
 
 /**
@@ -158,11 +160,135 @@ function defaultRunner(argv: string[]): string {
   return execFileSync('tmux', argv, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] })
 }
 
+/** systemd scope unit that owns a dashboard-launched tmux server. */
+export const TMUX_SCOPE_UNIT = 'tmux-pi-live'
+
+export interface ServerCgroupRisk {
+  /** cgroup v2 path of this process ('' when unreadable). */
+  cgroup: string
+  /** True when this process lives in a systemd `.service` cgroup. */
+  inServiceCgroup: boolean
+  /** True when a tmux server already answers on the default socket. */
+  serverRunning: boolean
+  /**
+   * True when stopping/restarting the surrounding unit would take the tmux
+   * server (and therefore every `pi` pane) down with it.
+   */
+  atRisk: boolean
+}
+
+/**
+ * Detect whether the tmux server this process talks to shares a systemd
+ * `.service` cgroup with the dashboard.
+ *
+ * Why this matters: `pi-dashboard.service` runs with `KillMode=control-group`,
+ * so a restart kills **every** process left in its cgroup. tmux 3.6 migrates
+ * each pane into its own `tmux-spawn-*.scope`, so panes themselves are safe —
+ * but the tmux *server* stays in the cgroup it was started from. A server
+ * started by the dashboard therefore dies with the dashboard and takes all
+ * panes with it. `createTmuxSession` avoids this by creating new servers inside
+ * `systemd-run --user --scope --unit=tmux-pi-live`.
+ */
+export function serverCgroupRisk(
+  readCgroup: () => string = () => readFileSync('/proc/self/cgroup', 'utf-8'),
+  serverRunning: () => boolean = tmuxServerRunning,
+): ServerCgroupRisk {
+  let raw = ''
+  try {
+    raw = readCgroup()
+  } catch {
+    raw = '' // no /proc (non-Linux) — nothing to protect against
+  }
+  const cgroup =
+    raw
+      .split('\n')
+      .map(line => line.trim())
+      .find(line => line.startsWith('0::'))
+      ?.slice(3) ?? ''
+  // Only the *innermost* cgroup counts: a scope nested under a service cgroup
+  // (e.g. `.../tmux-pi-live.scope`) is not killed by the service's KillMode.
+  const leaf = cgroup.split('/').filter(Boolean).pop() ?? ''
+  const inServiceCgroup = leaf.endsWith('.service')
+  const running = serverRunning()
+  return { cgroup, inServiceCgroup, serverRunning: running, atRisk: inServiceCgroup && running }
+}
+
+/** True when a tmux server is already answering on the default socket. */
+export function tmuxServerRunning(): boolean {
+  try {
+    execFileSync('tmux', ['list-sessions'], { stdio: ['ignore', 'ignore', 'ignore'] })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * `PI_TMUX_SCOPE` escape hatch: unset/`auto` = prefer a scope, `1` = require it
+ * (fail loudly), `0` = always use the legacy same-cgroup path.
+ */
+function tmuxScopeMode(): 'auto' | 'required' | 'off' {
+  const value = (process.env.PI_TMUX_SCOPE ?? '').trim().toLowerCase()
+  if (value === '0' || value === 'false' || value === 'off' || value === 'no') return 'off'
+  if (value === '1' || value === 'true' || value === 'on' || value === 'yes' || value === 'require') return 'required'
+  return 'auto'
+}
+
+/**
+ * Environment for the `systemd-run --user` call.
+ *
+ * A systemd `Type=simple` unit does not inherit `XDG_RUNTIME_DIR` (the dashboard
+ * unit does not set it), and without it `systemd-run --user` refuses to talk to
+ * the user manager ("$DBUS_SESSION_BUS_ADDRESS and $XDG_RUNTIME_DIR not defined").
+ * Deriving the well-known per-uid path keeps the scope path usable from inside
+ * the unit instead of always degrading to the same-cgroup fallback.
+ */
+function scopeEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env }
+  if (env.XDG_RUNTIME_DIR) return env
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined
+  if (uid === undefined) return env
+  const candidate = `/run/user/${uid}`
+  try {
+    if (statSync(candidate).isDirectory()) env.XDG_RUNTIME_DIR = candidate
+  } catch {
+    // No runtime dir for this user: let systemd-run fail and the caller fall back.
+  }
+  return env
+}
+
+/**
+ * Start the tmux server outside the dashboard's cgroup.
+ *
+ * `systemd-run --user --scope` moves the calling process into a fresh transient
+ * scope (`/user.slice/.../app.slice/tmux-pi-live.scope`) whose lifetime is not
+ * tied to `pi-dashboard.service`, so the server survives a dashboard restart.
+ * Returns `{ ok: false }` when the scope cannot be used (non-Linux, no user
+ * manager, `systemd-run` missing), letting the caller fall back.
+ */
+function startTmuxInScope(argv: readonly string[]): { ok: boolean; reason?: string } {
+  if (process.platform !== 'linux') return { ok: false, reason: `unsupported platform ${process.platform}` }
+  try {
+    execFileSync('systemd-run', ['--user', '--scope', `--unit=${TMUX_SCOPE_UNIT}`, '-q', 'tmux', ...argv], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env: scopeEnv(),
+    })
+    return { ok: true }
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException & { stderr?: Buffer | string }
+    const stderr = err.stderr ? err.stderr.toString().trim() : ''
+    return { ok: false, reason: stderr || err.message }
+  }
+}
+
 /** Create (if absent) a detached tmux session and return its full name. */
 export function createTmuxSession(name: string, options: CreateTmuxSessionOptions = {}): string {
   const fullName = sanitizeTmuxSession(name)
   if (hasTmuxSession(fullName)) return fullName
   ensureUpdateEnvironment(options.passthroughEnv ?? panePassthroughEnv())
+  // Only a *new* server needs the scope wrapper; a running one keeps the cgroup
+  // it was started in (which the check below already made safe).
+  const needsServer = !(options.serverRunning ?? tmuxServerRunning)()
   const argv = ['new-session', '-d', '-s', fullName]
   if (options.cwd) argv.push('-c', options.cwd)
   // Always pin the pane's runtime flags: when the dashboard happens to start the
@@ -174,6 +300,19 @@ export function createTmuxSession(name: string, options: CreateTmuxSessionOption
   // them to the pane verbatim, so titles with spaces need no quoting and never
   // become a shell command.
   argv.push(options.command ?? resolvePiBin(), ...(options.args ? [...options.args] : []))
+
+  const mode = tmuxScopeMode()
+  if (needsServer && mode !== 'off') {
+    const scoped = startTmuxInScope(argv)
+    if (scoped.ok) return fullName
+    if (mode === 'required') {
+      throw new Error(`PI_TMUX_SCOPE=1 but systemd-run scope failed: ${scoped.reason ?? 'unknown error'}`)
+    }
+    console.warn(
+      `[tmux] systemd-run scope unavailable (${scoped.reason ?? 'unknown error'}): tmux server 与 dashboard 同 cgroup，` +
+        '重启 dashboard 会终止所有 pi session（PI_TMUX_SCOPE=0 可显式选择旧路径）',
+    )
+  }
   execFileSync('tmux', argv, { stdio: ['ignore', 'ignore', 'pipe'] })
   return fullName
 }

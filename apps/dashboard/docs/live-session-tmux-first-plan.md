@@ -188,3 +188,42 @@ tmux 默认项保留，密钥未出现在任何进程 argv。
 
 pane 进程环境核对：`HF_TOKEN`/`AZURE_OPENAI_API_KEY` 缺失（被 `env -u` 移除）、`DASHSCOPE_API_KEY`/`AZURE_GPT4O_API_KEY` 到位。
 （对比修前的 dashboard pane：134 个模型，多 huggingface 75 + azure-openai-responses 39。）
+## 后续修补 4（tmux server 必须脱离 dashboard cgroup）
+
+**现象**：`systemctl stop/restart pi-dashboard` 会把所有 live session 一起干掉（pane 随 server 死）。
+
+**根因（实测）**：
+
+- `pi-dashboard.service` 是 `Type=simple` + `KillMode=control-group`，cgroup 为 `/system.slice/pi-dashboard.service`；
+- tmux 3.6 会把每个 **pane** 迁到独立的 `tmux-spawn-*.scope`（即使没有 DBus 也如此），所以 pane 本身从不在 dashboard cgroup；
+- 但 **tmux server** 会停在启动它的那个 cgroup。server 由 dashboard 拉起时，server 就在 pi-dashboard.service 里，
+  重启时被 control-group 杀掉，server 一死所有 pane 跟着死。
+- `KillMode=mixed`、独立 unit + `RemainAfterExit` 都救不了 server（实测全被杀）。
+
+**方案**：新建 server 时用 `systemd-run --user --scope --unit=tmux-pi-live -q tmux new-session ...` 启动，
+让 server 落在 `/user.slice/.../app.slice/tmux-pi-live.scope`，与 `pi-dashboard.service` 无生命周期关系。
+实测 dashboard 重启后 server 存活（`SURVIVED`）。已有 server 时**不做任何** server 启动动作（它的 cgroup 早已固定）。
+
+**失败时的行为**（`backend/tmux-sessions.ts`）：
+
+| 情况 | 行为 |
+|---|---|
+| scope 创建成功 | 只用 scope 里的 tmux 起会话 |
+| 非 Linux / 无 user manager / `systemd-run` 失败 | `console.warn` 明确提示「tmux server 与 dashboard 同 cgroup，重启 dashboard 会终止所有 pi session」，回退到直接 `execFileSync('tmux', ...)`（旧路径，功能不受影响） |
+| `PI_TMUX_SCOPE=0` | 强制旧路径，不尝试 `systemd-run`，不告警 |
+| `PI_TMUX_SCOPE=1` | 强制要求 scope，`systemd-run` 失败即抛错（不静默降级） |
+
+`serverCgroupRisk()` 可用于自检：读 `/proc/self/cgroup` 判断本进程是否在 `.service` cgroup 里、
+并探测 server 是否已在跑（`tmux list-sessions` 成功即算在跑），返回 `{ cgroup, inServiceCgroup, serverRunning, atRisk }`。
+
+**如何验证**：
+
+```bash
+# 1) scope 是否存在、是否 active
+systemctl --user list-units 'tmux-pi-live*' --all
+
+# 2) server 进程的 cgroup（应为 .../app.slice/tmux-pi-live.scope）
+pid=$(tmux display-message -p '#{pid}'); cat /proc/$pid/cgroup
+
+# 3) 反例：直接由 dashboard 起 server 时，server 落在 /system.slice/pi-dashboard.service
+```
