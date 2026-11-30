@@ -6,7 +6,8 @@
  * one release directory contains — because that is what an operator and `pitsien doctor` see.
  */
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -66,6 +67,51 @@ test("install writes releases/<version>, switches current and records the applie
 	assert.equal(install.manifestVerified, true);
 	assert.match(install.treeSha256, /^[0-9a-f]{64}$/);
 	assert.match(install.buildTreeSha256, /^[0-9a-f]{64}$/);
+	assert.deepEqual(install.bin, ["bin/pi", "bin/pitsien"], "install.json records the entry points it created");
+
+	// A release without an entry point is not installable in practice: the user must be able to run `pi`.
+	for (const name of ["pi", "pitsien"]) {
+		const entry = join(release, "bin", name);
+		assert.ok(existsSync(entry), `missing bin/${name}`);
+		const mode = statSync(entry).mode;
+		assert.equal((mode & 0o111) !== 0, true, `bin/${name} is not executable (mode ${(mode & 0o777).toString(8)})`);
+		const script = readFileSync(entry, "utf8");
+		assert.equal(script.startsWith("#!/bin/sh\n"), true, "bin/" + name + " needs a POSIX shebang");
+		assert.match(script, /exec node \"\$release\/runtime\/dist\/bundle\/cli\.js\" \"\$@\"/);
+		assert.doesNotMatch(script, /\/home\/|\/Users\//, "the wrapper must not hardcode an absolute home path");
+		assert.doesNotMatch(script, /\/usr\/bin\/node|\/bin\/node/, "node comes from PATH, never from an absolute path");
+		assert.match(script, /\$0/, "the release directory is resolved from $0");
+	}
+
+	// The prefix entry point is a relative link through current/, so it follows a switch and a rollback.
+	const linked = join(fixture.prefix, "bin", "pi");
+	assert.ok(existsSync(linked), "prefix/bin/pi is the command to put on PATH");
+	assert.equal(readlinkSync(linked), "../current/bin/pi");
+	assert.equal(fixture.readJson("prefix/stack.json").bin.includes("bin/pi"), true);
+});
+
+test("the installed bin/pi runs the installed runtime and reports its version", (t) => {
+	const fixture = buildReleaseFixture(t);
+	assert.equal(fixture.install([]).status, 0);
+	// The fixture's runtime bundle is not a real CLI, so the wrapper is exercised with a stub `node`
+	// on PATH: it proves the wrapper resolves its own directory, passes "$@" and execs `node`.
+	const stub = join(fixture.sandbox, "stub-bin");
+	mkdirSync(stub, { recursive: true });
+	const argvLog = join(fixture.sandbox, "node-argv.txt");
+	writeFileSync(
+		join(stub, "node"),
+		`#!/bin/sh\nprintf '%s\\n' "$0" "$@" > ${argvLog}\nexit 0\n`,
+		{ mode: 0o755 },
+	);
+	const run = spawnSync(join(fixture.prefix, "bin", "pi"), ["--version", "--flag"], {
+		encoding: "utf8",
+		env: { ...process.env, PATH: `${stub}:${process.env.PATH}` },
+	});
+	assert.equal(run.status, 0, run.stderr);
+	const argv = readFileSync(argvLog, "utf8").split("\n");
+	assert.match(argv[0], /\/node$/, "the wrapper execs node (resolved from PATH, not an absolute path)");
+	assert.equal(argv[1], join(fixture.prefix, "releases", "1.0.0", "runtime", "dist", "bundle", "cli.js"));
+	assert.deepEqual(argv.slice(2, 4), ["--version", "--flag"], "arguments are passed through unchanged");
 });
 
 test("a second version upgrades current and keeps the previous one for rollback", (t) => {

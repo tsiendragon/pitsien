@@ -44,6 +44,7 @@
  */
 import { createHash } from "node:crypto";
 import {
+	chmodSync,
 	cpSync,
 	existsSync,
 	mkdirSync,
@@ -59,14 +60,22 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CURRENT_LINK, INSTALL_STATE_FILE, SHARED_DIRECTORY, describeInstalledTree } from "./install-layout.mjs";
-import { DEFAULT_REPO_ROOT, currentPlatform, manifestPath, sha256File, validateManifestSchema, verifyManifestContent } from "./manifest.mjs";
+import { CURRENT_LINK, INSTALL_STATE_FILE, SHARED_DIRECTORY, binEntries, binScript, describeInstalledTree } from "./install-layout.mjs";
+import { DEFAULT_REPO_ROOT, currentPlatform, manifestPath, readProductVersion, sha256File, validateManifestSchema, verifyManifestContent } from "./manifest.mjs";
 
 /** Default install root from the design (§14.1). */
 export const DEFAULT_PREFIX = join(homedir(), "pi-stack", "pitsien");
 
 /** File holding the applied selection, relative to the install prefix. */
 export const STATE_FILE = "stack.json";
+
+/**
+ * Directory at the prefix that holds the entry points a user puts on `PATH`, relative to the prefix.
+ *
+ * Each entry is a relative symlink into `current/bin/`, so it keeps working across a switch and a
+ * rollback without being rewritten, and a copied or moved prefix still resolves.
+ */
+export const PREFIX_BIN_DIRECTORY = "bin";
 
 class UsageError extends Error {}
 
@@ -278,7 +287,7 @@ export function switchCurrent(prefix, version) {
 /* --------------------------------------------------------------------------------------------- */
 
 function checkoutVersion(repoRoot) {
-	return JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
+	return readProductVersion(repoRoot);
 }
 
 /** The manifest to install: the explicit one, else the registry entry for the checkout's version. */
@@ -312,13 +321,32 @@ function stageRelease({ prefix, version, repoRoot, layout, state, manifestPath: 
 	try {
 		mkdirSync(staging, { recursive: true });
 		copyEntries(repoRoot, layout.files, staging);
+		const bin = writeBinEntries(staging, layout.bin);
 		cpSync(manifestFile, join(staging, "manifest.json"), { dereference: true });
-		writeFileSync(join(staging, INSTALL_STATE_FILE), `${JSON.stringify(state, null, 2)}\n`, "utf8");
+		writeFileSync(join(staging, INSTALL_STATE_FILE), `${JSON.stringify({ ...state, bin }, null, 2)}\n`, "utf8");
 		return staging;
 	} catch (error) {
 		rmSync(staging, { recursive: true, force: true });
 		throw error;
 	}
+}
+
+/**
+ * Writes one `bin/` wrapper per entry point into a staged release and returns their relative paths.
+ *
+ * The wrappers are generated, not copied: their content is the same for every release (it is derived
+ * from `$0` at run time), so the only per-release fact is which scripts exist. Mode 0o755 makes them
+ * executable for the owner, the group and others, like any installed command.
+ */
+function writeBinEntries(releaseDirectory, entries) {
+	const directory = join(releaseDirectory, PREFIX_BIN_DIRECTORY);
+	mkdirSync(directory, { recursive: true });
+	for (const entry of entries) {
+		const target = join(directory, entry.name);
+		writeFileSync(target, binScript(entry.target), { encoding: "utf8", mode: 0o755 });
+		chmodSync(target, 0o755);
+	}
+	return entries.map((entry) => `${PREFIX_BIN_DIRECTORY}/${entry.name}`).sort();
 }
 
 function copyEntries(repoRoot, files, destination) {
@@ -430,15 +458,18 @@ function installVersion(options) {
 	recordTreeDigest(join(existing, INSTALL_STATE_FILE), treeSha256);
 
 	let switched;
+	let entryPoints;
 	if (options.switch !== false) {
 		switched = switchCurrent(options.prefix, version);
 		mkdirSync(join(options.prefix, SHARED_DIRECTORY), { recursive: true });
+		entryPoints = linkEntryPoints(options.prefix, version);
 		writeState(options.prefix, {
 			kind: "pitsien-stack-state",
 			stateVersion: 1,
 			applied: version,
 			previous: switched.previous,
 			manifest: basename(manifestFile),
+			bin: entryPoints,
 			updatedAt: new Date().toISOString(),
 		});
 	}
@@ -450,6 +481,7 @@ function installVersion(options) {
 		manifest: basename(manifestFile),
 		previous: switched?.previous ?? current,
 		switched: switched !== undefined,
+		bin: entryPoints ?? [],
 		treeSha256,
 		verified,
 	};
@@ -458,6 +490,50 @@ function installVersion(options) {
 function recordTreeDigest(stateFile, treeSha256) {
 	const state = JSON.parse(readFileSync(stateFile, "utf8"));
 	writeFileSync(stateFile, `${JSON.stringify({ ...state, treeSha256 }, null, 2)}\n`, "utf8");
+}
+
+/**
+ * Entry point names of one installed release: what its `install.json` records, or — for a release
+ * produced before `bin/` existed — the names this installer generates.
+ */
+function releaseBinNames(prefix, version) {
+	const recorded = readInstallState(prefix, version)?.bin;
+	if (Array.isArray(recorded) && recorded.length > 0) {
+		return recorded.map((path) => basename(String(path))).sort();
+	}
+	return binEntries().map((entry) => entry.name).sort();
+}
+
+/**
+ * Points `<prefix>/bin/<name>` at `../current/bin/<name>` for every entry point of the release.
+ *
+ * A link through `current` (not through `releases/<version>`) is what makes an entry point survive a
+ * switch and a rollback without being rewritten, and the relative target keeps a copied or moved
+ * prefix working. Each link is created under a fresh name and `rename`d over the old one, so a link is
+ * never absent. Links this installer did not create (a user's own script in `bin/`) are left alone.
+ */
+export function linkEntryPoints(prefix, version) {
+	const directory = join(prefix, PREFIX_BIN_DIRECTORY);
+	mkdirSync(directory, { recursive: true });
+	const names = releaseBinNames(prefix, version);
+	const linked = [];
+	for (const name of names) {
+		const link = join(directory, name);
+		const target = join("..", CURRENT_LINK, PREFIX_BIN_DIRECTORY, name);
+		const staging = join(directory, `.${name}-${String(process.pid)}-${String(Date.now())}`);
+		rmSync(staging, { force: true });
+		symlinkSync(target, staging);
+		renameSync(staging, link);
+		linked.push(`${PREFIX_BIN_DIRECTORY}/${name}`);
+	}
+	for (const entry of readdirSync(directory, { withFileTypes: true })) {
+		if (!entry.isSymbolicLink() || linked.includes(`${PREFIX_BIN_DIRECTORY}/${entry.name}`)) continue;
+		const target = readlinkSync(join(directory, entry.name));
+		if (target.startsWith(join("..", CURRENT_LINK, PREFIX_BIN_DIRECTORY))) {
+			rmSync(join(directory, entry.name), { force: true });
+		}
+	}
+	return linked.sort();
 }
 
 /* --------------------------------------------------------------------------------------------- */
@@ -495,15 +571,17 @@ function rollback(options) {
 		};
 	}
 	switchCurrent(options.prefix, target);
+	const entryPoints = linkEntryPoints(options.prefix, target);
 	writeState(options.prefix, {
 		kind: "pitsien-stack-state",
 		stateVersion: 1,
 		applied: target,
 		previous: current,
+		bin: entryPoints,
 		rollbackSource: source,
 		updatedAt: new Date().toISOString(),
 	});
-	return { status: "rolled-back", version: target, previous: current, source, prefix: options.prefix };
+	return { status: "rolled-back", version: target, previous: current, source, prefix: options.prefix, bin: entryPoints };
 }
 
 /**
@@ -552,11 +630,13 @@ function describeOutcome(outcome) {
 			outcome.switched === true
 				? `; current -> releases/${outcome.version}${outcome.previous ? ` (was ${outcome.previous})` : ""}`
 				: "; current unchanged (--no-switch)";
-		return `installed ${outcome.version} into ${join(outcome.prefix, "releases", outcome.version)}${switchNote}`;
+		const binNote = outcome.bin?.length > 0 ? `; ${join(outcome.prefix, "bin", "pi")} runs it` : "";
+		return `installed ${outcome.version} into ${join(outcome.prefix, "releases", outcome.version)}${switchNote}${binNote}`;
 	}
 	if (outcome.status === "rolled-back") {
 		return (
-			`rolled back ${outcome.previous} -> ${outcome.version} (current -> releases/${outcome.version})\n` +
+			`rolled back ${outcome.previous} -> ${outcome.version} (current -> releases/${outcome.version}; ` +
+			`${join(outcome.prefix, "bin", "pi")} follows)\n` +
 			`re-apply with: node scripts/release/install.mjs --prefix ${outcome.prefix}`
 		);
 	}

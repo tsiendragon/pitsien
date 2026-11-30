@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "product": "1.7.0-tsien.1",
+  "officialPiBase": {
+    "tag": "v1.7.0",
+    "commit": "b9aae35961ad04dac4eba04fd64e66678efe9d12"
+  },
+  "runtime": "1.7.0-tsien.1",
+  "dashboard": "1.0.0",
+  "extensions": {
+    "pi-tsien-auto-compact": "0.1.1",
+    "pi-tsien-capability": "0.1.2",
+    "pi-tsien-code-mode": "0.1.2",
+    "pi-tsien-compact-continue": "0.1.0",
+    "pi-tsien-context-powerline": "0.1.0",
+    "pi-tsien-context-slim": "0.1.0",
+    "pi-tsien-default-system-prompt": "0.1.0",
+    "pi-tsien-git-graph": "0.1.0",
+    "pi-tsien-goal": "0.1.2",
+    "pi-tsien-heartbeat": "0.1.0",
+    "pi-tsien-live-session": "0.1.1",
+    "pi-tsien-memory": "0.1.0",
+    "pi-tsien-metrics-sidebar": "0.1.0",
+    "pi-tsien-observation-pack": "0.1.0",
+    "pi-tsien-prompt-inspector": "0.1.0",
+    "pi-tsien-rtk-fork": "0.1.0",
+    "pi-tsien-running-commands": "0.1.0",
+    "pi-tsien-schedule": "0.1.0",
+    "pi-tsien-secret-guard": "0.1.0",
+    "pi-tsien-session-aliases": "0.1.0",
+    "pi-tsien-session-ui-fork": "0.1.0",
+    "pi-tsien-shared": "0.1.1",
+    "pi-tsien-side-chat": "0.1.2",
+    "pi-tsien-sidebar": "0.1.0",
+    "pi-tsien-subagent-workbench": "0.1.0",
+    "pi-tsien-thinking-level": "0.1.0",
+    "pi-tsien-trajectory-recorder": "0.1.0",
+    "pi-tsien-usage-analytics": "0.1.0",
+    "pi-tsien-web-tools": "0.1.0"
+  },
+  "protocol": "0.1.0",
+  "node": "22.22.1",
+  "packageManager": "npm@9.2.0",
+  "lockfileSha256": "03caa05bd98499cf93e434df3a515cf83d5af33458a3277f6192a51883130e38",
+  "platforms": [
+    "linux-x64"
+  ]
+}

@@ -11,24 +11,30 @@
  *
  * Responsibility split:
  *
- *   generate (`--version`, default: the root `package.json` version`)  writes the file;
- *   validate (`--check`, default target: the whole registry)           only reads.
+ *   generate (`--version`, default: the published packages' lockstep version) writes the file;
+ *   validate (`--check`, default target: the whole registry)                   only reads.
  *
  * The generator refuses to replace an existing manifest with different content unless `--force`
  * is given, because a manifest is immutable once its tag exists (§5.2). Regenerating *before* the
  * tag is allowed and is what `npm run release:manifest` does when the locked combination changes.
  *
+ * The product version is the lockstep version the published `packages/*` workspaces are released at
+ * (`readProductVersion`), not the root `package.json` version: the root is a private workspace root
+ * whose version is a repository placeholder, while §5.2 makes `product` the version in the file name
+ * and in the `pitsien-v<version>` tag. Deriving it from the root produced a manifest for a version
+ * that no checkout, install or tag would ever carry.
+ *
  * Validation has two levels. Schema validation (fields, types, filename/version agreement, no
  * unknown fields) runs for every manifest in the registry. Content verification (the lockfile
  * digest and the component version combination) can only be done against the checkout that holds
- * those files, so the registry check runs it for the manifest whose version equals the current
- * root `package.json` version; a historical manifest is schema-checked only.
+ * those files, so the registry check runs it for the manifest whose version equals the checkout's
+ * product version; a historical manifest is schema-checked only.
  *
  * Secrets: this script reads `package.json`, `package-lock.json`, the manifest and `git`. It never
  * opens an env file or a key file, and never prints environment values.
  *
  * Usage:
- *   node scripts/release/manifest.mjs                     # write releases/pitsien-v<root version>.json
+ *   node scripts/release/manifest.mjs                     # write releases/pitsien-v<product version>.json
  *   node scripts/release/manifest.mjs --version 1.0.0      # write the manifest for another version
  *   node scripts/release/manifest.mjs --force              # replace an existing manifest
  *   node scripts/release/manifest.mjs --check              # validate the whole registry, read only
@@ -36,7 +42,7 @@
  *   node scripts/release/manifest.mjs --json               # one JSON report on stdout
  *
  * Options:
- *   --version <semver>       Product version to write (default: root package.json version)
+ *   --version <semver>       Product version to write (default: published packages' lockstep version)
  *   --repo-root <path>       Checkout to read (default: this script's repository)
  *   --upstream-ref <ref>     Ref that names the official Pi base (default: official_pi)
  *   --upstream-tag <tag>     Upstream tag to record (default: git describe on the ref)
@@ -57,6 +63,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { execNpmSync } from "../npm-command.mjs";
+import { getPublicWorkspacePackages } from "../release-packages.mjs";
 
 /** The schema version this generator writes and this validator accepts. */
 export const MANIFEST_SCHEMA_VERSION = 1;
@@ -118,6 +125,36 @@ function readPackageJson(directory) {
 }
 
 /**
+ * The product version: the lockstep version of the published `packages/*` workspaces.
+ *
+ * `npm run version:patch|minor|major` moves every published package together (`sync-versions.js`
+ * enforces that), so that one version — not the root `package.json` version, which is a private
+ * workspace placeholder — is the version this checkout ships and the one the release tag carries.
+ * A checkout whose published packages disagree has no single product version; that is reported
+ * instead of silently picking one.
+ */
+export function readProductVersion(repoRoot) {
+	const directory = join(repoRoot, "packages");
+	if (!existsSync(directory)) {
+		throw new Error(`${directory} does not exist; the product version comes from the published packages`);
+	}
+	const packages = getPublicWorkspacePackages(directory);
+	if (packages.length === 0) throw new Error(`no published package in ${directory}; cannot derive a product version`);
+	const versions = new Set(packages.map((pkg) => pkg.version));
+	if (versions.size > 1) {
+		throw new Error(
+			`published packages are not in lockstep (${packages.map((pkg) => `${pkg.name}@${pkg.version}`).join(", ")}); ` +
+				"run 'npm run version:patch|minor|major' to bring them back to one version",
+		);
+	}
+	const [version] = [...versions];
+	if (typeof version !== "string" || !SCHEMA_VERSION_PATTERN.test(version)) {
+		throw new Error(`the lockstep package version ${JSON.stringify(version)} is not a SemVer version`);
+	}
+	return version;
+}
+
+/**
  * The versions of every component the manifest records, read from the checkout's own package.json
  * files. This is the "combination" the validator compares a manifest against.
  */
@@ -136,7 +173,7 @@ export function readProductVersions(repoRoot) {
 	const sorted = {};
 	for (const name of Object.keys(extensions).sort()) sorted[name] = extensions[name];
 	return {
-		product: readPackageJson(repoRoot).version,
+		product: readProductVersion(repoRoot),
 		runtime: readPackageJson(join(repoRoot, "packages", "coding-agent")).version,
 		dashboard: readPackageJson(join(repoRoot, "apps", "dashboard")).version,
 		protocol: readPackageJson(join(repoRoot, "packages", "tsien-protocol")).version,
@@ -514,7 +551,7 @@ function printHelp() {
 Generates or validates releases/pitsien-v<version>.json (the immutable product manifest).
 
 Options:
-  --version <semver>       Product version to write (default: root package.json version)
+  --version <semver>       Write this product version (default: published packages' lockstep version)
   --repo-root <path>       Checkout to read (default: this script's repository)
   --upstream-ref <ref>     Ref naming the official Pi base (default: official_pi)
   --upstream-tag <tag>     Upstream tag to record (default: git describe on the ref)

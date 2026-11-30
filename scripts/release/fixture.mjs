@@ -19,7 +19,7 @@
  * fixture registry is validated against the schema document that ships.
  */
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,6 +76,7 @@ export function buildReleaseFixture(t, { versions = ["1.0.0"], extensions } = {}
 	writeJson(join(repoRoot, "packages", "tsien-protocol", "package.json"), {
 		name: "@earendil-works/pi-tsien-protocol",
 		version: "0.1.0",
+		private: true,
 	});
 	for (const [name, version] of Object.entries(extensionVersions)) {
 		writeJson(join(repoRoot, "extensions", "packages", name, "package.json"), { name, version });
@@ -159,13 +160,23 @@ export function buildReleaseFixture(t, { versions = ["1.0.0"], extensions } = {}
 			rmSync(join(sandbox, relative), { recursive: true, force: true });
 		},
 		/**
-		 * Makes `version` installable from this checkout: the root version and a runtime bundle byte
-		 * change, so the installed tree differs per version while the manifest stays content-verified.
+		 * Makes `version` installable from this checkout: the product version (root `package.json` and
+		 * every published `packages/*` workspace, which the release scripts keep in lockstep) and a
+		 * runtime bundle byte change, so the installed tree differs per version while the manifest stays
+		 * content-verified.
 		 */
 		addVersion(version) {
 			const root = JSON.parse(fixture.read("repo/package.json"));
 			root.version = version;
 			fixture.writeJson("repo/package.json", root);
+			for (const directory of readdirSync(join(repoRoot, "packages"), { withFileTypes: true })) {
+				if (!directory.isDirectory()) continue;
+				const path = join(repoRoot, "packages", directory.name, "package.json");
+				if (!existsSync(path)) continue;
+				const pkg = JSON.parse(readFileSync(path, "utf8"));
+				if (pkg.private === true) continue;
+				fixture.writeJson(`repo/packages/${directory.name}/package.json`, { ...pkg, version });
+			}
 			fixture.write("repo/packages/coding-agent/dist/bundle/cli.js", `export const version = "${version}";\n`);
 			return version;
 		},
@@ -180,7 +191,8 @@ export function buildReleaseFixture(t, { versions = ["1.0.0"], extensions } = {}
 		}
 		manifestFiles.push(`releases/pitsien-v${version}.json`);
 	}
-	// Leave the checkout at its first version, the state a fresh install starts from.
-	fixture.addVersion(versions[0]);
+	// Leave the checkout at its first version, the state a fresh install starts from. A fixture built
+	// with no version at all keeps the packages' own lockstep version untouched.
+	if (versions.length > 0) fixture.addVersion(versions[0]);
 	return Object.assign(fixture, { manifestFiles });
 }

@@ -60,7 +60,9 @@ test("the written manifest has every design field and no others", (t) => {
 	assert.equal(manifest.schemaVersion, 1);
 	assert.equal(manifest.product, "1.0.0");
 	assert.deepEqual(manifest.officialPiBase, { tag: "v1.7.0", commit: fixture.upstreamCommit });
-	assert.equal(manifest.runtime, "1.7.0-tsien.1");
+	// The fixture keeps every published `packages/*` workspace in lockstep, as the real checkout does,
+	// so the runtime version follows the product version instead of staying at its own value.
+	assert.equal(manifest.runtime, manifest.product);
 	assert.equal(manifest.dashboard, "1.0.0");
 	assert.equal(manifest.protocol, "0.1.0");
 	assert.deepEqual(manifest.extensions, { "pi-tsien-fixture-a": "0.1.1", "pi-tsien-fixture-b": "0.2.0" });
