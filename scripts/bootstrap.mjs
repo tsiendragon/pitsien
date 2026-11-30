@@ -15,7 +15,12 @@
  * 2. rebuild `node-pty` in `apps/dashboard` when the platform has no prebuild (Linux) or the built
  *    binding does not load, and build `apps/dashboard/frontend` when its gitignored `dist/` is absent
  *    (the dashboard backend tests serve the SPA from it);
- * 3. hydrate `packages/ai/src/providers/data/` from the catalog revision pinned in
+ * 3. build `packages/tsien-protocol` when its gitignored `dist/` is absent. The package is the
+ *    shared live-session wire protocol; nothing in this repository imports it yet (the dashboard
+ *    and the extension keep their own copies until they are switched over), so no other build step
+ *    produces its output. `npm run check` type-checks its sources from `src/`, so a checkout without
+ *    `dist/` still checks; this step exists so a later consumer's `import` resolves.
+ * 4. hydrate `packages/ai/src/providers/data/` from the catalog revision pinned in
  *    `nix/model-catalog.json`, verified against the pin's sha256, then validate it with the package's
  *    own `check:model-data`. The pinned catalog is used instead of `npm run generate:models` because
  *    it is the snapshot the committed `*.models.ts` shards were generated from: the live catalog
@@ -31,7 +36,7 @@
  * Usage:
  *   node scripts/bootstrap.mjs                  # full bootstrap
  *   node scripts/bootstrap.mjs --force          # reinstall and rehydrate even when nothing changed
- *   node scripts/bootstrap.mjs --only-model-data  # just step 3 (CI, after `npm run build`)
+ *   node scripts/bootstrap.mjs --only-model-data  # just step 4 (CI, after `npm run build`)
  *   node scripts/bootstrap.mjs --skip-components  # root install and model data only
  *   node scripts/bootstrap.mjs --skip-model-data  # installs only
  *
@@ -169,6 +174,34 @@ function ensureNodePty(dashboard, force) {
 		);
 	}
 	log("dashboard: node-pty loads after rebuild");
+}
+
+/**
+ * Builds `packages/tsien-protocol` when its `dist/` is absent.
+ *
+ * `dist/` is gitignored and the package is not part of the root `npm run build` chain, so a fresh
+ * checkout has sources that type-check but no importable output. The build is only run when the
+ * output is missing: a stale `dist/` is the package's own concern, as with the dashboard SPA.
+ */
+function ensureTsienProtocolBuild(force) {
+	const protocolDir = join(repoRoot, "packages", "tsien-protocol");
+	if (!existsSync(join(protocolDir, "tsconfig.build.json"))) {
+		log("tsien-protocol: no package sources, skipping the build");
+		return;
+	}
+	if (!force && existsSync(join(protocolDir, "dist", "index.js"))) {
+		log("tsien-protocol: dist/index.js present, skipping the build");
+		return;
+	}
+
+	log("tsien-protocol: building dist/ with the root TypeScript");
+	run(process.execPath, [join(repoRoot, "node_modules", "typescript", "bin", "tsc"), "-p", "tsconfig.build.json"], {
+		cwd: protocolDir,
+	});
+	if (!existsSync(join(protocolDir, "dist", "index.js"))) {
+		throw new Error("tsien-protocol build finished without producing dist/index.js");
+	}
+	log("tsien-protocol: dist/ built");
 }
 
 /**
@@ -427,6 +460,7 @@ async function main() {
 
 	if (!options.skipComponents) {
 		installProject("root", repoRoot, options.force);
+		ensureTsienProtocolBuild(options.force);
 		for (const project of componentProjects) {
 			installProject(project.name, join(repoRoot, project.directory), options.force);
 		}
