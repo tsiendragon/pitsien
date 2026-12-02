@@ -840,7 +840,8 @@ describe("WorkbenchController", () => {
       "all",
       10,
     );
-    expect(timeout.pending).toHaveLength(1);
+    expect(timeout.outcome).toBe("timeout");
+    expect(timeout.query.pending).toHaveLength(1);
     await vi.waitFor(() => {
       expect(controller.getJobs([submission.handle.workId]).pending[0]?.runId).toBeTruthy();
     });

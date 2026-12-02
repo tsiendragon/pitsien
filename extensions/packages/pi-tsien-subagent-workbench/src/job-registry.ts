@@ -52,6 +52,23 @@ export interface SettleWorkbenchJobOptions {
   readonly queueCompletion?: boolean;
 }
 
+export type WorkbenchWaitOutcome = "settled" | "timeout" | "aborted" | "yielded";
+
+export interface WorkbenchWaitOptions {
+  readonly signal?: AbortSignal;
+  /** 等待中反复求值；返回非 undefined 即提前结束，值即 yieldReason。 */
+  readonly yieldReason?: () => string | undefined;
+}
+
+export interface WorkbenchWaitResult {
+  readonly outcome: WorkbenchWaitOutcome;
+  readonly yieldReason?: string;
+  readonly snapshots: readonly WorkbenchJobSnapshot[];
+}
+
+/** 只读一次用户消息队列长度，无需更频繁地轮询。 */
+const WAIT_YIELD_POLL_MS = 500;
+
 type JobListener = () => void;
 
 interface MutableJob {
@@ -235,27 +252,56 @@ export class WorkbenchJobRegistry {
     workIds: readonly string[],
     waitFor: "any" | "all",
     timeoutMs: number,
-  ): Promise<readonly WorkbenchJobSnapshot[]> {
+    options: WorkbenchWaitOptions = {},
+  ): Promise<WorkbenchWaitResult> {
     const ready = (): boolean => {
       const jobs = this.list(workIds);
       return waitFor === "all"
         ? jobs.length === workIds.length && jobs.every((job) => terminal(job.status))
         : jobs.some((job) => terminal(job.status));
     };
-    if (ready() || timeoutMs <= 0) return this.list(workIds);
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(done, timeoutMs);
+    const result = (outcome: WorkbenchWaitOutcome, yieldReason?: string): WorkbenchWaitResult =>
+      Object.freeze({
+        outcome,
+        ...(yieldReason === undefined ? {} : { yieldReason }),
+        snapshots: this.list(workIds),
+      });
+    if (ready()) return result("settled");
+    if (timeoutMs <= 0) return result("timeout");
+    if (options.signal?.aborted) return result("aborted");
+    return new Promise<WorkbenchWaitResult>((resolve) => {
+      let completed = false;
+      const timer = setTimeout(() => done("timeout"), timeoutMs);
       timer.unref?.();
       const unsubscribe = this.subscribe(() => {
-        if (ready()) done();
+        if (ready()) done("settled");
       });
-      function done(): void {
+      const signal = options.signal;
+      let yieldTimer: ReturnType<typeof setInterval> | undefined;
+      const onAbort = (): void => done("aborted");
+      signal?.addEventListener("abort", onAbort, { once: true });
+      // The signal can change between the entrance check and listener registration.
+      if (signal?.aborted) {
+        done("aborted");
+        return;
+      }
+      if (options.yieldReason) {
+        yieldTimer = setInterval(() => {
+          const reason = options.yieldReason?.();
+          if (reason !== undefined) done("yielded", reason);
+        }, WAIT_YIELD_POLL_MS);
+        yieldTimer.unref?.();
+      }
+      function done(outcome: WorkbenchWaitOutcome, yieldReason?: string): void {
+        if (completed) return;
+        completed = true;
         clearTimeout(timer);
         unsubscribe();
-        resolve();
+        signal?.removeEventListener("abort", onAbort);
+        if (yieldTimer) clearInterval(yieldTimer);
+        resolve(result(outcome, yieldReason));
       }
     });
-    return this.list(workIds);
   }
 
   interruptAll(reason = "Workbench controller disposed."): void {

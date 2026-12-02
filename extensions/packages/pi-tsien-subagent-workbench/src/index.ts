@@ -45,6 +45,7 @@ import {
   WORKFLOW_RETRY_RESUME_CONTEXT_MAX_CHARS,
   type WorkflowTaskRetryOptions,
   type WorkbenchJobQuery,
+  type WorkbenchJobWait,
   type WorkbenchRunWarning,
   type WorkbenchWorkflowPreflight,
   type WorkbenchWorkflowRequest,
@@ -90,7 +91,9 @@ import { parseTraceContext } from "pi-tsien-trajectory-recorder/src/index.ts";
 const WORKBENCH_API_VERSION = 1 as const;
 const VIEW_ROWS = 18;
 const TOOL_OUTPUT_CHARS = 64 * 1024;
-/** wait 的上限：过短会迫使主 agent 反复“wait 30s → 超时 → 再 wait”，每次都白花一轮模型请求。 */
+/** 省略 timeoutMs 时的等待时长。完成通知会唤醒主 agent，长等没有收益。 */
+export const RESULT_WAIT_DEFAULT_MS = 30_000;
+/** 显式请求时的上限，保留给真正的前置依赖；默认短等、完成通知和超时话术必须配套。 */
 const RESULT_WAIT_MAX_MS = 300_000;
 /** Append-only rating ledger; recording a score never feeds back into routing. */
 let ratings: RatingLedger | undefined;
@@ -1083,6 +1086,31 @@ export interface JobQueryFormatOptions {
 /** Total character budget for the auto-attached stalled preview (label included). */
 export const STALLED_PARTIAL_CHARS = 600;
 
+/** Non-settled waits report only the reason and pending jobs, never completed output. */
+function formatJobWait(
+  wait: WorkbenchJobWait,
+  includeOutput: boolean,
+  options: JobQueryFormatOptions,
+): string {
+  if (wait.outcome === "settled") {
+    return formatJobQuery(wait.query, includeOutput, options);
+  }
+  if (wait.outcome === "aborted") {
+    return "等待被中断（用户取消）。后台任务继续运行（未取消）。";
+  }
+  if (wait.outcome === "yielded") {
+    return "检测到用户已排队的消息，已让出等待。后台任务继续运行（未取消）。优先处理用户消息，需要时稍后再用 `subagent_results` 的 `status`/`collect` 查看。";
+  }
+  const pending = formatJobQuery(
+    { completed: [], pending: wait.query.pending, missing: wait.query.missing },
+    false,
+    options,
+  );
+  return boundedToolOutput(
+    `仍在运行：${wait.query.pending.map((job) => job.workId).join(", ")}。不要在同一轮里再次 wait：子代理完成时会自己唤起你。\n现在结束本轮，或先做不依赖该结果的事。\n${pending}`,
+  );
+}
+
 /** Exported for tests: renders a job query, including pending-job activity suffixes. */
 export function formatJobQuery(
   query: WorkbenchJobQuery,
@@ -1454,7 +1482,7 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
           },
           !handledByGoal && activeContext.isIdle()
             ? { triggerTurn: true, deliverAs: "followUp" }
-            : { triggerTurn: false, deliverAs: "nextTurn" },
+            : { triggerTurn: false, deliverAs: "steer" },
         );
         current.markJobCompletionDelivered(job.workId);
       } catch {
@@ -2083,12 +2111,12 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
       name: "subagent_results",
       label: "Subagent Workbench Results",
       description:
-        "Get status or results for subagent work IDs. Use bounded wait only at a real dependency point. Use status or collect while other independent work can continue. Use wait only when the next correct action depends on a result; timeout leaves jobs running. Include workIds whenever known; each call accepts at most eight. Set includePartial=true with workIds to inspect bounded in-progress or failed output.",
+        "Get status or results for subagent work IDs. Use bounded wait only at a real dependency point. Use status or collect while other independent work can continue. Use wait only when the next correct action depends on a result; timeout leaves jobs running. Ends early when the user sends a message or cancels the turn; a wait that returns pending must not be retried in the same turn. Include workIds whenever known; each call accepts at most eight. Set includePartial=true with workIds to inspect bounded in-progress or failed output.",
       promptSnippet: "Inspect or collect background subagent results by workId.",
       promptGuidelines: SUBAGENT_RESULTS_GUIDELINES,
       executionMode: "sequential",
       parameters: WorkbenchResultsParams,
-      async execute(_toolCallId, params, _signal, onUpdate, ctx) {
+      async execute(_toolCallId, params, signal, onUpdate, ctx) {
         activeContext = ctx;
         deliverPendingRunWarnings();
         deliverPendingCompletions();
@@ -2105,16 +2133,22 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
           content: [{ type: "text", text: mode === "wait" ? "Waiting for subagent results…" : "Reading subagent results…" }],
           details: { status: "running", mode },
         });
-        const query =
+        const wait =
           mode === "wait"
             ? await current.waitForJobs(
                 workIds!,
                 params.waitFor ?? "all",
-                params.timeoutMs ?? RESULT_WAIT_MAX_MS,
+                params.timeoutMs ?? RESULT_WAIT_DEFAULT_MS,
+                {
+                  signal,
+                  yieldReason: () =>
+                    ctx.hasPendingMessages() ? "user_message_queued" : undefined,
+                },
               )
-            : mode === "status"
-              ? current.getJobs(workIds)
-              : current.collectJobs(workIds);
+            : undefined;
+        const query = wait?.query ?? (mode === "status"
+          ? current.getJobs(workIds)
+          : current.collectJobs(workIds));
         // Partial output is opt-in and limited to explicitly named jobs owned by
         // this session's controller; it is never listed for every job.
         const partials = params.includePartial && workIds?.length
@@ -2125,12 +2159,16 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
           : [];
         // A stalled pending job carries its own short preview; skip the workIds
         // the caller already renders in full through includePartial.
-        const summary = formatJobQuery(query, params.includeOutput ?? mode !== "status", {
-          partialOutput: (workId, target) =>
+        const queryOptions = {
+          partialOutput: (workId: string, target?: { workflowId?: string; taskKey?: string }) =>
             current.partialJobOutput(workId, STALLED_PARTIAL_CHARS, target),
           skipPartialWorkIds: new Set(partials.map((partial) => partial.workId)),
-          workflowTasks: (workId) => current.workflowTaskActivity(workId),
-        });
+          workflowTasks: (workId: string) => current.workflowTaskActivity(workId),
+        };
+        const includeOutput = params.includeOutput ?? mode !== "status";
+        const summary = wait
+          ? formatJobWait(wait, includeOutput, queryOptions)
+          : formatJobQuery(query, includeOutput, queryOptions);
         const partialNote = params.includePartial && !workIds?.length
           ? "\nPartial output requires explicit workIds."
           : "";
@@ -2146,6 +2184,14 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
           details: {
             status: "completed",
             mode,
+            ...(wait
+              ? {
+                  outcome: wait.outcome,
+                  ...(wait.yieldReason === undefined
+                    ? {}
+                    : { yieldReason: wait.yieldReason }),
+                }
+              : {}),
             ...(partials.length
               ? {
                   partial: partials.map((partial) => ({
@@ -2397,6 +2443,7 @@ export {
   type WorkbenchAgentRequest,
   type WorkbenchControllerOptions,
   type WorkbenchJobQuery,
+  type WorkbenchJobWait,
   type WorkbenchSubmission,
   type WorkbenchWorkflowRequest,
   type WorkbenchWorkflowResult,
@@ -2430,6 +2477,9 @@ export {
   type WorkbenchJobKind,
   type WorkbenchJobSnapshot,
   type WorkbenchJobStatus,
+  type WorkbenchWaitOptions,
+  type WorkbenchWaitOutcome,
+  type WorkbenchWaitResult,
   type WorkbenchWorkHandle,
 } from "./job-registry.ts";
 export {

@@ -12,7 +12,10 @@ export const SUBAGENT_WORKFLOW_GUIDELINES = [
 ];
 
 export const SUBAGENT_RESULTS_GUIDELINES = [
-  "Use subagent_results by workId to collect a finished job once; continue independent work instead of polling repeatedly. Use a bounded wait only when the result is the next dependency. Treat partial text as unverified, and distinguish a timeout or quota failure from a negative result.",
+  "Use subagent_results by workId to collect a finished job once; continue independent work instead of polling repeatedly. Treat partial text as unverified, and distinguish a timeout or quota failure from a negative result.",
+  "For subagent_results, default to no wait: subagent_start and subagent_workflow submit in the background, and completion automatically wakes the main Agent. Use wait only when the next action must depend on that result.",
+  "For subagent_results, use timeoutMs <= 60000 when waiting. If the wait returns pending, end this turn and do not wait again immediately; completion will wake you.",
+  "For subagent_results, a wait can end early when the user queues a message or cancels the turn. This is intentional handoff, not a job failure; jobs keep running.",
   "Once a delivery is judged, use subagent_results first, then record subagent_rate with a 1-5 score and a few task tags. Rating is write-only performance data for periodic model review; it never changes routing or budgets by itself, so rate honestly rather than to steer the next dispatch.",
 ];
 

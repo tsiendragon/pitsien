@@ -5,6 +5,8 @@ import { Check } from "typebox/value";
 import {
   WorkbenchJobRegistry,
   type WorkbenchJobSnapshot,
+  type WorkbenchWaitOptions,
+  type WorkbenchWaitOutcome,
   type WorkbenchWorkHandle,
 } from "./job-registry.ts";
 import {
@@ -219,6 +221,12 @@ export interface WorkbenchJobQuery {
   readonly completed: readonly WorkbenchJobSnapshot[];
   readonly pending: readonly WorkbenchJobSnapshot[];
   readonly missing: readonly string[];
+}
+
+export interface WorkbenchJobWait {
+  readonly outcome: WorkbenchWaitOutcome;
+  readonly yieldReason?: string;
+  readonly query: WorkbenchJobQuery;
 }
 
 /** Bounded assistant text for one child Run linked to a job by trace data. */
@@ -1470,9 +1478,14 @@ export class WorkbenchController {
     workIds: readonly string[],
     waitFor: "any" | "all",
     timeoutMs: number,
-  ): Promise<WorkbenchJobQuery> {
-    await this.jobs.wait(workIds, waitFor, timeoutMs);
-    return this.getJobs(workIds);
+    options: WorkbenchWaitOptions = {},
+  ): Promise<WorkbenchJobWait> {
+    const wait = await this.jobs.wait(workIds, waitFor, timeoutMs, options);
+    return Object.freeze({
+      outcome: wait.outcome,
+      ...(wait.yieldReason === undefined ? {} : { yieldReason: wait.yieldReason }),
+      query: this.getJobs(workIds),
+    });
   }
 
   /**

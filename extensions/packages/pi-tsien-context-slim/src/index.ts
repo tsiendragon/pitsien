@@ -164,8 +164,52 @@ function codeDelegateReason(tool: string, path: string): string {
 	].join("\n");
 }
 
-/** 子代理进度轮询节流：status 查询不产生进展，却每次都触发一次全价模型请求。 */
+/** 子代理进度轮询节流：status/wait/collect 共用一张时间表，wait 不再豁免。 */
 const pollSeen = new Map<string, number>();
+
+export interface PollThrottleInput {
+	toolName: string;
+	input: unknown;
+	now: number;
+	intervalMs: number;
+	seen: Map<string, number>;
+}
+
+export interface PollThrottleResult {
+	block: boolean;
+	reason?: string;
+}
+
+/**
+ * 判断一次 subagent_results 调用是否命中轮询节流。
+ * 每个 workId 记录最后一次放行时间；被 block 的调用不刷新时间窗。
+ */
+export function evaluatePollThrottle(args: PollThrottleInput): PollThrottleResult | undefined {
+	if (args.toolName !== "subagent_results" || args.intervalMs <= 0) return undefined;
+	const input = (args.input || {}) as { workIds?: unknown };
+	const ids = Array.isArray(input.workIds)
+		? input.workIds.filter((id): id is string => typeof id === "string")
+		: [];
+	if (ids.length === 0) return undefined;
+	const recent = ids.filter((id) => {
+		const last = args.seen.get(id);
+		return last !== undefined && args.now - last < args.intervalMs;
+	});
+	if (recent.length === 0) {
+		for (const id of ids) args.seen.set(id, args.now);
+		return undefined;
+	}
+	// 被 block 的调用不刷新时间窗：等待 intervalMs 后必须能重新放行。
+	return {
+		block: true,
+		reason: [
+			`你在 ${Math.round(args.intervalMs / 1000)} 秒内重复查询子代理 ${recent.join(", ")}。`,
+			`轮询不产生进展，每次都是一次全价模型请求。`,
+			`子代理完成会自动唤起你；现在结束本轮即可。`,
+			`确需频繁查看时设 PI_SLIM_POLL_INTERVAL=0。`,
+		].join("\n"),
+	};
+}
 
 export default function contextSlimExtension(pi: ExtensionAPI): void {
 	const pollIntervalMs = numEnv("PI_SLIM_POLL_INTERVAL", 90) * 1000;
@@ -252,28 +296,14 @@ export default function contextSlimExtension(pi: ExtensionAPI): void {
 			}
 		}
 		// 子代理轮询节流：同一 workId 短时间内重复 status 查询则拦截，引导改用 wait
-		if (event.toolName === "subagent_results" && pollIntervalMs > 0) {
-			const input = (event.input || {}) as { mode?: string; waitFor?: string; workIds?: string[] };
-			const isWait = input.mode === "wait" || input.waitFor === "any" || input.waitFor === "all";
-			const ids = Array.isArray(input.workIds) ? input.workIds : [];
-			if (!isWait && ids.length > 0) {
-				const now = Date.now();
-				const recent = ids.filter((id) => now - (pollSeen.get(id) || 0) < pollIntervalMs);
-				// 只在放行时记录时间：被 block 也刷新窗口会让主 agent 每隔 <90s 重试时永远被 block
-				if (recent.length === 0) for (const id of ids) pollSeen.set(id, now);
-				if (recent.length > 0) {
-					return {
-						block: true,
-						reason: [
-							`你在 ${Math.round(pollIntervalMs / 1000)} 秒内重复查询子代理 ${recent.join(", ")} 的进度。`,
-							`轮询不产生进展，而且每次都是一次全价模型请求。`,
-							`请改用 subagent_results({ workIds, mode: "wait", waitFor: "all", timeoutMs: 30000 }) 等待完成，`,
-							`或先处理其他任务、等子代理完成通知。确需频繁查看时设 PI_SLIM_POLL_INTERVAL=0。`,
-						].join("\n"),
-					};
-				}
-			}
-		}
+		const throttled = evaluatePollThrottle({
+			toolName: event.toolName,
+			input: event.input,
+			now: Date.now(),
+			intervalMs: pollIntervalMs,
+			seen: pollSeen,
+		});
+		if (throttled) return throttled;
 		if (!blockWeb || !WEB_TOOLS.has(event.toolName)) return;
 		return {
 			block: true,
