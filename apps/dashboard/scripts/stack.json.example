@@ -16,10 +16,10 @@
     "config": "~/.pi/agent/extensions.config.json"
   },
   "dashboard": {
-    "policy": "latest-tag",
+    "policy": "skip",
     "ref": "",
     "dir": "",
-    "repo": "https://github.com/tsiendragon/pi-dashboard.git"
+    "repo": ""
   },
   "lastApplied": {
     "pi": "",

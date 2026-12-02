@@ -385,7 +385,7 @@ internal fun AboutCard(
         Column(Modifier.fillMaxWidth().padding(vertical = Spacing.xs)) {
             AboutRow("版本", appVersionText(), onClick = null)
             AboutRow("查看新版本", "在 GitHub 查看最新安装包") {
-                openExternal(context, "https://github.com/tsiendragon/pi-dashboard/releases")
+                openExternal(context, "https://github.com/tsiendragon/pitsien/releases")
             }
             AboutRow("开源许可", "Compose / OkHttp / kotlinx") { licenses = true }
             AboutRow("导出诊断信息", "版本、连接状态、缓存用量；不含会话内容与凭据") {

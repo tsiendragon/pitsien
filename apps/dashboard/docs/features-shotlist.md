@@ -1,6 +1,6 @@
 # 截图清单与状态（临时文件，定稿后删除）
 
-> ⚠️ 本仓库是**公开**的（`tsiendragon/pi-dashboard`，public）。截图里不要出现内部任务名、
+> ⚠️ 本仓库是**公开**的（`tsiendragon/pitsien`，public）。截图里不要出现内部任务名、
 > 内部仓库名、本机绝对路径、内网 IP / 主机名、真实金额与 token 数。
 
 图片统一放到 `docs/images/features/`，文件名照下表（`docs/features.md`、`docs/features.en.md`、

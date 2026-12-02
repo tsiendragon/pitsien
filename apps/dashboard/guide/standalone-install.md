@@ -12,7 +12,7 @@
 | 组件 | 作用 | 来源 |
 |---|---|---|
 | **pi CLI（补丁构建）** | agent 运行时，负责模型调用、会话、工具；dashboard 的 live session / `run_code` / 子 Agent 原生全屏依赖本 fork 的扩展 API | `github.com/tsiendragon/pitsien` 的 GitHub Release 资产（11 个 tgz，默认 `v1.6.1-tsien.1`；资产名带构建 hash） |
-| **pi-dashboard** | Web/iOS 前端 + 后端，管理多会话、文件、终端 | `github.com/tsiendragon/pi-dashboard` |
+| **dashboard** | Web/iOS 前端 + 后端，管理多会话、文件、终端 | 本仓库 `apps/dashboard`（`github.com/tsiendragon/pitsien`） |
 | **pi-tsien-extension** | 一批配套 Pi 扩展（sidebar / schedule / subagent / live session / 后台命令 / goal / memory / git-graph …） | `github.com/tsiendragon/pi-tsien-extension` |
 | **pi-web-tools** | 网页抓取工具扩展，已 vendored 在 pi-tsien-extension 内 | 同上 `vendor/pi-web-tools` |
 
@@ -58,8 +58,8 @@ npm workspaces 单仓，根目录是伞形包，部分包已发布到公共 npm�
 ## 3. 一键安装
 
 ```bash
-git clone https://github.com/tsiendragon/pi-dashboard.git
-cd pi-dashboard
+git clone https://github.com/tsiendragon/pitsien.git
+cd pitsien/apps/dashboard
 bash scripts/install-standalone.sh            # 交互式；加 -y 免确认
 ```
 

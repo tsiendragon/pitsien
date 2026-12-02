@@ -32,7 +32,7 @@
 |---|---|---|---|
 | **① pi 宿主** | 真正跑 agent 的 `pi` 可执行文件 | `<pi-fork-prefix>/bin/pi` | `github.com/tsiendragon/pitsien` 的 GitHub Release（11 个 tgz） |
 | **② 扩展** | `pi-tsien-extension` 仓库（26 个包 / 25 个扩展入口） | `<extension-checkout>` | `github.com/tsiendragon/pi-tsien-extension` |
-| **③ dashboard** | Web + iOS 前端 + 后端 | 当前仓库 | `github.com/tsiendragon/pi-dashboard` |
+| **③ dashboard** | Web + iOS 前端 + 后端 | `apps/dashboard`（本仓库内） | `github.com/tsiendragon/pitsien` |
 
 **最关键的一条认知：pi 用的是 fork，不是上游官方版。** 官方 `@earendil-works/pi-coding-agent`
 缺 `executeTool` / `extension_ui` 等扩展 API，会让 `run_code`、live session、子 Agent 全屏降级或报错。
@@ -57,8 +57,8 @@
 ## 3. 一键安装（推荐）
 
 ```bash
-git clone https://github.com/tsiendragon/pi-dashboard.git
-cd pi-dashboard
+git clone https://github.com/tsiendragon/pitsien.git
+cd pitsien/apps/dashboard
 bash scripts/install-standalone.sh              # 交互式；加 -y 免确认
 ```
 

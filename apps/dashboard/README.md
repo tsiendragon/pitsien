@@ -62,15 +62,15 @@ repositories:
 |---|---|---|---|
 | ① pi host | the `pi` executable that actually runs the agent | `github.com/tsiendragon/pitsien`, GitHub Release tag **`v1.6.1-tsien.1`** (11 npm tarballs) | the upstream `@earendil-works/pi-coding-agent` lacks `executeTool` / `extension_ui` / `aboveStatus`, which breaks `run_code`, live sessions and full-screen subagents |
 | ② extensions | `pi-tsien-extension` (26 packages / 25 extension entries) | `github.com/tsiendragon/pi-tsien-extension` | live session bridge, subagent workbench, Code Mode, long-term memory, RTK tool-result filtering, schedule, … |
-| ③ dashboard | this repo: Express + WebSocket server, web frontend, iOS app | `github.com/tsiendragon/pi-dashboard` | the UI, and one `pi` child process per chat slot |
+| ③ dashboard | `apps/dashboard` in `github.com/tsiendragon/pitsien`: Express + WebSocket server, web frontend, iOS app | `github.com/tsiendragon/pitsien` | the UI, and one `pi` child process per chat slot |
 
 Install all three with the script in this repo (it fetches the extension repo, syncs the ordered
 extension list into `~/.pi/agent/settings.json`, installs the fork pi build into `<install root>/pi`,
 then installs dashboard deps and builds the frontend):
 
 ```bash
-git clone https://github.com/tsiendragon/pi-dashboard.git
-cd pi-dashboard
+git clone https://github.com/tsiendragon/pitsien.git
+cd pitsien/apps/dashboard
 bash scripts/install-standalone.sh -y           # --start to launch in background, --service for systemd
 ```
 
@@ -91,8 +91,8 @@ Where the details live:
 ## Quick Start
 
 ```bash
-git clone https://github.com/tsiendragon/pi-dashboard.git
-cd pi-dashboard
+git clone https://github.com/tsiendragon/pitsien.git
+cd pitsien/apps/dashboard
 npm run setup    # installs deps + builds frontend
 npm start        # starts server with auto-restart
 ```

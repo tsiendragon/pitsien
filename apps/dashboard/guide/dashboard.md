@@ -3,7 +3,7 @@
 > 当前仓库。前端 React + TypeScript + Vite，后端 Express + WebSocket，终端走 node-pty。
 > 它为每个会话 slot 起一个 `pi --mode rpc` 子进程，并把 ② 的扩展能力暴露成页面。
 
-- 仓库：`github.com/tsiendragon/pi-dashboard`
+- 仓库：`github.com/tsiendragon/pitsien` 的 `apps/dashboard` 子目录
 - 默认端口：`7777`
 
 ---

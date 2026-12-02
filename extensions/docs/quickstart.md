@@ -79,8 +79,8 @@ pi install /abs/path/to/pi-tsien-extension/packages/pi-tsien-memory
 ## 4. 装 dashboard（图形化管理）
 
 ```bash
-git clone https://github.com/tsiendragon/pi-dashboard.git
-cd pi-dashboard && ./scripts/install-standalone.sh
+git clone https://github.com/tsiendragon/pitsien.git
+cd pitsien/apps/dashboard && ./scripts/install-standalone.sh
 # 按提示把 PI_SCRIPT 指向你自己的 pi，然后：
 ./run.sh
 ```

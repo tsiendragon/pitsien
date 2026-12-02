@@ -31,7 +31,7 @@
 |---|---|---|
 | ① pi 宿主 | `github.com/tsiendragon/pitsien` | GitHub Release 的 11 个 tgz（资产名带构建 hash），tag 形如 `v1.6.1-tsien.1` |
 | ② 扩展 | `github.com/tsiendragon/pi-tsien-extension` | git 伞形包（装齐）或 npm 单包 |
-| ③ dashboard | `github.com/tsiendragon/pi-dashboard` | git checkout + 本地构建前端 |
+| ③ dashboard | `github.com/tsiendragon/pitsien` 的 `apps/dashboard` | git checkout + 本地构建前端 |
 
 **机器一律是消费端**：改行为回源仓库改、发版，再由各机更新。不要在目标机上编辑已安装副本
 （`~/.pi/agent/npm/node_modules/*`、pi 的 `dist/`）——下次更新即丢，还会让机器之间静默分叉。
@@ -50,7 +50,7 @@ cp scripts/stack.json.example ~/.pi/agent/stack.json
 | `root` | 安装根目录（默认 `~/pi-stack`） |
 | `pi.repo` / `pi.prefix` | fork 仓库（`owner/name`）与安装前缀 |
 | `extensions.repo` / `dir` / `config` | 扩展 git 源、clone 目录、本机扩展清单路径 |
-| `dashboard.repo` / `dir` | dashboard git 源与 checkout 目录（留空=当前仓库） |
+| `dashboard.repo` / `dir` | dashboard 已并入 pitsien 本仓：`policy: skip` 表示不由本脚本更新 dashboard；若仍需旧行为可自行改为 git 源与 checkout 目录 |
 | `lastApplied` | **本机回执**：上次实际应用的三层 ref 与时间（脚本自动写） |
 
 三层的 `policy` 取值：
