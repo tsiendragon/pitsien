@@ -99,6 +99,26 @@ test("受版本管理的 .husky/pre-push 与生成器一致、可执行、不含
   assert.equal(content.match(/^if \[ "\$SECRET_GUARD_DISABLE" = "1" \]; then$/gm)?.length, 1);
 });
 
+test("受版本管理的 .husky/pre-commit 以生成器为闸门并保留原检查", () => {
+  const path = join(repoRoot, ".husky", "pre-commit");
+  const content = readFileSync(path, "utf8");
+  const original = runGit(repoRoot, ["show", "HEAD:.husky/pre-commit"], process.env);
+  assert.equal(
+    content,
+    repoHookScript("pre-commit") + original.slice("#!/bin/sh\n\n".length),
+    ".husky/pre-commit 必须是生成器闸门加原检查正文",
+  );
+  runGit(repoRoot, ["ls-files", "--error-unmatch", ".husky/pre-commit"], process.env);
+  const mode = runGit(repoRoot, ["ls-files", "-s", "--", ".husky/pre-commit"], process.env).split(" ")[0];
+  assert.equal(mode, "100755", ".husky/pre-commit 必须以可执行位入库");
+  for (const absolute of ["/home/", "/Users/", "/root/", "/opt/", "/mnt/", "C:\\Users"]) {
+    assert.ok(!content.includes(absolute), `.husky/pre-commit 不得包含 ${absolute}`);
+  }
+  assert.match(content, /npm run check/);
+  assert.equal(content.match(/^if \[ "\$SECRET_GUARD_DISABLE" = "1" \]; then$/gm)?.length, 1);
+  assert.equal(content.match(/SECRET_GUARD_DISABLE/g)?.length, 1, "变量名只出现在唯一的逃生口");
+});
+
 test("干净推送范围：无绝对路径也能找到运行器并 exit 0", () => {
   const sandbox = makeSandbox({ installRunner: true });
   try {

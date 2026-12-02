@@ -25,6 +25,8 @@ export interface HookShimOptions {
   tsxCandidates: string[];
   /** 是否链式调用 `.git/hooks/<kind>` 里的原钩子（安装器会先备份） */
   chainRealHook: boolean;
+  /** 闸门通过后是否立即退出；拼接仓库原有检查时设为 false */
+  exitAfterGuard?: boolean;
 }
 
 const BACKUP_SUFFIX = ".before-secret-guard";
@@ -50,12 +52,16 @@ export function repoRunnerCandidates(): string[] {
 export function renderHookShim(options: HookShimOptions): string {
   const { kind } = options;
   const scope = kind === "pre-push" ? "推送前" : "提交前";
+  const skipMessage =
+    kind === "pre-push"
+      ? `secret-guard：SECRET_GUARD_DISABLE=1，已跳过本次${scope}检查。`
+      : "secret-guard：已按显式配置跳过本次提交前检查。";
   const lines: string[] = ["#!/bin/sh"];
   for (const line of options.header) lines.push(line === "" ? "#" : `# ${line}`);
   lines.push(
     "",
     'if [ "$SECRET_GUARD_DISABLE" = "1" ]; then',
-    `  echo "secret-guard：SECRET_GUARD_DISABLE=1，已跳过本次${scope}检查。" >&2`,
+    `  echo "${skipMessage}" >&2`,
     "  exit 0",
     "fi",
     "",
@@ -148,7 +154,8 @@ export function renderHookShim(options: HookShimOptions): string {
     );
   }
 
-  lines.push("exit 0", "");
+  if (options.exitAfterGuard ?? true) lines.push("exit 0", "");
+  else lines.push("");
   return lines.join("\n");
 }
 
@@ -176,23 +183,25 @@ export function installedHookScript(kind: HookKind, cliFallback: string): string
   });
 }
 
-/** 受版本管理的 `.husky/<kind>` 内容（与 `.husky/pre-push` 必须逐字一致）。 */
+/** 受版本管理的 `.husky/<kind>` 闸门；pre-commit 可在其后拼接原检查正文。 */
 export function repoHookScript(kind: HookKind): string {
+  const action = kind === "pre-push" ? "推送" : "提交";
   return renderHookShim({
     kind,
     header: [
-      "pi-tsien-secret-guard：推送前敏感信息闸门（受版本管理，勿手改）。",
+      `pi-tsien-secret-guard：${action}前敏感信息闸门（受版本管理，勿手改）。`,
       "",
       "为什么在这里：仓库设置了 core.hooksPath=.husky，git 只执行本目录里的钩子，",
       ".git/hooks/<hook> 永远不会被调用，所以闸门必须放在 .husky 内。",
       "本文件不含任何绝对路径：CLI 与运行器一律相对当前仓库根解析。",
       "",
-      "重新生成：node extensions/packages/pi-tsien-secret-guard/src/cli.ts hook-template pre-push",
-      "临时跳过（仅限显式设置）：SECRET_GUARD_DISABLE=1 git push ...",
+      `重新生成：node extensions/packages/pi-tsien-secret-guard/src/cli.ts hook-template ${kind}`,
+      ...(kind === "pre-push" ? ["临时跳过（仅限显式设置）：SECRET_GUARD_DISABLE=1 git push ..."] : []),
     ],
     cliCandidates: repoCliCandidates,
     tsxCandidates: repoRunnerCandidates(),
     chainRealHook: false,
+    exitAfterGuard: kind === "pre-push",
   });
 }
 
