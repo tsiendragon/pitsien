@@ -14,7 +14,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ANDROID = ROOT / "android"
-REPO = "tsiendragon/pi-dashboard"
+REPO = "tsiendragon/pitsien"
 SOURCE_PATHS = ("android/app", "android/gradle", "android/gradlew", "android/gradlew.bat",
                 "android/build.gradle.kts", "android/settings.gradle.kts", "android/gradle.properties")
 
@@ -125,7 +125,9 @@ def prepare(apk):
 
 def publish(apk, metadata, notes):
     # Check the repository inferred from origin before pushing any refs or uploading any asset.
-    actual_repo = json.loads(run("gh", "repo", "view", "--json", "nameWithOwner").stdout)["nameWithOwner"]
+    # Resolve the literal target: this checkout has an upstream remote, and a bare
+    # `gh repo view` answers with the parent fork (earendil-works/pi).
+    actual_repo = json.loads(run("gh", "repo", "view", REPO, "--json", "nameWithOwner").stdout)["nameWithOwner"]
     origin = run("git", "remote", "get-url", "origin").stdout.strip() if actual_repo == REPO else ""
     allowed = {f"git@github.com:{REPO}{ending}" for ending in ("", ".git")} | {
         f"{prefix}{REPO}{ending}" for prefix in ("https://github.com/", "ssh://git@github.com/") for ending in ("", ".git")}

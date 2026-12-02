@@ -416,7 +416,8 @@ fun LiveSessionScreen(
     var queueError by remember(sessionKey) { mutableStateOf<String?>(null) }
     var queueRevision by remember(sessionKey) { mutableStateOf(0) }
     val supportsQueue = summary?.capabilities?.contains("input_queue") == true
-    LaunchedEffect(sessionKey, summary?.status, queueRevision, supportsQueue, cachedSnapshot) {
+    // The first detail arrival is a one-shot refresh; subsequent snapshot changes do not refetch.
+    LaunchedEffect(sessionKey, summary?.status, queueRevision, supportsQueue, cachedSnapshot, detail != null) {
         if (!supportsQueue || cachedSnapshot != null) { queued = null; return@LaunchedEffect }
         queued = live.queue(sessionKey).getOrNull()
     }

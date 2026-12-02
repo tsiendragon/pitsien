@@ -962,7 +962,8 @@ class LivePiRepository(
 
     /** Read-only: prompts the bridge still holds, oldest first. */
     suspend fun queue(key: SessionKey): Result<LiveQueue> = result(key) {
-        require(_details.value[key]?.summary?.capabilities?.contains("input_queue") == true) { "此会话扩展不支持队列查看" }
+        val summary = _details.value[key]?.summary ?: sessions.value.firstOrNull { it.key == key }?.summary
+        require(summary?.capabilities?.contains("input_queue") == true) { "此会话扩展不支持队列查看" }
         pidashJson.decodeFromJsonElement<LiveQueue>(
             client(key.backendId).command(key.slotKey, buildJsonObject { put("type", "get_queue") }),
         )
