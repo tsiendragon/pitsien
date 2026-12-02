@@ -105,6 +105,8 @@ test(
 		let build;
 		if (process.env.PITSEN_SELFHOST_SKIP_BUILD === "1" && existsSync(join(DIST, "server.mjs"))) {
 			build = { bundle: "apps/dashboard/dist-selfhost/server.mjs", skipped: true };
+			// 复用现成产物时拿不到摘要，只能按环境变量推断：设了 PITSEN_PTY_NODEDIR 即重建路径。
+			build.ptyMode = process.env.PITSEN_PTY_NODEDIR ? "rebuilt" : "prebuilt";
 		} else {
 			const result = spawnSync(process.execPath, [BUILD_SCRIPT, "--json"], {
 				cwd: REPO_ROOT,
@@ -114,7 +116,10 @@ test(
 			assert.equal(result.status, 0, `构建失败（exit ${result.status}）：\n${result.stdout}\n${result.stderr}`);
 			build = JSON.parse(result.stdout);
 		}
-		t.diagnostic(`bundle=${build.bundle} bundleBytes=${build.bundleBytes ?? "?"} ptyFiles=${build.ptyFiles ?? "?"}`);
+		t.diagnostic(
+			`bundle=${build.bundle} bundleBytes=${build.bundleBytes ?? "?"} ptyFiles=${build.ptyFiles ?? "?"} ptyMode=${build.ptyMode ?? "?"}`,
+		);
+		if (build.ptyWarning) t.diagnostic(`pty 警告：${build.ptyWarning}`);
 
 		// 2) 沙箱：只复制 dist-selfhost，制造“没有源码和 node_modules”的环境。
 		rmSync(SANDBOX_ROOT, { recursive: true, force: true });
@@ -144,6 +149,29 @@ test(
 			assert.ok(!existsSync(join(SANDBOX_APP, "backend")), "不应包含 backend 源码");
 			assert.ok(!existsSync(join(SANDBOX_APP, "package.json")), "不应包含 package.json 依赖声明");
 			assert.ok(existsSync(join(SANDBOX_APP, "node_modules", "node-pty", "build", "Release")));
+			// 加载 + 自然退出：用落盘哨兵确认 require 真的成功了（POSIX 上管道里的 console.log 会因
+			// 进程崩溃而丢失，只看 stdout 会把「加载后崩」误判成「加载不了」），再看退出方式。
+			// 重建路径退出异常 = 链接了另一套 libnode，必须失败；prebuilt 路径只在加载失败时失败，
+			// 退出阶段异常写进 diagnostic（这正是正式发布要带 PITSEN_PTY_NODEDIR 重建的理由）。
+			const markerFile = join(mkdtempSync(join(tmpdir(), "f-selfhost-pty-")), "loaded");
+			t.after(() => rmSync(dirname(markerFile), { recursive: true, force: true }));
+			const native = spawnSync(
+				process.execPath,
+				[
+					"-e",
+					`require(${JSON.stringify(join(SANDBOX_APP, "node_modules", "node-pty"))});` +
+						`require("node:fs").writeFileSync(${JSON.stringify(markerFile)}, "loaded");`,
+				],
+				{ encoding: "utf8", timeout: 10_000 },
+			);
+			const detail = `code=${native.status} signal=${native.signal}\n${native.stdout}\n${native.stderr}`;
+			assert.ok(existsSync(markerFile), `node-pty 应在 ${process.version} 加载成功：${detail}`);
+			const cleanExit = native.status === 0 && native.signal === null && !native.error;
+			if (build.ptyMode === "rebuilt") {
+				assert.ok(cleanExit, `重建后的 node-pty 应在 ${process.version} 自然退出：${detail}`);
+			} else if (!cleanExit) {
+				t.diagnostic(`prebuilt node-pty 加载正常但退出异常（正式发布应带 PITSEN_PTY_NODEDIR 重建）：${detail}`);
+			}
 		});
 
 		await t.test("沙箱里的 SPA 位于 bundle 期望的 ../frontend/dist", () => {

@@ -87,19 +87,19 @@ export function registerRepoRoutes({ app, auth, store, liveCwds = () => [], stat
   }))
 
   app.post('/api/dash/repos', write(async (req, res) => {
-    const entry = store.add(req.body ?? {})
+    const entry = await store.add(req.body ?? {})
     res.status(201).json({ repo: await view(entry, liveCwds()) })
   }))
 
   app.patch('/api/dash/repos/:id', write(async (req, res) => {
-    const entry = store.update(String(req.params.id), req.body ?? {})
+    const entry = await store.update(String(req.params.id), req.body ?? {})
     cache.forget(entry.path)
     res.json({ repo: await view(entry, liveCwds()) })
   }))
 
   app.delete('/api/dash/repos/:id', write(async (req, res) => {
     const removed = store.get(String(req.params.id))
-    store.remove(String(req.params.id))
+    await store.remove(String(req.params.id))
     if (removed) cache.forget(removed.path)
     res.json({ ok: true })
   }))

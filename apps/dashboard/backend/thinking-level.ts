@@ -13,6 +13,7 @@
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import os from 'os'
+import { readGlobalPiSettings } from './unified-config.js'
 
 function readThinkingLevelFrom(file: string): string | null {
   try {
@@ -32,5 +33,6 @@ export function resolveDefaultThinkingLevel(cwd?: string | null): string | null 
   const agentDir = process.env.PI_CODING_AGENT_DIR
     ? process.env.PI_CODING_AGENT_DIR.replace(/^~(?=$|\/)/, os.homedir())
     : join(os.homedir(), '.pi', 'agent')
-  return readThinkingLevelFrom(join(agentDir, 'settings.json'))
+  const globalLevel = readGlobalPiSettings(agentDir)?.['defaultThinkingLevel']
+  return typeof globalLevel === 'string' ? globalLevel : null
 }

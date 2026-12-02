@@ -372,9 +372,9 @@ export function registerSystemRoutes(deps: RouteDeps, auth?: LiveSessionBrowserA
 
   // Dashboard config
   app.get('/api/dash/config', (_req: Request, res: Response) => res.json(piEnv.getDashConfig()))
-  app.put('/api/dash/config', requireAuth((req: Request, res: Response) => {
+  app.put('/api/dash/config', requireAuth(async (req: Request, res: Response) => {
     try {
-      const saved = piEnv.saveDashConfig(req.body)
+      const saved = await piEnv.saveDashConfig(req.body)
       res.json(saved)
     } catch (e: any) { res.status(500).json({ error: e.message }) }
   }))

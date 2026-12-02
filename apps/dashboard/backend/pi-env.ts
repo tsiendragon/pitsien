@@ -2,22 +2,31 @@
  * Pi environment data — reads real data from the pi setup, vault, crontab, etc.
  * Uses sqlite3 CLI for memory DB access (avoids native module compilation).
  */
-import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, writeFileSync } from 'fs'
+import { readFileSync, readdirSync, statSync, existsSync } from 'fs'
 import { join } from 'path'
 import { execSync } from 'child_process'
 import { homedir } from 'os'
 import { extractText } from './session-store.js'
+import {
+  hasUnifiedConfig,
+  readUnifiedSection,
+  saveUnifiedDashConfig,
+  updateUnifiedSection,
+  writeLegacyJson,
+} from './unified-config.js'
 
+function dashConfigPath(): string {
+  return join(homedir(), '.pi', 'dashboard.json')
+}
 const HOME = homedir()
 const PI_DIR = join(HOME, '.pi', 'agent')
 const MEMORY_DB = join(HOME, '.pi', 'memory', 'memory.db')
 const SESSIONS_DIR = join(PI_DIR, 'sessions')
-const DASH_CONFIG_PATH = join(HOME, '.pi', 'dashboard.json')
 
 // ── Interfaces ──
 
 import type { Lesson, Fact, Skill } from '@shared/types.js'
-import type { TasksConfig } from '@shared/tasks.js'
+import type { ExternalProviderConfig, TasksConfig } from '@shared/tasks.js'
 
 interface VaultDirs {
   daily: string
@@ -32,10 +41,15 @@ interface VaultConfig {
   dirs: VaultDirs
 }
 
-interface DashConfig {
+export interface DashConfig {
   vault: VaultConfig
   tasks?: TasksConfig
   [key: string]: unknown
+}
+
+export interface DashConfigMutation<T> {
+  config: DashConfig
+  value: T
 }
 
 interface MemoryStats {
@@ -125,11 +139,10 @@ function sanitizeExternalProviders(raw: unknown): NonNullable<TasksConfig['provi
     if (p.kind === 'command') {
       const command = Array.isArray(p.command) ? p.command.filter((c): c is string => typeof c === 'string') : []
       if (!command.length) continue
-      out.push({
-        kind: 'command', id, label, enabled: p.enabled !== false, command,
-        cwd: typeof p.cwd === 'string' ? p.cwd : undefined,
-        timeoutMs: typeof p.timeoutMs === 'number' ? p.timeoutMs : undefined,
-      })
+      const provider: ExternalProviderConfig = { kind: 'command', id, label, enabled: p.enabled !== false, command }
+      if (typeof p.cwd === 'string') provider.cwd = p.cwd
+      if (typeof p.timeoutMs === 'number') provider.timeoutMs = p.timeoutMs
+      out.push(provider)
     } else if (p.kind === 'file') {
       if (typeof p.file !== 'string' || !p.file.trim()) continue
       out.push({ kind: 'file', id, label, enabled: p.enabled !== false, file: p.file })
@@ -147,7 +160,7 @@ function normalizeTasksConfig(raw: unknown): TasksConfig {
         .filter((lane): lane is TasksConfig['lanes'][number] => !!lane && typeof (lane as { id?: unknown }).id === 'string')
         .map(lane => ({ id: lane.id, label: lane.label || lane.id, match: lane.match || {} }))
     : DEFAULT_TASKS_CONFIG.lanes
-  return {
+  const tasks: TasksConfig = {
     enabled: r.enabled !== false,
     journal: {
       autoDetect: r.journal?.autoDetect !== false,
@@ -158,40 +171,60 @@ function normalizeTasksConfig(raw: unknown): TasksConfig {
     },
     lanes,
     defaultView: r.defaultView === 'survey' ? 'survey' : 'execute',
-    jiraBaseUrl: typeof r.jiraBaseUrl === 'string' && /^https?:\/\/\S+$/i.test(r.jiraBaseUrl.trim())
-      ? r.jiraBaseUrl.trim()
-      : undefined,
     providers: sanitizeExternalProviders(r.providers),
   }
+  if (typeof r.jiraBaseUrl === 'string' && /^https?:\/\/\S+$/i.test(r.jiraBaseUrl.trim())) {
+    tasks.jiraBaseUrl = r.jiraBaseUrl.trim()
+  }
+  return tasks
 }
 
 export function getTasksConfig(): TasksConfig {
   return normalizeTasksConfig(getDashConfig().tasks)
 }
 
-let _dashConfig: DashConfig | null = null
-
-export function getDashConfig(): DashConfig {
-  if (_dashConfig) return _dashConfig
-  try {
-    if (existsSync(DASH_CONFIG_PATH)) {
-      const raw = JSON.parse(readFileSync(DASH_CONFIG_PATH, 'utf-8')) as Partial<DashConfig> & { vault?: Partial<VaultConfig> & { dirs?: Partial<VaultDirs> } }
-      _dashConfig = { ...DEFAULT_DASH_CONFIG, ...raw, vault: { ...DEFAULT_DASH_CONFIG.vault, ...raw.vault, dirs: { ...DEFAULT_DASH_CONFIG.vault.dirs, ...(raw.vault?.dirs || {}) } }, tasks: normalizeTasksConfig(raw.tasks) }
-    } else {
-      _dashConfig = { ...DEFAULT_DASH_CONFIG, tasks: normalizeTasksConfig(undefined) }
-    }
-  } catch {
-    _dashConfig = { ...DEFAULT_DASH_CONFIG, tasks: normalizeTasksConfig(undefined) }
-  }
-  return _dashConfig!
+function normalizeDashConfig(config: Partial<DashConfig> & { vault?: Partial<VaultConfig> & { dirs?: Partial<VaultDirs> } }): DashConfig {
+  return { ...DEFAULT_DASH_CONFIG, ...config, vault: { ...DEFAULT_DASH_CONFIG.vault, ...config.vault, dirs: { ...DEFAULT_DASH_CONFIG.vault.dirs, ...(config.vault?.dirs || {}) } }, tasks: normalizeTasksConfig(config.tasks) }
 }
 
-export function saveDashConfig(config: Partial<DashConfig> & { vault?: Partial<VaultConfig> & { dirs?: Partial<VaultDirs> } }): DashConfig {
-  _dashConfig = { ...DEFAULT_DASH_CONFIG, ...config, vault: { ...DEFAULT_DASH_CONFIG.vault, ...config.vault, dirs: { ...DEFAULT_DASH_CONFIG.vault.dirs, ...(config.vault?.dirs || {}) } }, tasks: normalizeTasksConfig(config.tasks) }
-  const dir = join(HOME, '.pi')
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-  writeFileSync(DASH_CONFIG_PATH, JSON.stringify(_dashConfig, null, 2) + '\n')
-  return _dashConfig
+export function getDashConfig(): DashConfig {
+  let raw: Partial<DashConfig> & { vault?: Partial<VaultConfig> & { dirs?: Partial<VaultDirs> } } = {}
+  try {
+    if (hasUnifiedConfig()) {
+      raw = readUnifiedSection('dashboard') ?? {}
+    } else if (existsSync(dashConfigPath())) {
+      raw = JSON.parse(readFileSync(dashConfigPath(), 'utf-8')) as Partial<DashConfig> & { vault?: Partial<VaultConfig> & { dirs?: Partial<VaultDirs> } }
+    }
+  } catch {}
+  return normalizeDashConfig(raw)
+}
+
+export async function saveDashConfig(config: Partial<DashConfig> & { vault?: Partial<VaultConfig> & { dirs?: Partial<VaultDirs> } }): Promise<DashConfig> {
+  const normalized = normalizeDashConfig(config)
+  if (hasUnifiedConfig()) await saveUnifiedDashConfig(normalized)
+  else writeLegacyJson(dashConfigPath(), normalized)
+  return normalized
+}
+
+/** Change only the named Dashboard fields, so a concurrent writer's other fields survive. */
+export async function updateDashConfig(fields: Partial<DashConfig>): Promise<void> {
+  await mutateDashConfig(current => ({ config: { ...current, ...fields }, value: undefined }))
+}
+
+/** Keep a field-level read/mutate/write in the shared unified section lock when opted in. */
+export async function mutateDashConfig<T>(mutate: (current: DashConfig) => DashConfigMutation<T> | Promise<DashConfigMutation<T>>): Promise<T> {
+  if (hasUnifiedConfig()) {
+    let result!: T
+    await updateUnifiedSection('dashboard', async current => {
+      const mutation = await mutate(normalizeDashConfig(current ?? {}))
+      result = mutation.value
+      return mutation.config
+    })
+    return result
+  }
+  const mutation = await mutate(getDashConfig())
+  writeLegacyJson(dashConfigPath(), mutation.config)
+  return mutation.value
 }
 
 function getVaultDir(): string {

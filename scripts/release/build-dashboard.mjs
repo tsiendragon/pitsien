@@ -17,17 +17,27 @@
  *   - 格式 ESM + CJS 依赖：banner 里注入 createRequire，否则 express/body-parser 这类 CJS
  *     包会抛 `Dynamic require of "path" is not supported`。
  *   - node-pty 必须 external：它 require `build/Release/pty.node` 原生二进制。
+ *     设置了 PITSEN_PTY_NODEDIR（指向解压的 headers 目录）时用当前 Node 的官方头文件重建；
+ *     不能用 distro node-gyp 的 -lnode：会让 standalone Node 加载另一套 libnode，退出时 SIGSEGV。
+ *     未设置时**不** fail，而是回退到 apps/dashboard/node_modules/node-pty 已安装的 prebuilt
+ *     二进制并打印警告（CI 没有 headers 也要能出包）；正式发布必须带 PITSEN_PTY_NODEDIR 重建。
+ *     PITSEN_PTY_NODEDIR 一旦设置就必须有效：缺头文件 / 版本不符 / node-gyp 失败仍然直接退出 1。
+ *     摘要 JSON 里的 `ptyMode`（rebuilt | prebuilt）与 `ptyWarning` 标明走的是哪条路径。
  *
  * 用法
  *   node scripts/release/build-dashboard.mjs            # 构建 + 打印摘要
  *   node scripts/release/build-dashboard.mjs --json     # 只打印 JSON 摘要（给测试用）
  *   node scripts/release/build-dashboard.mjs --out DIR  # 换输出目录（默认 apps/dashboard/dist-selfhost）
  *
- * 退出码：0 成功；非 0 失败（缺 entry / alias 目标 / esbuild 报错 / 产物里有意外裸依赖）。
+ * 退出码：0 成功（包括未设 PITSEN_PTY_NODEDIR、回退 prebuilt 的情况）；非 0 失败
+ * （缺 entry / alias 目标 / esbuild 报错 / 产物里有意外裸依赖 / 已设置的 PITSEN_PTY_NODEDIR 无效 /
+ *  没有可用 prebuilt 且无法重建）。
  */
+import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -36,6 +46,8 @@ const APP_DIR = join(REPO_ROOT, "apps", "dashboard");
 const ENTRY = join(APP_DIR, "backend", "server.ts");
 const SDK_BUNDLE = join(REPO_ROOT, "packages", "coding-agent", "dist", "bundle", "index.js");
 const PTY_SRC = join(APP_DIR, "node_modules", "node-pty");
+const PTY_NODEDIR = process.env.PITSEN_PTY_NODEDIR;
+const NODE_GYP = join(REPO_ROOT, "node_modules", "pnpm", "dist", "node_modules", "node-gyp", "bin", "node-gyp.js");
 
 /** 打进 bundle 的 CJS/ESM 依赖都来自 apps/dashboard/node_modules（靠 absWorkingDir 解析）。 */
 const EXTERNALS = ["node-pty"];
@@ -117,6 +129,95 @@ function dirSize(path) {
 	return total;
 }
 
+/** Build against the selected Node's headers, not a distro Node that node-gyp's shebang happens to use. */
+function rebuildPty() {
+	if (!PTY_NODEDIR) fail("node-pty 原生构建需要 PITSEN_PTY_NODEDIR=<node-v<版本>-headers 解压目录>");
+	const versionFile = join(PTY_NODEDIR, "include", "node", "node_version.h");
+	if (!existsSync(versionFile)) fail(`PITSEN_PTY_NODEDIR 缺少 Node 头文件: ${PTY_NODEDIR}`);
+	const headers = readFileSync(versionFile, "utf8");
+	const version = ["MAJOR", "MINOR", "PATCH"]
+		.map((part) => headers.match(new RegExp(`^#define NODE_${part}_VERSION (\\d+)$`, "m"))?.[1])
+		.join(".");
+	if (version !== process.versions.node) fail(`Node 头文件版本 ${version} 与运行版本 ${process.versions.node} 不一致`);
+	if (!existsSync(NODE_GYP)) fail(`找不到仓库内 node-gyp: ${NODE_GYP}（先安装根依赖）`);
+	const result = spawnSync(
+		process.execPath,
+		[NODE_GYP, "rebuild", "--nodedir", PTY_NODEDIR, "--loglevel", "error"],
+		{
+			cwd: PTY_SRC,
+			env: { ...process.env, npm_config_build_from_source: "true" },
+			encoding: "utf8",
+			timeout: 120_000,
+		},
+	);
+	if (result.error || result.status !== 0) {
+		fail(
+			`node-pty ${process.versions.node} 原生模块构建失败（exit ${result.status ?? "?"}）：\n` +
+				`${result.stdout ?? ""}\n${result.stderr ?? ""}\n${result.error?.message ?? ""}`,
+		);
+	}
+}
+
+/**
+ * 决定 node-pty 的来源：有 PITSEN_PTY_NODEDIR 就重建（无效即 fail），没有就回退 prebuilt。
+ *
+ * 回退路径存在的理由：GitHub CI 拿不到 Node 头文件，`check:release` 里的 selfhost 冒烟会跑
+ * 本脚本，无法重建不等于产物不可用 —— 用 npm 装好的 prebuilt 先出包，同时把「这是 prebuilt」
+ * 的警告打进摘要，避免把未重建的产物当成正式发布物。
+ */
+function preparePty() {
+	if (PTY_NODEDIR) {
+		rebuildPty();
+		return { ptyMode: "rebuilt", ptyNodeDir: PTY_NODEDIR, ptyWarning: null };
+	}
+	const nativeBinary = join(PTY_SRC, "build", "Release", "pty.node");
+	if (!existsSync(nativeBinary)) {
+		fail(
+			`node-pty 没有可直接使用的 prebuilt 二进制: ${nativeBinary}\n` +
+				`  先跑 npm --prefix apps/dashboard install，或设置 PITSEN_PTY_NODEDIR=<node-v${process.versions.node}-headers 解压目录> 重建`,
+		);
+	}
+	const ptyWarning =
+		`PITSEN_PTY_NODEDIR 未设置，回退使用 prebuilt node-pty（${relative(REPO_ROOT, nativeBinary)}）：` +
+		`该二进制未按当前 Node ${process.versions.node} 的官方头文件重建，正式发布必须带 ` +
+		`PITSEN_PTY_NODEDIR 重建，否则 standalone Node 加载 distro libnode 时可能在退出阶段 SIGSEGV`;
+	return { ptyMode: "prebuilt", ptyNodeDir: null, ptyWarning };
+}
+
+/**
+ * 原生模块自检：子进程 require 后用 writeFileSync 落哨兵文件，再区分「加载失败」与
+ * 「加载成功但退出时崩」。哨兵写文件而不是 console.log：POSIX 上管道是异步写，进程崩掉时
+ * 缓冲的 stdout 会丢，只看 stdout 会把「加载后就崩」误判成「加载不了」。
+ * rebuilt 路径必须干净退出（否则就是链接到了另一套 libnode）；prebuilt 路径的退出异常只降级为警告。
+ */
+function checkPtyNative(ptyDst, { strict }) {
+	const markerDir = mkdtempSync(join(tmpdir(), "pitsien-pty-load-"));
+	const markerFile = join(markerDir, "loaded");
+	try {
+		const script =
+			`require(${JSON.stringify(ptyDst)});` +
+			`require("node:fs").writeFileSync(${JSON.stringify(markerFile)}, "loaded");`;
+		const result = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 10_000 });
+		const detail =
+			`code=${result.status} signal=${result.signal}\n` +
+			`${result.stdout ?? ""}\n${result.stderr ?? ""}\n${result.error?.message ?? ""}`;
+		if (!existsSync(markerFile)) {
+			fail(
+				`node-pty 在 ${process.version} 无法加载（先跑 npm --prefix apps/dashboard install 或设 PITSEN_PTY_NODEDIR 重建）：\n${detail}`,
+			);
+		}
+		const cleanExit = result.status === 0 && result.signal === null && !result.error;
+		if (strict && !cleanExit) {
+			fail(
+				`重建后的 node-pty 在 ${process.version} 加载后未能正常退出（疑似链接了另一套 libnode）：\n${detail}`,
+			);
+		}
+		return { cleanExit, detail };
+	} finally {
+		rmSync(markerDir, { recursive: true, force: true });
+	}
+}
+
 function formatBytes(bytes) {
 	const units = ["B", "KB", "MB", "GB"];
 	let value = bytes;
@@ -184,6 +285,7 @@ async function main() {
 		external: EXTERNALS,
 		banner: { js: BANNER },
 		alias: {
+			"@earendil-works/pi-coding-agent/pitsien-config": join(REPO_ROOT, "packages", "coding-agent", "src", "core", "pitsien-config", "index.ts"),
 			"@earendil-works/pi-coding-agent": SDK_BUNDLE,
 			"@shared": join(APP_DIR, "shared", "src"),
 		},
@@ -210,6 +312,10 @@ async function main() {
 	assertNoStrayImports(outFile);
 	assertBannerIntact(outFile);
 
+	// N-API 的 JS ABI 兼容不代表可加载另一套 Node 的 ELF/libnode 链接；有 headers 时复制前按实际 Node 重建。
+	const pty = preparePty();
+	if (pty.ptyWarning) console.warn(`⚠️  ${pty.ptyWarning}`);
+
 	// node-pty：过滤复制原生模块及其 JS 壳。
 	const ptyDst = join(opts.outDir, "node_modules", "node-pty");
 	mkdirSync(ptyDst, { recursive: true });
@@ -221,6 +327,11 @@ async function main() {
 		mkdirSync(dirname(dst), { recursive: true });
 		cpSync(src, dst, { recursive: true, dereference: true });
 		ptyFiles += statSync(src).isDirectory() ? walkFiles(dst).length : 1;
+	}
+
+	const nativeCheck = checkPtyNative(ptyDst, { strict: pty.ptyMode === "rebuilt" });
+	if (pty.ptyWarning && !nativeCheck.cleanExit) {
+		console.warn(`⚠️  prebuilt node-pty 加载后未正常退出（正式发布应带 PITSEN_PTY_NODEDIR 重建）：\n${nativeCheck.detail}`);
 	}
 
 	const bundleBytes = statSync(outFile).size;
@@ -237,6 +348,9 @@ async function main() {
 		entryCount: Object.keys(result.metafile.outputs ?? {}).length,
 		externals: EXTERNALS,
 		alias: { "@earendil-works/pi-coding-agent": relative(REPO_ROOT, SDK_BUNDLE) },
+		ptyMode: pty.ptyMode,
+		ptyNodeDir: pty.ptyNodeDir,
+		ptyWarning: pty.ptyWarning,
 		warnings: warnings.length,
 		durationMs: Date.now() - startedAt,
 	};
@@ -249,7 +363,11 @@ async function main() {
 	console.log("✅ Dashboard 自足 bundle 构建完成");
 	console.log(`   入口     ${relative(REPO_ROOT, ENTRY)}`);
 	console.log(`   产物     ${summary.bundle}  (${formatBytes(bundleBytes)})`);
-	console.log(`   node-pty ${summary.ptyDir}  ${ptyFiles} 个文件 ${formatBytes(ptyBytes)}（已剔除 prebuilds）`);
+	console.log(
+		`   node-pty ${summary.ptyDir}  ${ptyFiles} 个文件 ${formatBytes(ptyBytes)}（已剔除 prebuilds，` +
+			`${pty.ptyMode === "rebuilt" ? `按 ${pty.ptyNodeDir} 头文件重建` : "prebuilt 未重建"}）`,
+	);
+	if (pty.ptyWarning) console.log(`   ⚠️  ${pty.ptyWarning}`);
 	console.log(`   合计     ${formatBytes(totalBytes)}，耗时 ${summary.durationMs}ms`);
 	console.log(`   external ${EXTERNALS.join(", ")}`);
 	if (warnings.length > 0) {

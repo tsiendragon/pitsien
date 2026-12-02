@@ -4,7 +4,9 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "outDir": "../dist/backend",
-    "rootDir": "..",
+    "rootDir": "../../..",
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
     "strict": true,
     "esModuleInterop": true,
     "declaration": true,
@@ -14,6 +16,6 @@
       "@shared/*": ["../shared/src/*"]
     }
   },
-  "include": ["./**/*.ts", "../shared/src/**/*.ts"],
+  "include": ["./**/*.ts", "../shared/src/**/*.ts", "../../../packages/coding-agent/src/core/pitsien-config/**/*.ts"],
   "exclude": ["__tests__"]
 }

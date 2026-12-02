@@ -1,7 +1,7 @@
 /**
  * Tests for pi-env.js
  */
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect } from 'vitest'
 
 // We import the functions — some depend on filesystem state, so we test
 // what we can without mocking the entire fs.
@@ -22,11 +22,12 @@ describe('getDashConfig', () => {
     expect(config.vault.dirs).toHaveProperty('recipes')
   })
 
-  it('returns consistent results on repeated calls (caching)', async () => {
+  it('returns fresh, equivalent reads after caching was removed', async () => {
     const { getDashConfig } = await import('../pi-env.js')
     const config1 = getDashConfig()
     const config2 = getDashConfig()
-    expect(config1).toBe(config2) // same reference due to caching
+    expect(config2).toEqual(config1)
+    expect(config2).not.toBe(config1)// same reference due to caching
   })
 })
 

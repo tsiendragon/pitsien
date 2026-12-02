@@ -210,6 +210,9 @@ export interface InstallPackageResult {
 
 export function installPackage(options: InstallPackageOptions): Promise<InstallPackageResult>;
 
+/** Run `pi` without a shell or config lock; the caller owns operation locking. */
+export function runPiCommand(spec: PiRunSpec): Promise<PiRunResult>;
+
 export interface RestoreBackupOptions {
 	agentDir: string;
 	/** Must be a `settings-*.json` inside `<agent dir>/backups`. */

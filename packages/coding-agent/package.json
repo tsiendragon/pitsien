@@ -18,6 +18,10 @@
 		},
 		"./rpc-entry": {
 			"import": "./dist/bundle/rpc-entry.js"
+		},
+		"./pitsien-config": {
+			"types": "./dist/core/pitsien-config/index.d.ts",
+			"import": "./dist/core/pitsien-config/index.js"
 		}
 	},
 	"files": [

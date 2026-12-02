@@ -71,6 +71,11 @@ function write(path: string, content: string): void {
   writeFileSync(path, content, 'utf-8')
 }
 
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name]
+  else process.env[name] = value
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'pi-dash-ext-inventory-'))
 })
@@ -360,6 +365,34 @@ describe('buildExtensionInventory', () => {
       writeFileSync(join(agentDir, 'settings.json'), JSON.stringify(settings2), 'utf-8')
       const one = buildExtensionInventory({ agentDir, env: { MISSING_ROOT: undefined }, io })
       expect(one.packages[0]).toMatchObject({ sourceKind: 'git', exists: true, resolved: installed })
+    }
+  })
+
+  it('reads packages and extensions from unified settings without using stale legacy settings', () => {
+    const { agentDir, pkgDir } = seed()
+    const settings = JSON.parse(readFileSync(join(agentDir, 'settings.json'), 'utf-8'))
+    const configPath = join(dir, 'config.json')
+    write(configPath, JSON.stringify({ version: 1, pi: { version: 1, settings } }))
+    const originalHome = process.env['HOME']
+    const originalConfig = process.env['PITSIEN_CONFIG_FILE']
+    const originalAgent = process.env['PI_CODING_AGENT_DIR']
+    process.env['HOME'] = dir
+    process.env['PITSIEN_CONFIG_FILE'] = configPath
+    delete process.env['PI_CODING_AGENT_DIR']
+    const defaultAgent = join(dir, '.pi', 'agent')
+    try {
+      const unified = buildExtensionInventory({ agentDir: defaultAgent, env: { MISSING_ROOT: undefined }, io })
+      expect(unified.settingsPath).toBe(configPath)
+      expect(unified.packages.some((pkg) => pkg.resolved === pkgDir)).toBe(true)
+      expect(unified.counts.applied).toBe(5)
+      write(join(agentDir, 'settings.json'), JSON.stringify({ packages: [], extensions: [] }))
+      expect(buildExtensionInventory({ agentDir: defaultAgent, env: { MISSING_ROOT: undefined }, io }).counts.applied).toBe(5)
+      process.env['PI_CODING_AGENT_DIR'] = agentDir
+      expect(buildExtensionInventory({ agentDir, env: { MISSING_ROOT: undefined }, io }).counts.applied).toBe(0)
+    } finally {
+      restoreEnv('HOME', originalHome)
+      restoreEnv('PITSIEN_CONFIG_FILE', originalConfig)
+      restoreEnv('PI_CODING_AGENT_DIR', originalAgent)
     }
   })
 

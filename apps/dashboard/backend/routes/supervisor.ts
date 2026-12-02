@@ -4,7 +4,7 @@ import os from 'node:os'
 import { realpath } from 'node:fs/promises'
 import type { LiveSessionBrowserAuth } from '../live-sessions/auth.js'
 import { requireBrowserAuth } from './require-browser-auth.js'
-import { getDashConfig, saveDashConfig } from '../pi-env.js'
+import { getDashConfig, updateDashConfig } from '../pi-env.js'
 import type { SupervisorConfig, SupervisorRequest } from '../../shared/src/supervisor.js'
 import type { SupervisorRuntime } from '../supervisor/runtime.js'
 import type { SupervisorService } from '../supervisor/service.js'
@@ -62,7 +62,7 @@ export function registerSupervisorRoutes(options: { app: Express; auth: LiveSess
   const { app, auth, runtime, service, store } = options
   app.use('/api/supervisor', requireBrowserAuth(auth), (_req, res, next) => { res.set('Cache-Control', 'private, no-store'); next() })
   app.get('/api/supervisor/config', (_req, res) => res.json(normalizeSupervisorConfig(getDashConfig().supervisor)))
-  app.put('/api/supervisor/config', (req, res) => {
+  app.put('/api/supervisor/config', async (req, res) => {
     try {
       const raw = req.body?.config as SupervisorConfig
       if (!raw || typeof raw !== 'object' || typeof raw.enabled !== 'boolean') return res.status(400).json({ error: 'invalid_supervisor_config' })
@@ -71,7 +71,7 @@ export function registerSupervisorRoutes(options: { app: Express; auth: LiveSess
       const config = normalizeSupervisorConfig(raw)
       const paths = [config.cwd, config.agentResources.rolePath, ...config.agentResources.skillPaths, ...config.agentResources.extensionPaths, ...config.allowedRoots]
       if (paths.some(p => !path.isAbsolute(p)) || !Number.isFinite(config.pollIntervalMs) || !Number.isFinite(config.staleAfterMs)) return res.status(400).json({ error: 'absolute_paths_and_finite_intervals_required' })
-      saveDashConfig({ ...getDashConfig(), supervisor: minimalSupervisorConfig(config) }); return res.json(config)
+      await updateDashConfig({ supervisor: minimalSupervisorConfig(config) }); return res.json(config)
     } catch(e) { routeError(res, e) }
   })
   app.get('/api/supervisor/state', async (_req, res) => { try { res.json(await runtime.state()) } catch(e) { routeError(res, e) } })

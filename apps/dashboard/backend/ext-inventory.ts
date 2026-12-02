@@ -13,6 +13,8 @@
  */
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 
+import { globalPiSettingsPath, readGlobalPiSettings } from './unified-config.js'
+
 import type {
   AutoDiscovered,
   CrossPackageImport,
@@ -142,11 +144,11 @@ export interface BuildInput {
 }
 
 export function buildExtensionInventory({ agentDir, env, io }: BuildInput): ExtInventory {
-  const settingsPath = join(agentDir, 'settings.json')
+  const settingsPath = globalPiSettingsPath(agentDir)
   const configPath = join(agentDir, 'extensions.config.json')
   const warnings: string[] = []
 
-  const settings = io.readJson(settingsPath)
+  const settings = readGlobalPiSettings(agentDir)
   if (!settings) warnings.push(`cannot read ${settingsPath}`)
   const config = io.readJson(configPath)
 

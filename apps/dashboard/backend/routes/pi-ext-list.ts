@@ -10,6 +10,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'f
 import { join } from 'path'
 import os from 'os'
 import { buildExtensionInventory, deriveExtensionDependencies, type InventoryIo } from '../ext-inventory.js'
+import { fingerprint, globalPiSettingsPath } from '../unified-config.js'
 
 function agentDir(): string {
   return process.env['PI_CODING_AGENT_DIR'] ?? join(os.homedir(), '.pi', 'agent')
@@ -81,14 +82,17 @@ const io: InventoryIo = {
 }
 
 /**
- * Cache for the dependency scan: keyed by settings.json mtime+size. The scan reads many files, so
+ * Cache for the dependency scan: keyed by active global settings content. The scan reads many files, so
  * repeated page loads must not redo it; any settings change invalidates it.
  */
 const depsCache = new Map<string, { key: string; payload: unknown }>()
 
-function depsCacheKey(agentDirectory: string): string {
+export function extensionDependenciesCacheKey(agentDirectory: string): string {
+  const path = globalPiSettingsPath(agentDirectory)
+  const configFingerprint = fingerprint(path)
+  if (configFingerprint !== null) return configFingerprint
   try {
-    const stats = statSync(join(agentDirectory, 'settings.json'))
+    const stats = statSync(path)
     return `${stats.mtimeMs}:${stats.size}`
   } catch {
     return 'missing'
@@ -109,7 +113,7 @@ export function registerPiExtListRoutes({ app }: { app: Express }): void {
 
   app.get('/api/pi/ext/deps', (_req: Request, res: Response) => {
     const dir = agentDir()
-    const key = depsCacheKey(dir)
+    const key = extensionDependenciesCacheKey(dir)
     const cached = depsCache.get(dir)
     if (cached && cached.key === key) {
       res.json({ ...(cached.payload as Record<string, unknown>), cached: true })

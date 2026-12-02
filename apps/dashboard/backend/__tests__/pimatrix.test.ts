@@ -51,10 +51,10 @@ describe('findProjectRoot', () => {
 })
 
 describe('settingsPackagePaths', () => {
-  it('resolves local sources against the settings file and skips registries', () => {
+  it('resolves local sources against the agent directory and skips registries', () => {
     const root = fixture()
     try {
-      writeFileSync(join(root, 'settings.json'), JSON.stringify({
+      const paths = settingsPackagePaths({
         packages: [
           '/abs/pi_matrix',
           '../../repos/pi_matrix',
@@ -64,8 +64,7 @@ describe('settingsPackagePaths', () => {
           { source: 'https://example.com/x.tgz' },
           42,
         ],
-      }))
-      const paths = settingsPackagePaths(join(root, 'settings.json'))
+      }, root)
       expect(paths).toContain('/abs/pi_matrix')
       expect(paths).toContain(join(root, '..', '..', 'repos', 'pi_matrix'))
       expect(paths).toContain(join(root, 'relative', 'package'))
@@ -76,13 +75,60 @@ describe('settingsPackagePaths', () => {
     }
   })
 
-  it('returns an empty list for a missing or malformed file', () => {
+  it('returns an empty list for absent or malformed package settings', () => {
     const root = fixture()
     try {
-      expect(settingsPackagePaths(join(root, 'missing.json'))).toEqual([])
-      writeFileSync(join(root, 'bad.json'), '{not json')
-      expect(settingsPackagePaths(join(root, 'bad.json'))).toEqual([])
+      expect(settingsPackagePaths({}, root)).toEqual([])
+      expect(settingsPackagePaths({ packages: 'not-an-array' }, root)).toEqual([])
     } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('unified package discovery', () => {
+  it('locates the kernel from unified global settings and ignores stale legacy packages', () => {
+    const root = fixture()
+    const home = join(root, 'home')
+    const agent = join(home, '.pi', 'agent')
+    const unifiedPackage = join(root, 'unified-package')
+    const legacyPackage = join(root, 'legacy-package')
+    try {
+      for (const directory of [agent, join(unifiedPackage, 'verifier', 'src', 'pimatrix'), join(legacyPackage, 'verifier', 'src', 'pimatrix')]) {
+        mkdirSync(directory, { recursive: true })
+      }
+      writeFileSync(join(unifiedPackage, 'verifier', 'src', 'pimatrix', '__init__.py'), '')
+      writeFileSync(join(legacyPackage, 'verifier', 'src', 'pimatrix', '__init__.py'), '')
+      writeFileSync(join(agent, 'settings.json'), JSON.stringify({ packages: [legacyPackage] }))
+      const configPath = join(root, 'config.json')
+      writeFileSync(configPath, JSON.stringify({ version: 1, pi: { version: 1, settings: { packages: ['../../../unified-package'] } } }))
+      vi.stubEnv('HOME', home)
+      vi.stubEnv('PI_CODING_AGENT_DIR', undefined)
+      vi.stubEnv('PITSIEN_CONFIG_FILE', configPath)
+      vi.stubEnv('PIMATRIX_PACKAGE', undefined)
+      expect(locatePackage()).toBe(unifiedPackage)
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps custom-agent package discovery on legacy settings', () => {
+    const root = fixture()
+    const agent = join(root, 'custom-agent')
+    const trusted = join(root, 'trusted')
+    try {
+      mkdirSync(agent, { recursive: true })
+      mkdirSync(join(trusted, 'verifier', 'src', 'pimatrix'), { recursive: true })
+      writeFileSync(join(trusted, 'verifier', 'src', 'pimatrix', '__init__.py'), '')
+      writeFileSync(join(agent, 'settings.json'), JSON.stringify({ packages: [trusted] }))
+      writeFileSync(join(root, 'config.json'), JSON.stringify({ version: 1, pi: { version: 1, settings: { packages: ['/missing'] } } }))
+      vi.stubEnv('PI_CODING_AGENT_DIR', agent)
+      vi.stubEnv('PITSIEN_CONFIG_FILE', join(root, 'config.json'))
+      vi.stubEnv('PIMATRIX_PACKAGE', undefined)
+      expect(locatePackage()).toBe(trusted)
+    } finally {
+      vi.unstubAllEnvs()
       rmSync(root, { recursive: true, force: true })
     }
   })

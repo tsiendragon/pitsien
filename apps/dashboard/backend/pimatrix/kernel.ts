@@ -11,6 +11,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { readGlobalPiSettings } from '../unified-config.js'
 import type {
   PimatrixClaim,
   PimatrixDoctorResponse,
@@ -101,22 +102,16 @@ interface PackageEntry {
   source?: unknown
 }
 
-/** Local package sources declared by a pi settings file, resolved against that file. */
-export function settingsPackagePaths(settingsPath: string): string[] {
-  let raw: any
-  try {
-    raw = JSON.parse(readFileSync(settingsPath, 'utf-8'))
-  } catch {
-    return []
-  }
-  const packages = Array.isArray(raw?.packages) ? raw.packages : []
+/** Local package sources resolved against Pi's agent directory, regardless of their storage file. */
+export function settingsPackagePaths(settings: Record<string, unknown>, agentDirectory: string): string[] {
+  const packages = Array.isArray(settings['packages']) ? settings['packages'] : []
   const out: string[] = []
   for (const entry of packages) {
     const source = typeof entry === 'string' ? entry : (entry as PackageEntry)?.source
     if (typeof source !== 'string' || !source.trim()) continue
     if (/^(?:npm:|git:|https?:\/\/|ssh:\/\/|git:\/\/)/.test(source)) continue
-    const resolved = path.isAbsolute(source) ? source : path.resolve(path.dirname(settingsPath), source)
-    out.push(resolved)
+    const expanded = expandHome(source)
+    out.push(path.isAbsolute(expanded) ? expanded : path.resolve(agentDirectory, expanded))
   }
   return out
 }
@@ -146,7 +141,8 @@ export function locatePackage(): string | undefined {
     const candidate = path.resolve(expandHome(configured))
     return isPimatrixPackage(candidate) ? candidate : undefined
   }
-  for (const entry of settingsPackagePaths(path.join(agentDir(), 'settings.json'))) push(entry)
+  const directory = agentDir()
+  for (const entry of settingsPackagePaths(readGlobalPiSettings(directory) ?? {}, directory)) push(entry)
   push(path.join(os.homedir(), 'repos', 'pi_matrix'))
   return candidates.find(isPimatrixPackage)
 }

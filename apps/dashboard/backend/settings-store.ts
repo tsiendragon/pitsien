@@ -18,6 +18,16 @@ import { readFileSync } from 'fs'
 import { join } from 'path'
 import os from 'os'
 import { backupSettings, mutateSettings } from './config-sync.js'
+import {
+  backupUnifiedPiSettings,
+  mutateUnifiedPiSettings,
+  fingerprint,
+  hasUnifiedConfig,
+  isDefaultPiAgentDir,
+  queueUnifiedWrite,
+  readUnifiedSection,
+  unifiedConfigPath,
+} from './unified-config.js'
 
 export interface SettingsMutationResult<T> {
   result: T
@@ -59,7 +69,11 @@ export class SettingsStore {
   }
 
   get settingsPath(): string {
-    return join(this.agentDir, 'settings.json')
+    return this.usesUnifiedConfig ? unifiedConfigPath() : join(this.agentDir, 'settings.json')
+  }
+
+  private get usesUnifiedConfig(): boolean {
+    return isDefaultPiAgentDir(this.agentDir) && hasUnifiedConfig()
   }
 
   /** Backups directory, as the rollback route validates paths against. */
@@ -69,6 +83,9 @@ export class SettingsStore {
 
   /** Current settings (empty object when the file is missing or malformed, never throws). */
   read(): Record<string, unknown> {
+    if (this.usesUnifiedConfig) {
+      try { return readUnifiedSection('pi') ?? {} } catch { return {} }
+    }
     try {
       const parsed: unknown = JSON.parse(readFileSync(this.settingsPath, 'utf-8'))
       return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
@@ -84,6 +101,7 @@ export class SettingsStore {
    * the rollback route accepts and cannot race a writer that is mid-operation.
    */
   async snapshot(): Promise<string> {
+    if (this.usesUnifiedConfig) return queueUnifiedWrite(async () => backupUnifiedPiSettings(this.agentDir))
     const backup = await backupSettings({ agentDir: this.agentDir, operation: 'snapshot' })
     return backup.settingsPath
   }
@@ -101,6 +119,17 @@ export class SettingsStore {
     let result: T | undefined
     let before: Record<string, unknown> = {}
     let next: Record<string, unknown> | null = null
+
+    if (this.usesUnifiedConfig) {
+      return queueUnifiedWrite(async () => {
+        const outcome = await mutateUnifiedPiSettings(this.agentDir, options.expectedFingerprint, current => {
+          before = current
+          result = mutator(current, updated => { next = updated })
+          return next ?? undefined
+        })
+        return { result, ...outcome }
+      })
+    }
 
     const outcome = await mutateSettings({
       agentDir: this.agentDir,

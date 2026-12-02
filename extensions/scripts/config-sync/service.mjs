@@ -181,7 +181,7 @@ export async function installPackage(options) {
 		throw new ConfigSyncError(ERROR_CODES.invalidRequest, "installPackage needs a package source", { action });
 	}
 	const configPath = resolve(options.configPath ?? join(agentDir, "extensions.config.json"));
-	const run = options.run ?? spawnPiCommand;
+	const run = options.run ?? runPiCommand;
 	return withConfigLock(
 		{ agentDir, operation: `package-${action}`, timeoutMs: options.timeoutMs, staleMs: options.staleMs },
 		async (lock) => {
@@ -502,8 +502,8 @@ async function fsyncDirectory(directory) {
 	}
 }
 
-/** Default runner for {@link installPackage}: the `pi` binary as a child process. */
-async function spawnPiCommand({ command, args, env, cwd, timeoutMs }) {
+/** Run `pi` without a shell or config lock; the caller owns operation locking. */
+export async function runPiCommand({ command, args, env, cwd, timeoutMs }) {
 	return new Promise((resolveRun) => {
 		const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
 		let stdout = "";

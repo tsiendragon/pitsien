@@ -9,6 +9,8 @@ import { CONFIG_DIR_NAME, getAgentDir } from "../config.ts";
 import { normalizePath, resolvePath } from "../utils/paths.ts";
 import { stripBom } from "../utils/text.ts";
 import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dispatcher.ts";
+import { resolvePitsienConfigPaths } from "./pitsien-config/paths.ts";
+import { PitsienSettingsStorage, shouldUsePitsienConfig } from "./pitsien-config/settings-storage.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
 import type {
 	CacheWarmingMode,
@@ -316,7 +318,11 @@ export class SettingsManager {
 	): SettingsManager {
 		const resolvedCwd = resolvePath(cwd);
 		const resolvedAgentDir = resolvePath(agentDir);
-		const storage = new FileSettingsStorage(resolvedCwd, resolvedAgentDir);
+		const configPath = resolvePitsienConfigPaths().configPath;
+		const storage =
+			existsSync(configPath) && shouldUsePitsienConfig(resolvedAgentDir)
+				? new PitsienSettingsStorage(resolvedCwd, resolvedAgentDir, configPath)
+				: new FileSettingsStorage(resolvedCwd, resolvedAgentDir);
 		return SettingsManager.fromStorageWithPaths(storage, options, {
 			global: join(resolvedAgentDir, "settings.json"),
 			project: join(resolvedCwd, CONFIG_DIR_NAME, "settings.json"),

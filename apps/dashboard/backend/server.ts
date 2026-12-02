@@ -50,7 +50,7 @@ import {
 } from './routes/index.js'
 import { extensionBridgeRegistry } from './extension-bridge/registry.js'
 import { rpcExtensionBridgeServer } from './extension-bridge/rpc-server.js'
-import { getDashConfig, getTasksConfig, saveDashConfig } from './pi-env.js'
+import { getDashConfig, getTasksConfig } from './pi-env.js'
 import { normalizeSupervisorConfig, supervisorRoot } from './supervisor/config.js'
 import { SupervisorStore } from './supervisor/store.js'
 import { SupervisorService } from './supervisor/service.js'
@@ -58,7 +58,8 @@ import { SupervisorRuntime } from './supervisor/runtime.js'
 import { registerSupervisorRoutes, protectSupervisorFiles } from './routes/supervisor.js'
 import { registerRepoRoutes } from './routes/repos.js'
 import { registerModelConfigRoutes } from './routes/model-config.js'
-import { RepoStore, sanitizeEntries } from './repos/store.js'
+import { RepoStore } from './repos/store.js'
+import { dashboardRepoConfigIo } from './repos/config-io.js'
 import { JiraStatusStore } from './jira/status.js'
 import { TaskService } from './tasks/service.js'
 import { parseLiveSessionConfig } from './live-sessions/config.js'
@@ -103,11 +104,8 @@ asrRealtimeWss.on('connection', (ws, req) => {
 })
 const manager = new PiManager()
 const liveSessionConfig = parseLiveSessionConfig((getDashConfig() as Record<string, unknown>).liveSessions)
-/** `repos` in ~/.pi/dashboard.json — the Repos page and Live Pi start suggestions share it. */
-const repoStore = new RepoStore({
-  load: () => sanitizeEntries(getDashConfig().repos),
-  save: entries => { saveDashConfig({ ...getDashConfig(), repos: entries }) },
-})
+/** The Dashboard section stores repos; unified writes lock the complete read/mutate/save sequence. */
+const repoStore = new RepoStore(dashboardRepoConfigIo)
 const liveSessionAuth = new LiveSessionBrowserAuth()
 const liveSessionBroker = liveSessionConfig.enabled
   ? new LiveSessionBroker({ registry: liveSessionRegistry, roots: liveSessionConfig.roots })

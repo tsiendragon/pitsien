@@ -23,6 +23,7 @@ export {
 	planConfigSync,
 	readConfigState,
 	restoreBackup,
+	runPiCommand,
 	summarizePlan,
 	syncConfig,
 } from "./service.mjs";

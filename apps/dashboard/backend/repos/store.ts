@@ -8,9 +8,16 @@ import os from 'os'
 import path from 'path'
 import type { RepoEntry } from '../../shared/src/repos.js'
 
+export interface RepoMutation<T> {
+  entries: RepoEntry[]
+  value: T
+}
+
 export interface ConfigIo {
   load(): RepoEntry[]
-  save(entries: RepoEntry[]): void
+  save(entries: RepoEntry[]): void | Promise<void>
+  /** Unified storage runs the whole mutation while holding its shared configuration lock. */
+  mutate?<T>(operation: (current: RepoEntry[]) => RepoMutation<T> | Promise<RepoMutation<T>>): Promise<T>
 }
 
 export class RepoError extends Error {
@@ -85,52 +92,60 @@ export class RepoStore {
     return this.list().find(entry => entry.id === id)
   }
 
-  add(input: RepoInput): RepoEntry {
+  async add(input: RepoInput): Promise<RepoEntry> {
     if (typeof input.path !== 'string') throw new RepoError(400, 'path_required', '需要 path')
     const dir = canonical(input.path)
-    const entries = this.list()
-    const duplicate = entries.find(entry => realpathOrSelf(entry.path) === dir)
-    if (duplicate) throw new RepoError(409, 'path_duplicate', `该路径已登记为 ${duplicate.id}`)
-    let id: string
-    if (input.id === undefined || input.id === '') {
-      const base = slugify(path.basename(dir))
-      id = base
-      for (let n = 2; entries.some(entry => entry.id === id); n++) id = `${base}-${n}`.slice(0, 64)
-    } else {
-      id = String(input.id)
-      if (!ID_PATTERN.test(id)) throw new RepoError(400, 'id_invalid', 'id 只能含小写字母、数字、. _ -，且以字母或数字开头')
-      if (entries.some(entry => entry.id === id)) throw new RepoError(409, 'id_duplicate', `id ${id} 已存在`)
-    }
-    const entry = build(id, dir, input)
-    this.io.save([...entries, entry])
-    return entry
+    return this.mutate(entries => {
+      const duplicate = entries.find(entry => realpathOrSelf(entry.path) === dir)
+      if (duplicate) throw new RepoError(409, 'path_duplicate', `该路径已登记为 ${duplicate.id}`)
+      let id: string
+      if (input.id === undefined || input.id === '') {
+        const base = slugify(path.basename(dir))
+        id = base
+        for (let n = 2; entries.some(entry => entry.id === id); n++) id = `${base}-${n}`.slice(0, 64)
+      } else {
+        id = String(input.id)
+        if (!ID_PATTERN.test(id)) throw new RepoError(400, 'id_invalid', 'id 只能含小写字母、数字、. _ -，且以字母或数字开头')
+        if (entries.some(entry => entry.id === id)) throw new RepoError(409, 'id_duplicate', `id ${id} 已存在`)
+      }
+      const entry = build(id, dir, input)
+      return { entries: [...entries, entry], value: entry }
+    })
   }
 
   /** `id` is the stable key and never changes; everything else may. */
-  update(id: string, input: RepoInput): RepoEntry {
-    const entries = this.list()
-    const index = entries.findIndex(entry => entry.id === id)
-    if (index < 0) throw new RepoError(404, 'repo_not_found', `没有 id 为 ${id} 的仓库`)
-    const current = entries[index]!
-    let dir = current.path
-    if (input.path !== undefined) {
-      if (typeof input.path !== 'string') throw new RepoError(400, 'path_required', 'path 必须是字符串')
-      dir = canonical(input.path)
-      const duplicate = entries.find(entry => entry.id !== id && realpathOrSelf(entry.path) === dir)
-      if (duplicate) throw new RepoError(409, 'path_duplicate', `该路径已登记为 ${duplicate.id}`)
-    }
-    const merged: RepoInput = { ...current, ...input }
-    const next = build(id, dir, merged)
-    const copy = [...entries]
-    copy[index] = next
-    this.io.save(copy)
-    return next
+  async update(id: string, input: RepoInput): Promise<RepoEntry> {
+    return this.mutate(entries => {
+      const index = entries.findIndex(entry => entry.id === id)
+      if (index < 0) throw new RepoError(404, 'repo_not_found', `没有 id 为 ${id} 的仓库`)
+      const current = entries[index]!
+      let dir = current.path
+      if (input.path !== undefined) {
+        if (typeof input.path !== 'string') throw new RepoError(400, 'path_required', 'path 必须是字符串')
+        dir = canonical(input.path)
+        const duplicate = entries.find(entry => entry.id !== id && realpathOrSelf(entry.path) === dir)
+        if (duplicate) throw new RepoError(409, 'path_duplicate', `该路径已登记为 ${duplicate.id}`)
+      }
+      const merged: RepoInput = { ...current, ...input }
+      const next = build(id, dir, merged)
+      const copy = [...entries]
+      copy[index] = next
+      return { entries: copy, value: next }
+    })
   }
 
-  remove(id: string): void {
-    const entries = this.list()
-    if (!entries.some(entry => entry.id === id)) throw new RepoError(404, 'repo_not_found', `没有 id 为 ${id} 的仓库`)
-    this.io.save(entries.filter(entry => entry.id !== id))
+  async remove(id: string): Promise<void> {
+    await this.mutate(entries => {
+      if (!entries.some(entry => entry.id === id)) throw new RepoError(404, 'repo_not_found', `没有 id 为 ${id} 的仓库`)
+      return { entries: entries.filter(entry => entry.id !== id), value: undefined }
+    })
+  }
+
+  private async mutate<T>(operation: (current: RepoEntry[]) => RepoMutation<T> | Promise<RepoMutation<T>>): Promise<T> {
+    if (this.io.mutate) return this.io.mutate(operation)
+    const mutation = await operation(this.list())
+    await this.io.save(mutation.entries)
+    return mutation.value
   }
 }
 

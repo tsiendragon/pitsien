@@ -15,12 +15,15 @@ import {
 	mutateSettings,
 	readConfigState,
 	restoreBackup,
+	runPiCommand,
 	syncConfig,
 	ConfigSyncError,
 	type ConfigState,
 	type Fingerprints,
 	type InstallPackageResult,
 	type MutateSettingsResult,
+	type PiRunResult,
+	type PiRunSpec,
 	type SyncConfigResult,
 } from '../../../extensions/scripts/config-sync/index.mjs'
 
@@ -30,10 +33,11 @@ export {
 	mutateSettings,
 	readConfigState,
 	restoreBackup,
+	runPiCommand,
 	syncConfig,
 	ConfigSyncError,
 }
-export type { ConfigState, Fingerprints, InstallPackageResult, MutateSettingsResult, SyncConfigResult }
+export type { ConfigState, Fingerprints, InstallPackageResult, MutateSettingsResult, PiRunResult, PiRunSpec, SyncConfigResult }
 
 /**
  * HTTP status for a service error code.

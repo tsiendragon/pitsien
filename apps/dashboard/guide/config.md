@@ -621,6 +621,18 @@ pi-matrix 本身是 pi 包/扩展，不是 dashboard 插件：全局装一次可
 
 ## 5. 为什么配置仍「分散」（统一策略）
 
+### 5.1 可选的 Pi / Dashboard 统一配置
+
+仅当统一配置文件（默认 `~/.config/pitsien/config.json`，可用 `PITSIEN_CONFIG_FILE` 指定）**已经存在**时，Dashboard 才使用它的 `pi.settings` 和 `dashboard.settings`；不存在时继续分别读写 `<agent dir>/settings.json` 和 `~/.pi/dashboard.json`，且读取、保存不会自动创建统一文件。当前只支持迁移后的读取和写入，迁移命令与批量切换不在 Dashboard 中执行。
+
+Pi 设置的统一读写只适用于默认 agent 目录 `~/.pi/agent`；即使 `PI_CODING_AGENT_DIR` 显式设为这个默认路径也同样启用。只有真正不同的自定义目录继续使用自己的 `settings.json`，避免自定义隔离环境意外共享全局设置。Dashboard 设置不受这个 agent 目录限制。统一文件中的其它段和未知顶层字段保持不变。
+
+Pi 与 Dashboard 使用统一文件旁边的 `.config.lock` 共享跨进程锁。扩展安装、移除和更新也执行真实 `pi` 子进程并写入同一 `pi.settings`：Dashboard 先在锁内检查可选的调用方指纹并备份，释放锁后才启动子进程，由 Pi 的原子段更新获取锁。因此不会持锁等待需要同一锁的子进程；子进程运行期间其他写者仍可保存，Pi 写入时重新读取当前配置。Repos 页的添加、修改和删除在同一锁内重新读取 `dashboard.settings.repos`、检查并保存；Pi 和 Dashboard 的字段级更新不会用启动时的旧快照覆盖另一进程刚写入的段。`/api/dash/config` 仍是整份 Dashboard 配置覆盖，与字段更新按后端接收顺序串行执行。
+
+统一配置的代码或启动接线改变后，需要用户自行执行 `./run.sh`（或自己的启动方式）使后端生效；测试只使用临时 HOME 和配置文件。
+
+### 5.2 其余扩展配置保持独立
+
 每个扩展一份 JSON 是**扩展包的设计**，不是历史遗留。已收敛的三处：
 
 1. 环境变量 → 只留 `dashboard.env`

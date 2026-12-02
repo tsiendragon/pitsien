@@ -37,38 +37,41 @@ function gitRepo(): string {
 }
 
 describe('RepoStore', () => {
-  it('registers a directory with a generated unique id', () => {
+  it('registers a directory with a generated unique id', async () => {
     const a = tmp(); const b = tmp()
     mkdirSync(path.join(a, 'x')); mkdirSync(path.join(b, 'x'))
     const store = new RepoStore(memoryIo())
-    expect(store.add({ path: path.join(a, 'x') }).id).toBe('x')
-    expect(store.add({ path: path.join(b, 'x') }).id).toBe('x-2')
+    expect((await store.add({ path: path.join(a, 'x') })).id).toBe('x')
+    expect((await store.add({ path: path.join(b, 'x') })).id).toBe('x-2')
   })
 
-  it('rejects relative, missing, file and duplicate paths and bad ids', () => {
+  it('rejects relative, missing, file and duplicate paths and bad ids', async () => {
     const dir = tmp()
     writeFileSync(path.join(dir, 'f'), '')
     const store = new RepoStore(memoryIo())
-    const code = (fn: () => unknown) => { try { fn() } catch (e) { return (e as RepoError).code } return 'none' }
-    expect(code(() => store.add({ path: 'rel/path' }))).toBe('path_not_absolute')
-    expect(code(() => store.add({ path: path.join(dir, 'nope') }))).toBe('path_not_found')
-    expect(code(() => store.add({ path: path.join(dir, 'f') }))).toBe('path_not_directory')
-    store.add({ path: dir, id: 'one' })
-    expect(code(() => store.add({ path: dir }))).toBe('path_duplicate')
+    const code = async (fn: () => Promise<unknown>) => {
+      try { await fn() } catch (e) { return (e as RepoError).code }
+      return 'none'
+    }
+    expect(await code(() => store.add({ path: 'rel/path' }))).toBe('path_not_absolute')
+    expect(await code(() => store.add({ path: path.join(dir, 'nope') }))).toBe('path_not_found')
+    expect(await code(() => store.add({ path: path.join(dir, 'f') }))).toBe('path_not_directory')
+    await store.add({ path: dir, id: 'one' })
+    expect(await code(() => store.add({ path: dir }))).toBe('path_duplicate')
     const other = tmp()
-    expect(code(() => store.add({ path: other, id: 'one' }))).toBe('id_duplicate')
-    expect(code(() => store.add({ path: other, id: 'Bad Id' }))).toBe('id_invalid')
+    expect(await code(() => store.add({ path: other, id: 'one' }))).toBe('id_duplicate')
+    expect(await code(() => store.add({ path: other, id: 'Bad Id' }))).toBe('id_invalid')
   })
 
-  it('updates fields but never the id, and removes without touching disk', () => {
+  it('updates fields but never the id, and removes without touching disk', async () => {
     const dir = tmp(); const moved = tmp()
     const store = new RepoStore(memoryIo())
-    store.add({ path: dir, id: 'r', tags: ['a', 'a', ' '] })
-    const next = store.update('r', { path: moved, pinned: true, id: 'ignored' })
+    await store.add({ path: dir, id: 'r', tags: ['a', 'a', ' '] })
+    const next = await store.update('r', { path: moved, pinned: true, id: 'ignored' })
     expect(next).toMatchObject({ id: 'r', path: moved, pinned: true, tags: ['a'] })
-    store.remove('r')
+    await store.remove('r')
     expect(store.list()).toEqual([])
-    expect(() => store.remove('r')).toThrow(RepoError)
+    await expect(store.remove('r')).rejects.toThrow(RepoError)
   })
 
   it('sanitizeEntries drops malformed config entries instead of failing', () => {
