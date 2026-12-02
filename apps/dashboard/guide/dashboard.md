@@ -519,7 +519,7 @@ Android 5.60（build 91）把代码字体统一为随 App 打包的 JetBrains Mo
 
 ### Android GitHub 发布（每个新可安装版本）
 
-下载入口：[GitHub Releases](https://github.com/tsiendragon/pi-dashboard/releases)。仓库为公开仓库，APK、校验值和更新说明均可公开下载；访问服务器仍需既有入口授权与 Live 登录令牌。
+下载入口：[GitHub Releases](https://github.com/tsiendragon/pitsien/releases)。仓库为公开仓库，APK、校验值和更新说明均可公开下载；访问服务器仍需既有入口授权与 Live 登录令牌。
 这不是 App 内自动升级，不会自动安装 APK、上传手机数据或变更服务网络。
 
 以后每次 Android 新可安装版本交付均同步发布：

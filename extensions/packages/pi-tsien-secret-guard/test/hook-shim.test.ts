@@ -102,12 +102,11 @@ test("受版本管理的 .husky/pre-push 与生成器一致、可执行、不含
 test("受版本管理的 .husky/pre-commit 以生成器为闸门并保留原检查", () => {
   const path = join(repoRoot, ".husky", "pre-commit");
   const content = readFileSync(path, "utf8");
+  const gate = repoHookScript("pre-commit");
   const original = runGit(repoRoot, ["show", "HEAD:.husky/pre-commit"], process.env);
-  assert.equal(
-    content,
-    repoHookScript("pre-commit") + original.slice("#!/bin/sh\n\n".length),
-    ".husky/pre-commit 必须是生成器闸门加原检查正文",
-  );
+  // 闸门本身可能已入库（HEAD 版本以闸门开头），此时先剥离再比较，避免「闸门 + 闸门 + 正文」的期望值。
+  const tail = original.startsWith(gate) ? original.slice(gate.length) : original.slice("#!/bin/sh\n\n".length);
+  assert.equal(content, gate + tail, ".husky/pre-commit 必须是生成器闸门加原检查正文");
   runGit(repoRoot, ["ls-files", "--error-unmatch", ".husky/pre-commit"], process.env);
   const mode = runGit(repoRoot, ["ls-files", "-s", "--", ".husky/pre-commit"], process.env).split(" ")[0];
   assert.equal(mode, "100755", ".husky/pre-commit 必须以可执行位入库");
