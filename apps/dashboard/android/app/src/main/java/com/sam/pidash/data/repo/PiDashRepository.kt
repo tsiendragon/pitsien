@@ -303,6 +303,7 @@ class PiDashRepository(
             ?: return Result.failure(IllegalStateException("后端未连接"))
         val result = runCatching { client.deleteSlot(key.slotKey) }
         if (result.isSuccess) {
+            live.removeCachedSession(key)
             _running.update { it - key }
             _streaming.update { it - key }
             runCatching { client.refreshSlots() }

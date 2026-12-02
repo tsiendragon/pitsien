@@ -61,8 +61,12 @@ class LivePiRepository(
      */
     @Volatile private var backgroundWatch = false
     private var backgroundStopJob: Job? = null
-    @Volatile private var focused: SessionKey? = null
+    private val focusState = MutableStateFlow<SessionKey?>(null)
+    private val focused: SessionKey? get() = focusState.value
     private val rows = MutableStateFlow<Map<String, List<LiveSummary>>>(emptyMap())
+    // A detail/delta can populate rows before the first complete server list arrives.
+    private val fullLists = MutableStateFlow<Set<String>>(emptySet())
+    private val closing = MutableStateFlow<Set<SessionKey>>(emptySet())
     private val metadata = MutableStateFlow<Map<String, Map<String, LiveMeta>>>(emptyMap())
     private val _states = MutableStateFlow<Map<String, LiveBackendState>>(emptyMap())
     private val _machineLoads = MutableStateFlow<Map<String, MachineLoadState>>(emptyMap())
@@ -157,6 +161,7 @@ class LivePiRepository(
     }
     private fun clearBackend(id: String) {
         synchronized(lock) { fullModeBackends.remove(id) }
+        fullLists.update { it - id }; closing.update { keys -> keys.filterNot { it.backendId == id }.toSet() }
         rows.update { it - id }; metadata.update { it - id }
         _organization.update { it - id }; organizationFetchedAt.remove(id)
         synchronized(detailStateLock) {
@@ -200,7 +205,7 @@ class LivePiRepository(
         scope.launch {
             val cacheKey = cacheKeyFor(key) ?: return@launch
             val cached = runCatching { detailCache.load(cacheKey, clock()) }.getOrNull() ?: return@launch
-            if (focused != key) return@launch
+            if (focused != key || key in closing.value) return@launch
             if (!cachedSnapshotStillMatches(key, cached)) {
                 runCatching { detailCache.remove(cacheKey) }
                 return@launch
@@ -209,11 +214,9 @@ class LivePiRepository(
                 // The cookie or server configuration may have changed while disk I/O was pending.
                 if (cacheKeyFor(key) != cacheKey) return@synchronized
                 synchronized(detailStateLock) {
-                    if (focused == key && !_details.value.containsKey(key)) {
+                    if (focused == key && key !in closing.value && cachedSnapshotStillMatches(key, cached) && !_details.value.containsKey(key)) {
                         // Publish the stale marker before the detail so observers never see it as live.
                         _cacheSources.value = _cacheSources.value + (key to LiveDetailCacheSource(
-                            savedAt = cached.savedAt,
-                            expiresAt = cached.expiresAt,
                             truncated = cached.truncated,
                         ))
                         _details.value = _details.value + (key to cached.detail)
@@ -230,7 +233,7 @@ class LivePiRepository(
         if (detail.summary.claim.state != "unclaimed" || detail.summary.claim.leaseId != null) return false
         val listed = rows.value[key.backendId]
         // A list that has loaded and no longer contains this process means it was closed/deleted.
-        if (listed != null) {
+        if (listed != null && key.backendId in fullLists.value) {
             val current = listed.firstOrNull { it.processInstanceId == key.slotKey } ?: return false
             if (current.sessionId != detail.summary.sessionId) return false
         }
@@ -255,8 +258,7 @@ class LivePiRepository(
 
     private suspend fun saveDetailToCache(key: SessionKey, detail: LiveDetail) {
         val listed = rows.value[key.backendId]
-        if (listed != null && listed.none { it.processInstanceId == key.slotKey }) return
-        if (_cacheSources.value.containsKey(key)) return // do not extend a disk snapshot's TTL without the server
+        if (key in closing.value || (key.backendId in fullLists.value && listed != null && listed.none { it.processInstanceId == key.slotKey })) return
         val cacheKey = cacheKeyFor(key) ?: return
         try {
             detailCache.save(cacheKey, detail, clock())
@@ -279,13 +281,18 @@ class LivePiRepository(
         scheduleCacheWrite(key, detail, delayMillis = 0)
     }
 
-    private fun removeCachedSession(key: SessionKey) {
-        synchronized(lock) { cacheWrites.remove(key)?.cancel() }
+    internal suspend fun removeCachedSession(key: SessionKey) = withContext(NonCancellable) {
+        val cacheKey = cacheKeyFor(key)
+        val writeLock = synchronized(lock) {
+            cacheWrites.remove(key)?.cancel()
+            cacheWriteLocks.getOrPut(key) { Mutex() }
+        }
         synchronized(detailStateLock) {
             _details.value = _details.value - key
             _cacheSources.value = _cacheSources.value - key
         }
-        scope.launch { cacheKeyFor(key)?.let { runCatching { detailCache.remove(it) } } }
+        // A cancelled write may already be inside its atomic move. Remove after it finishes.
+        writeLock.withLock { if (cacheKey != null) runCatching { detailCache.remove(cacheKey) }; Unit }
     }
 
     fun close() {
@@ -360,6 +367,7 @@ class LivePiRepository(
             while (isActive && (foreground || backgroundWatch)) {
                 val api = client(id)
                 if (!api.authorized) {
+                    fullLists.update { it - id }
                     rows.update { it - id }
                     _states.update { it + (id to LiveBackendState(needsToken = true, message = "需要输入这台机器的访问令牌")) }
                     delay(1500)
@@ -380,10 +388,13 @@ class LivePiRepository(
         val compact = !synchronized(lock) { id in fullModeBackends }
         val closed = CompletableDeferred<Unit>()
         val queue = Channel<JsonObject>(256)
-        val seenSnapshots = mutableSetOf<String>()
+        val initial = focused?.takeIf { it.backendId == id }
+        val baseline = synchronized(detailStateLock) {
+            initial?.takeUnless { it in _cacheSources.value }?.let { _details.value[it] }
+        }
         val consumer = launch {
             for (frame in queue) {
-                handleFrame(id, frame, seenSnapshots)
+                if (isCurrentClient(id, api)) handleFrame(id, frame)
             }
         }
         val listener = object : WebSocketListener() {
@@ -397,33 +408,51 @@ class LivePiRepository(
                 closed.completeExceptionally(IOException("Live 实时连接断开；正在重新连接"))
             }
         }
-        val socket = api.openSocket(listener, compact = compact)
+        val socket = api.openSocket(listener, compact, initial?.slotKey, baseline)
+        val subscriptions = launch {
+            var subscribed = initial
+            focusState.map { it?.takeIf { key -> key.backendId == id } }.distinctUntilChanged().collect { key ->
+                if (key != subscribed) {
+                    val message = buildJsonObject {
+                        put("type", if (key == null) "unsubscribe_session" else "subscribe_session")
+                        key?.let { put("processInstanceId", it.slotKey) }
+                    }
+                    if (!socket.send(message.toString())) socket.cancel()
+                    subscribed = key
+                }
+            }
+        }
         val reconcile = launch {
             while (isActive) {
                 delay(5000)
                 try {
                     refreshBackend(id)
-                    focused?.takeIf { it.backendId == id }?.let { refresh(it) }
+                    focused?.takeIf { it.backendId == id }?.let { key ->
+                        val listed = rows.value[id]?.find { it.processInstanceId == key.slotKey }
+                        val local = _details.value[key]?.summary
+                        if (listed != null && (local == null || local.sessionId != listed.sessionId ||
+                                local.revision != listed.revision || local.eventSequence != listed.eventSequence || key in _cacheSources.value)) refresh(key)
+                    }
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) { backendFailure(id, error) }
             }
         }
         try { closed.await() }
-        finally { socket.cancel(); queue.close(); consumer.cancel(); reconcile.cancel() }
+        finally { subscriptions.cancel(); socket.cancel(); queue.close(); consumer.cancel(); reconcile.cancel() }
     }
-    private suspend fun handleFrame(id: String, frame: JsonObject, seen: MutableSet<String>) {
+    internal suspend fun handleFrame(id: String, frame: JsonObject) {
         val data = frame["data"] as? JsonObject ?: return
         when (frame["type"]?.jsonPrimitive?.contentOrNull) {
             "live_session_attached" -> {
-                if (data["sessions"] is JsonArray) rows.update { it + (id to pidashJson.decodeFromJsonElement(ListSerializer(LiveSummary.serializer()), data.getValue("sessions"))) }
+                if (data["sessions"] is JsonArray) applySessionList(id, pidashJson.decodeFromJsonElement(ListSerializer(LiveSummary.serializer()), data.getValue("sessions")))
                 else {
                     val detail = pidashJson.decodeFromJsonElement(LiveDetail.serializer(), data)
-                    acceptDetail(id, detail, seen.add(detail.summary.processInstanceId))
+                    acceptDetail(id, detail, reset = true)
                 }
             }
             "live_session_snapshot" -> {
                 val detail = pidashJson.decodeFromJsonElement(LiveDetail.serializer(), data)
-                acceptDetail(id, detail, seen.add(detail.summary.processInstanceId))
+                acceptDetail(id, detail, reset = true)
             }
             "live_session_event" -> {
                 val process = data["processInstanceId"]?.jsonPrimitive?.contentOrNull ?: return
@@ -438,7 +467,7 @@ class LivePiRepository(
                     }
                 }
             }
-            "live_session_claim_changed", "live_session_reconnecting" -> {
+            "live_session_summary_changed", "live_session_claim_changed", "live_session_reconnecting" -> {
                 val summary = pidashJson.decodeFromJsonElement(LiveSummary.serializer(), data)
                 updateSummary(id, summary)
             }
@@ -471,6 +500,7 @@ class LivePiRepository(
     }
     private fun acceptDetail(id: String, detail: LiveDetail, reset: Boolean = false) {
         val key = SessionKey(id, detail.summary.processInstanceId)
+        if (key in closing.value) return
         val old = _details.value[key]
         if (!reset && !_cacheSources.value.containsKey(key) && old?.summary?.sessionId == detail.summary.sessionId &&
             detail.summary.revision <= old.summary.revision && detail.summary.eventSequence < old.summary.eventSequence) return
@@ -484,22 +514,37 @@ class LivePiRepository(
         }
         if (focused == key) scheduleCacheWrite(key, detail)
     }
+    private suspend fun applySessionList(id: String, list: List<LiveSummary>) {
+        val byProcess = list.associateBy { it.processInstanceId }
+        val previous = rows.value[id].orEmpty()
+        rows.update { it + (id to list) }
+        fullLists.update { it + id }
+        val removed = previous.filter { it.processInstanceId !in byProcess }
+            .mapTo(mutableSetOf()) { SessionKey(id, it.processInstanceId) }
+        synchronized(detailStateLock) {
+            _cacheSources.value.keys.filterTo(removed) { key ->
+                key.backendId == id && byProcess[key.slotKey]?.sessionId != _details.value[key]?.summary?.sessionId
+            }
+        }
+        for (key in removed) removeCachedSession(key)
+        // Filenames are identity hashes: compare against the whole list, not just sessions
+        // this app process has focused. A failed/unloaded list never reaches this path.
+        if (detailCache !== NoLiveDetailCache) {
+            val backend = backends.value.firstOrNull { it.id == id } ?: return
+            val cookie = cookies.load(backend) ?: return
+            val keep = byProcess.keys.mapNotNullTo(mutableSetOf()) { process ->
+                runCatching { liveDetailCacheKey(backend, cookie, process) }.getOrNull()
+            }
+            detailCache.retainListed(id, keep)
+        }
+        closing.update { keys -> keys.filterNot { it.backendId == id && it.slotKey !in byProcess }.toSet() }
+    }
+
     private suspend fun refreshBackend(id: String, forceOrganization: Boolean = false) {
         val api = client(id)
         val list = api.list()
         if (!isCurrentClient(id, api)) return
-        val previous = rows.value[id].orEmpty()
-        rows.update { it + (id to list) }
-        previous.filter { old -> list.none { it.processInstanceId == old.processInstanceId } }
-            .forEach { removed -> removeCachedSession(SessionKey(id, removed.processInstanceId)) }
-        // Also invalidate cached snapshots that were shown while the list was unavailable
-        // and now no longer match the server's process/session identity.
-        val cachedKeys = synchronized(detailStateLock) { _cacheSources.value.keys.toList() }
-        cachedKeys.filter { key -> key.backendId == id }.filter { key ->
-            val current = list.firstOrNull { it.processInstanceId == key.slotKey }
-            val cachedSession = _details.value[key]?.summary?.sessionId
-            current == null || (cachedSession != null && current.sessionId != cachedSession)
-        }.forEach(::removeCachedSession)
+        applySessionList(id, list)
         _states.update { it + (id to LiveBackendState(connected = true)) }
         if (!foreground && backgroundWatch) scheduleBackgroundStopLocked()
         _leases.value.filterKeys { it.backendId == id }.forEach { (key, lease) ->
@@ -542,6 +587,7 @@ class LivePiRepository(
         if (error is LiveApiException && error.status == 401) {
             _organization.update { it - id }
             synchronized(lock) { organizationFetchedAt.remove(id) }
+            fullLists.update { it - id }
             rows.update { it - id }
             synchronized(detailStateLock) {
                 _details.update { it.filterKeys { key -> key.backendId != id } }
@@ -553,7 +599,7 @@ class LivePiRepository(
     }
 
     fun focus(key: SessionKey) {
-        focused = key
+        focusState.value = key
         // Keep only the selected transcript; other sessions' text need not stay in RAM.
         synchronized(detailStateLock) {
             _details.value = _details.value.filterKeys { selected -> selected == key }
@@ -563,7 +609,7 @@ class LivePiRepository(
         if (foreground) scope.launch { refresh(key) }
     }
     fun unfocus(key: SessionKey) {
-        if (focused == key) focused = null
+        focusState.compareAndSet(key, null)
         flushCachedDetail(key)
         scope.launch { release(key) }
     }
@@ -922,11 +968,14 @@ class LivePiRepository(
         if (it.isSuccess) _leases.update { map -> map - key }
     }
     /** Dedicated shared shutdown command, matching WebUI; never emulate with /exit input. */
-    suspend fun shutdown(key: SessionKey): Result<Unit> = shared(key) {
+    suspend fun shutdown(key: SessionKey): Result<Unit> = withSessionLock(key) { mutation(key) {
         val summary = _details.value[key]?.summary ?: sessions.value.firstOrNull { it.key == key }?.summary
         require(summary?.canShutdown == true) { "此会话暂不支持安全关闭，请检查连接状态和 Pi 扩展版本" }
-        buildJsonObject { put("type", "shutdown") }
-    }.also { if (it.isSuccess) _leases.update { map -> map - key } }
+        client(key.backendId).command(key.slotKey, buildJsonObject { put("type", "shutdown") })
+        closing.update { it + key }
+        _leases.update { it - key }
+        removeCachedSession(key)
+    } }
 
     /**
      * `/clear` is a registered extension command, not Pi's built-in editor command.

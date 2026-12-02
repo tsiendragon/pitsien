@@ -69,12 +69,6 @@ class EncryptedLiveDetailCache(
         cipher = AesGcmLiveDetailCipher(::androidKeyStoreKey),
     )
 
-    constructor(context: Context, limitsProvider: () -> LiveDetailCacheLimits) : this(
-        root = File(context.noBackupFilesDir, ROOT_DIRECTORY),
-        cipher = AesGcmLiveDetailCipher(::androidKeyStoreKey),
-        limitsProvider = limitsProvider,
-    )
-
     private val lock = Any()
 
     override suspend fun load(key: LiveDetailCacheKey, now: Long): LiveCachedDetail? = withContext(Dispatchers.IO) {
@@ -90,14 +84,11 @@ class EncryptedLiveDetailCache(
                 val aad = key.storageId().toByteArray(Charsets.UTF_8)
                 val plaintext = cipher.decrypt(file.readBytes(), aad)
                 val envelope = pidashJson.decodeFromString(CachedLiveDetailEnvelope.serializer(), plaintext.toString(Charsets.UTF_8))
-                val valid = envelope.version == 1 &&
+                val valid = envelope.version == CURRENT_CACHE_VERSION &&
                     envelope.keyId == key.storageId() &&
                     envelope.processInstanceId == key.processInstanceId &&
                     envelope.detail.summary.processInstanceId == key.processInstanceId &&
-                    envelope.detail.summary.sessionId == envelope.sessionId &&
-                    now >= envelope.savedAt &&
-                    now - envelope.savedAt <= limits.ttlMillis &&
-                    now <= envelope.expiresAt
+                    envelope.detail.summary.sessionId == envelope.sessionId
                 if (!valid) {
                     file.delete()
                     null
@@ -105,8 +96,6 @@ class EncryptedLiveDetailCache(
                     val prepared = prepareLiveDetailForCache(envelope.detail, limits.maxEntryBytes - ENVELOPE_RESERVE_BYTES)
                     LiveCachedDetail(
                         detail = prepared.detail,
-                        savedAt = envelope.savedAt,
-                        expiresAt = envelope.expiresAt,
                         truncated = envelope.truncated || prepared.truncated,
                     )
                 }
@@ -124,11 +113,10 @@ class EncryptedLiveDetailCache(
         if (maxDetailBytes <= 0) return@withContext false
         val prepared = prepareLiveDetailForCache(detail, maxDetailBytes)
         val envelope = CachedLiveDetailEnvelope(
+            version = CURRENT_CACHE_VERSION,
             keyId = key.storageId(),
             processInstanceId = key.processInstanceId,
             sessionId = prepared.detail.summary.sessionId,
-            savedAt = now,
-            expiresAt = now + limits.ttlMillis,
             truncated = prepared.truncated,
             detail = prepared.detail,
         )
@@ -174,6 +162,16 @@ class EncryptedLiveDetailCache(
         synchronized(lock) { fileFor(key).delete(); Unit }
     }
 
+    override suspend fun retainListed(backendId: String, listed: Set<LiveDetailCacheKey>) = withContext(Dispatchers.IO) {
+        val keep = listed.mapTo(mutableSetOf()) { it.storageId() + ".bin" }
+        synchronized(lock) {
+            File(root, sha256(backendId)).listFiles()?.forEach { file ->
+                if (file.name.endsWith(".bin") && file.name !in keep) file.delete()
+            }
+            Unit
+        }
+    }
+
     override suspend fun clearBackend(backendId: String) = withContext(Dispatchers.IO) {
         synchronized(lock) {
             File(root, sha256(backendId)).deleteRecursively()
@@ -204,19 +202,12 @@ class EncryptedLiveDetailCache(
         File(File(root, key.backendStorageId()), key.storageId() + ".bin")
 
     /**
-     * Expired files are removed first, then oldest files until both the global
+     * Oldest writes are removed first until both the global
      * entry-count and byte budgets fit the incoming snapshot. `replace` is the
      * target file whose old bytes will disappear during the atomic move.
      */
     private fun pruneLocked(now: Long, incomingBytes: Long, replace: File, limits: LiveDetailCacheLimits) {
         if (!root.isDirectory) return
-        val files = root.walkTopDown()
-            .filter { it.isFile && (it.name.endsWith(".bin") || it.name.endsWith(".tmp")) }
-            .toList()
-        files.forEach { file ->
-            val age = now - file.lastModified()
-            if (age > limits.ttlMillis || age < 0) file.delete()
-        }
         val live = root.walkTopDown()
             .filter { it.isFile && it.name.endsWith(".bin") }
             .filter { it.absolutePath != replace.absolutePath }

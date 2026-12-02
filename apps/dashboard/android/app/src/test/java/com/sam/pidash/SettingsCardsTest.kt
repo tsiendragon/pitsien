@@ -36,6 +36,7 @@ private class FakeCache(var statsValue: LiveDetailCacheStats) : LiveDetailCache 
     var cleared = false
     override suspend fun load(key: LiveDetailCacheKey, now: Long): LiveCachedDetail? = null
     override suspend fun save(key: LiveDetailCacheKey, detail: com.sam.pidash.domain.model.LiveDetail, now: Long) = true
+    override suspend fun retainListed(backendId: String, listed: Set<LiveDetailCacheKey>) = Unit
     override suspend fun remove(key: LiveDetailCacheKey) = Unit
     override suspend fun clearBackend(backendId: String) = Unit
     override suspend fun stats(): LiveDetailCacheStats = statsValue
@@ -81,6 +82,7 @@ class SettingsCardsTest {
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText("已用 2 KB · 2 条", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
+        compose.onNodeWithText("保留时长").assertDoesNotExist()
         compose.onNodeWithText("清除缓存").performClick()
         compose.onNodeWithText("清除本机缓存？").assertIsDisplayed()
         compose.onNodeWithText("清除").performClick()

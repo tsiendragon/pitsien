@@ -12,13 +12,31 @@ private fun omitted(entry: JsonObject, message: JsonObject?, key: String): Boole
 private fun eventIdentity(event: JsonObject): String? {
     val data = event.obj("data") ?: return null
     val message = data.obj("message")
-    return data.str("messageId") ?: data.str("toolCallId") ?: data.str("id") ?: message?.str("id")
+    return data.str("messageId") ?: data.str("toolCallId") ?: data.str("id") ?: message?.str("responseId") ?: message?.str("id")
         ?: if (event.str("type").orEmpty().startsWith("message_")) message?.str("role")?.let { "message:$it" }
         else data.str("toolName")?.let { "tool:$it" }
 }
 private fun messageOf(entry: JsonObject): JsonObject? = when (entry.str("type")) {
     "message" -> entry.obj("message")
-    "message_update", "message_end" -> entry.obj("data")?.obj("message")
+    "message_end" -> entry.obj("data")?.obj("message")
+    "message_update" -> entry.obj("data")?.let { data -> buildJsonObject {
+        put("role", "assistant")
+        data["usage"]?.let { put("usage", it) }
+        put("content", buildJsonArray {
+            (data["blocks"] as? JsonArray).orEmpty().forEach { raw ->
+                val block = raw as? JsonObject ?: return@forEach
+                val text = block.str("text").orEmpty()
+                when (block.str("type")) {
+                    "text" -> add(block)
+                    "thinking" -> add(buildJsonObject { put("type", "thinking"); put("thinking", text) })
+                    "toolcall" -> add(buildJsonObject {
+                        put("type", "toolCall"); put("arguments", text)
+                        block["toolId"]?.let { put("id", it) }; block["toolName"]?.let { put("name", it) }
+                    })
+                }
+            }
+        })
+    } }
     else -> null
 }
 private fun samePersistedMessage(a: JsonObject, b: JsonObject): Boolean {
@@ -31,9 +49,64 @@ private fun samePersistedMessage(a: JsonObject, b: JsonObject): Boolean {
     return first == second && (first["timestamp"] != null || first.str("id") != null)
 }
 
+private fun startStream(data: JsonObject): JsonObject? {
+    val message = data.obj("message") ?: return null
+    if (message.str("role") != "assistant") return null
+    val id = data.str("messageId") ?: message.str("responseId") ?: return null
+    return buildJsonObject {
+        put("messageId", id)
+        put("blocks", startBlocks(message))
+        message["usage"]?.let { put("usage", it) }
+    }
+}
+
+private fun startBlocks(message: JsonObject): JsonArray = buildJsonArray {
+    when (val content = message["content"]) {
+        is JsonPrimitive -> add(buildJsonObject { put("type", "text"); put("text", content) })
+        is JsonArray -> content.forEach { raw ->
+            val part = raw as? JsonObject
+            add(when (part?.str("type")) {
+                "text" -> buildJsonObject { put("type", "text"); put("text", part.str("text").orEmpty()) }
+                "thinking" -> buildJsonObject { put("type", "thinking"); put("text", part.str("thinking").orEmpty()) }
+                "toolCall" -> buildJsonObject {
+                    val args = part["arguments"]
+                    put("type", "toolcall")
+                    // An empty arguments object is a placeholder before the first tool delta.
+                    put("text", if (args is JsonObject && args.isEmpty()) "" else argumentText(args).orEmpty())
+                    part["id"]?.let { put("toolId", it) }; part["name"]?.let { put("toolName", it) }
+                }
+                else -> JsonNull
+            })
+        }
+        else -> Unit
+    }
+}
+
+private fun accumulate(previous: JsonObject?, data: JsonObject): JsonObject? {
+    // A projected timeline replays already-reduced entries as well as raw snapshot events.
+    if (data["blocks"] is JsonArray) return data
+    val id = data.str("messageId") ?: return null
+    val index = (data["blockIndex"] as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 } ?: return null
+    val type = data.str("blockType")?.takeIf { it in setOf("text", "thinking", "toolcall") } ?: return null
+    val delta = data.str("delta") ?: return null
+    val blocks = (previous?.get("blocks") as? JsonArray).orEmpty().toMutableList()
+    val block = blocks.getOrNull(index) as? JsonObject
+    val info = data.obj("blockInfo")
+    while (blocks.size <= index) blocks.add(JsonNull)
+    blocks[index] = buildJsonObject {
+        block?.forEach { (key, value) -> put(key, value) }
+        put("type", type); put("text", block?.str("text").orEmpty() + delta)
+        info?.get("id")?.let { put("toolId", it) }; info?.get("name")?.let { put("toolName", it) }
+    }
+    return buildJsonObject {
+        put("messageId", id); put("blocks", JsonArray(blocks))
+        (data["usage"] ?: previous?.get("usage"))?.let { put("usage", it) }
+    }
+}
+
 private fun append(entries: MutableList<JsonElement>, event: JsonObject) {
     val type = event.str("type") ?: return
-    if (type in setOf("message_start", "summary_update", "extension_ui", "extension_ui_closed", "extension_ui_notify")) return
+    if (type in setOf("summary_update", "extension_ui", "extension_ui_closed", "extension_ui_notify")) return
     if (type == "message_entry") {
         val entryId = event.obj("data")?.str("entryId") ?: return
         val index = entries.indexOfLast { (it as? JsonObject)?.str("type") == "message_end" }
@@ -49,12 +122,28 @@ private fun append(entries: MutableList<JsonElement>, event: JsonObject) {
         return obj.str("type") == expected && (identity == null || eventIdentity(obj) == identity)
     }
     when (type) {
-        "message_update", "tool_execution_update" -> {
+        "message_start", "message_update" -> {
+            val data = event.obj("data") ?: return
+            val index = entries.indexOfLast { matches(it, "message_update") || matches(it, "message_start") }
+            val stream = if (type == "message_start") {
+                startStream(data) ?: return
+            } else {
+                // A snapshot may contain a wire start/update instead of a reduced entry.
+                val prior = entries.getOrNull(index) as? JsonObject
+                val baseline = prior?.obj("data")?.let {
+                    if (prior.str("type") == "message_start") startStream(it) else accumulate(null, it)
+                }
+                accumulate(baseline, data) ?: return
+            }
+            val row = JsonObject(event + mapOf("type" to JsonPrimitive("message_update"), "data" to stream))
+            if (index >= 0) entries[index] = row else entries.add(row)
+        }
+        "tool_execution_update" -> {
             val index = entries.indexOfLast { matches(it, type) }
             if (index >= 0) entries[index] = event else entries.add(event)
         }
         "message_end" -> {
-            entries.removeAll { matches(it, "message_update") }
+            entries.removeAll { matches(it, "message_update") || matches(it, "message_start") }
             if (entries.takeLast(3).none { it is JsonObject && samePersistedMessage(it, event) }) entries.add(event)
         }
         "tool_execution_end" -> {
@@ -258,7 +347,7 @@ fun projectLiveTimeline(detail: LiveDetail): List<LiveTimelineItem> {
             if (body.isNotBlank() || thinkingBlocks.isNotEmpty() || images.isNotEmpty()) {
                 put(
                     LiveTimelineItem(
-                        id = entryId ?: "message-${entry.str("sequence") ?: index}-$role",
+                        id = entryId ?: "message-${data.str("messageId") ?: entry.str("sequence") ?: index}-$role",
                         role = role,
                         text = preview(body),
                         timestamp = at,

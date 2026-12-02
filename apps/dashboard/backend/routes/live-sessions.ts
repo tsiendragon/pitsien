@@ -2,6 +2,7 @@ import type { Express, NextFunction, Request, Response } from 'express'
 import type { IncomingMessage } from 'http'
 import type { Duplex } from 'stream'
 import WebSocket, { WebSocketServer } from 'ws'
+import { perMessageDeflate, sendTextFrame } from '../ws-compression.js'
 import type { LiveSessionBrowserEvent, LiveSessionBrowserEventType } from '../../shared/src/live-sessions.js'
 import { LiveSessionBrowserAuth, type LiveSessionBrowserIdentity } from '../live-sessions/auth.js'
 import { LiveSessionGroupStore } from '../live-sessions/groups.js'
@@ -12,7 +13,7 @@ import { LiveSessionProtocolError } from '../live-sessions/protocol.js'
 import { compactBrowserMessage, compactDetail } from '../live-sessions/compact.js'
 import { SERVER_FRAME_BUDGET_BYTES, trimDetailToBudget } from '../live-sessions/frame-budget.js'
 import { LiveSessionRestarter, LiveSessionRestartError } from '../live-sessions/session-restart.js'
-import { LiveSessionRegistry, LiveSessionRegistryError } from '../live-sessions/registry.js'
+import { DEFAULT_SNAPSHOT_TAIL_ENTRIES, LiveSessionRegistry, LiveSessionRegistryError } from '../live-sessions/registry.js'
 import { LiveSessionCloseError, closeLiveSession } from '../live-sessions/session-close.js'
 import { SubagentIdleReaper, subagentIdleReapMs, subagentReapIntervalMs } from '../live-sessions/subagent-idle-reaper.js'
 import { SessionForkError, createBranchedSessionFile } from '../live-sessions/session-fork.js'
@@ -43,7 +44,21 @@ export interface LiveSessionRouteOptions {
   subagentReapIntervalMs?: number
 }
 
+// null is the legacy all-sessions stream; an explicit unsubscribe is list-only.
+const listOnly = Symbol('list-only')
+interface LiveSessionClient {
+  identity: LiveSessionBrowserIdentity
+  compact: boolean
+  subscription: string | null | typeof listOnly
+}
+
 type AuthenticatedRequest = Request & { liveSessionIdentity?: LiveSessionBrowserIdentity }
+
+/** Accept only unsigned decimal indices; -1 denotes invalid wire input. */
+function queryIndex(value: unknown): number {
+  const index = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : -1
+  return Number.isSafeInteger(index) ? index : -1
+}
 
 function errorStatus(error: unknown): number {
   if (error instanceof LiveSessionRestartError) {
@@ -113,9 +128,8 @@ export class LiveSessionRoutes {
   private readonly repoRoots: readonly string[]
   private readonly roots: readonly string[]
   private readonly registeredRepos: () => readonly { id: string; path: string }[]
-  private readonly wss = new WebSocketServer({ noServer: true })
-  private readonly clients = new Map<WebSocket, LiveSessionBrowserIdentity>()
-  private readonly compactClients = new WeakSet<WebSocket>()
+  private readonly wss = new WebSocketServer({ noServer: true, perMessageDeflate })
+  private readonly clients = new Map<WebSocket, LiveSessionClient>()
   private readonly releaseTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly listeners = new Map<string, (...args: any[]) => void>()
   /** Last pi `sessionId` seen per process, so an in-process session switch can be told apart from a plain refresh. */
@@ -174,7 +188,7 @@ export class LiveSessionRoutes {
     this.subagentReaper.stop()
     for (const timer of this.releaseTimers.values()) clearTimeout(timer)
     this.releaseTimers.clear()
-    const browserIds = new Set([...this.clients.values()].map(identity => identity.browserClientId))
+    const browserIds = new Set([...this.clients.values()].map(({ identity }) => identity.browserClientId))
     for (const client of this.clients.keys()) client.terminate()
     this.clients.clear()
     await Promise.allSettled([...browserIds].map(id => this.registry.releaseByBrowser(id)))
@@ -201,7 +215,8 @@ export class LiveSessionRoutes {
       return true
     }
     const compact = url.searchParams.get('compact') === '1'
-    this.wss.handleUpgrade(request, socket, head, ws => this.acceptWebSocket(ws, identity, compact))
+    const subscription = url.searchParams.get('session')
+    this.wss.handleUpgrade(request, socket, head, ws => this.acceptWebSocket(ws, { identity, compact, subscription: subscription ?? (url.searchParams.get('list') === '1' ? listOnly : null) }, url.searchParams.get('since'), url.searchParams.get('epoch')))
     return true
   }
 
@@ -248,7 +263,7 @@ export class LiveSessionRoutes {
         const browserClientId = req.liveSessionIdentity!.browserClientId
         res.setHeader('Set-Cookie', `pi_live_session=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0${this.auth.isSecure(req) ? '; Secure' : ''}`)
         try { await this.auth.forget(req) } finally {
-          for (const [socket, identity] of this.clients) if (identity.browserClientId === browserClientId) socket.terminate()
+          for (const [socket, { identity }] of this.clients) if (identity.browserClientId === browserClientId) socket.terminate()
           await this.registry.releaseByBrowser(browserClientId)
         }
         return { ok: true }
@@ -539,8 +554,24 @@ export class LiveSessionRoutes {
       })
     })
 
+    this.app.get('/api/live-sessions/:processInstanceId/entries', requireAuth, (req: Request, res: Response) => {
+      const before = req.query.before === undefined ? undefined : queryIndex(req.query.before)
+      const limit = req.query.limit === undefined ? 100 : queryIndex(req.query.limit)
+      if (before !== undefined && before < 0) return res.status(400).json({ error: 'invalid_before' })
+      if (limit < 1) return res.status(400).json({ error: 'invalid_limit' })
+      try {
+        const result = this.registry.getEntries(req.params.processInstanceId as string, before, Math.min(limit, 200))
+        res.json({ ok: true, result })
+      } catch (error) {
+        if (!(error instanceof LiveSessionRegistryError)) throw error
+        res.status(errorStatus(error)).json({ error: error.code })
+      }
+    })
+
     this.app.get('/api/live-sessions/:processInstanceId', requireAuth, (req: Request, res: Response) => {
-      const detail = this.registry.get(req.params.processInstanceId as string)
+      const tail = req.query.tail === undefined ? DEFAULT_SNAPSHOT_TAIL_ENTRIES : queryIndex(req.query.tail)
+      if (tail < 0) return res.status(400).json({ error: 'invalid_tail' })
+      const detail = this.registry.get(req.params.processInstanceId as string, tail)
       if (!detail) return res.status(404).json({ error: 'live_session_not_found' })
       // Android asks for the compact projection by default and switches this query
       // off only when the user explicitly opens the full record.
@@ -680,6 +711,7 @@ export class LiveSessionRoutes {
       ['attached', 'live_session_attached'],
       ['snapshot', 'live_session_snapshot'],
       ['event', 'live_session_event'],
+      ['summary_changed', 'live_session_summary_changed'],
       ['claim_changed', 'live_session_claim_changed'],
       ['goal_changed', 'live_session_goal_changed'],
       ['reconnecting', 'live_session_reconnecting'],
@@ -735,31 +767,56 @@ export class LiveSessionRoutes {
     this.releaseTimers.delete(browserClientId)
   }
 
-  private acceptWebSocket(ws: WebSocket, identity: LiveSessionBrowserIdentity, compact = false): void {
+  private acceptWebSocket(ws: WebSocket, client: LiveSessionClient, since: string | null, epoch: string | null): void {
+    const { identity, compact, subscription } = client
     this.markBrowserActive(identity.browserClientId)
-    this.clients.set(ws, identity)
-    if (compact) this.compactClients.add(ws)
+    this.clients.set(ws, client)
     this.send(ws, { type: 'live_session_attached', data: { sessions: this.registry.list() } })
-    for (const summary of this.registry.list()) {
-      const detail = this.registry.get(summary.processInstanceId)
-      if (!detail) continue
-      // Bound the snapshot before it hits the wire: a long session can serialize
-      // past the client's frame limit, and the client OOMs while reading the frame
-      // (before any size check of its own can run). See frame-budget.ts.
-      const projection = compact ? compactDetail(detail) : detail
-      const trimmed = trimDetailToBudget(projection)
-      if (trimmed.overBudget) {
-        console.warn(`[live-sessions] snapshot for ${summary.processInstanceId} exceeds the ${SERVER_FRAME_BUDGET_BYTES}-byte frame budget even after trimming`)
+    // A null subscription is the legacy compatibility mode: send every session's
+    // initial window and keep all subsequent increments. A string subscription
+    // scopes both snapshots and increments to that session. listOnly receives
+    // summary-list messages only, with no session snapshots or increments.
+    if (subscription === null) {
+      for (const { processInstanceId } of this.registry.list()) this.sendSnapshot(ws, processInstanceId, compact)
+    } else if (typeof subscription === 'string') {
+      const frames = since === null ? undefined : this.registry.replaySince(subscription, queryIndex(since), epoch)
+      if (!frames) this.sendSnapshot(ws, subscription, compact)
+      else for (const data of frames) {
+        const frame: LiveSessionBrowserEvent = { type: 'live_session_event', data }
+        if (!this.send(ws, compact ? compactBrowserMessage(frame) as LiveSessionBrowserEvent : frame)) {
+          this.sendSnapshot(ws, subscription, compact)
+          break
+        }
       }
-      this.send(ws, { type: 'live_session_snapshot', data: trimmed.value } as LiveSessionBrowserEvent)
     }
+    ws.on('message', (raw, isBinary) => {
+      if (isBinary) return
+      let message: unknown
+      try { message = JSON.parse(raw.toString()) } catch { return }
+      if (!message || typeof message !== 'object' || !('type' in message)) return
+      if (message.type === 'unsubscribe_session') client.subscription = listOnly
+      if (message.type === 'subscribe_session' && 'processInstanceId' in message && typeof message.processInstanceId === 'string' && message.processInstanceId) {
+        client.subscription = message.processInstanceId
+        this.sendSnapshot(ws, message.processInstanceId, compact)
+      }
+    })
     ws.on('close', () => this.onWebSocketClose(ws, identity.browserClientId))
     ws.on('error', () => {})
   }
 
+  private sendSnapshot(ws: WebSocket, processInstanceId: string, compact: boolean): void {
+    const detail = this.registry.get(processInstanceId, DEFAULT_SNAPSHOT_TAIL_ENTRIES)
+    if (!detail) return
+    const trimmed = trimDetailToBudget(compact ? compactDetail(detail) : detail)
+    if (trimmed.overBudget) {
+      console.warn(`[live-sessions] snapshot for ${processInstanceId} exceeds the ${SERVER_FRAME_BUDGET_BYTES}-byte frame budget even after trimming`)
+    }
+    this.send(ws, { type: 'live_session_snapshot', data: trimmed.value })
+  }
+
   private onWebSocketClose(ws: WebSocket, browserClientId: string): void {
     this.clients.delete(ws)
-    if ([...this.clients.values()].some(identity => identity.browserClientId === browserClientId)) return
+    if ([...this.clients.values()].some(({ identity }) => identity.browserClientId === browserClientId)) return
     const timer = setTimeout(() => {
       this.releaseTimers.delete(browserClientId)
       void this.registry.releaseByBrowser(browserClientId)
@@ -769,22 +826,34 @@ export class LiveSessionRoutes {
   }
 
   private broadcast(message: LiveSessionBrowserEvent): void {
-    for (const client of this.clients.keys()) {
-      this.send(client, this.compactClients.has(client) ? compactBrowserMessage(message) as LiveSessionBrowserEvent : message)
+    const data = message.data as { summary?: { processInstanceId: string }; processInstanceId?: string } | undefined
+    const id = data?.summary?.processInstanceId ?? data?.processInstanceId
+    for (const [ws, { compact, subscription }] of this.clients) {
+      // A null subscription preserves all registry events for clients predating subscriptions.
+      if (subscription !== null && id !== undefined && subscription !== id) {
+        if (message.type === 'live_session_attached' && data?.summary) {
+          // Registry attaches carry detail. Other sessions need only the new sidebar row.
+          this.send(ws, { type: message.type, data: { sessions: [data.summary] } })
+          continue
+        }
+        if (message.type !== 'live_session_detached' && message.type !== 'live_session_summary_changed') continue
+      }
+      this.send(ws, compact ? compactBrowserMessage(message) as LiveSessionBrowserEvent : message)
     }
   }
 
-  private send(ws: WebSocket, message: LiveSessionBrowserEvent): void {
-    if (ws.readyState !== WebSocket.OPEN) return
+  private send(ws: WebSocket, message: LiveSessionBrowserEvent): boolean {
+    if (ws.readyState !== WebSocket.OPEN) return false
     const serialized = JSON.stringify(message)
     // Never hand the client a frame it cannot parse. Snapshots are trimmed up
     // front; this is the last line of defence for an oversized event frame.
     const serializedBytes = Buffer.byteLength(serialized, 'utf8')
     if (serializedBytes > SERVER_FRAME_BUDGET_BYTES) {
       console.warn(`[live-sessions] dropping oversized ${message.type} frame (${serializedBytes} bytes)`)
-      return
+      return false
     }
-    ws.send(serialized)
+    sendTextFrame(ws, serialized, serializedBytes)
+    return true
   }
 
   private rejectUpgrade(socket: Duplex, status: number, message: string): void {

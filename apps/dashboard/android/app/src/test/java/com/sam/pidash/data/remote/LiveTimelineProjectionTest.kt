@@ -92,8 +92,8 @@ class LiveTimelineProjectionTest {
 
     @Test fun repeatedStreamingUpdatesReplaceInsteadOfDuplicating() {
         val items = project(
-            """{"type":"message_update","data":{"entryId":"e1","message":{"role":"assistant","content":[{"type":"text","text":"a"}]}}}""",
-            """{"type":"message_update","data":{"entryId":"e1","message":{"role":"assistant","content":[{"type":"text","text":"ab"}]}}}""",
+            """{"type":"message_update","data":{"messageId":"m","blockIndex":0,"blockType":"text","delta":"a"}}""",
+            """{"type":"message_update","data":{"messageId":"m","blockIndex":0,"blockType":"text","delta":"b"}}""",
         )
         assertEquals(1, items.size)
         assertEquals("ab", items.single().text)

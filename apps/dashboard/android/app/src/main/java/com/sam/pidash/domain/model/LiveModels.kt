@@ -69,6 +69,7 @@ data class LiveDetail(
     val goal: JsonElement? = null,
     /** Server sent the compact projection; full thinking/tool detail is optional. */
     val compact: Boolean = false,
+    val replayEpoch: String? = null,
 )
 /** One decision recorded by the dashboard: who settled what, and when. */
 @Serializable

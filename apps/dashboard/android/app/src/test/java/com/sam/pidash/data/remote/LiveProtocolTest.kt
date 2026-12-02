@@ -59,13 +59,42 @@ class LiveProtocolTest {
         assertNull(items[0].thinking)
         assertEquals("bash", items[1].toolName)
     }
-    @Test fun streamingReplacesPartialsAndFinal() {
-        var state = reduce(detail(), 1, "message_start")
-        state = reduce(state, 2, "message_update", """{"message":{"role":"assistant","content":"a"}}""")
-        state = reduce(state, 3, "message_update", """{"message":{"role":"assistant","content":"ab"}}""")
-        assertEquals(listOf("ab"), projectLiveTimeline(state).map { it.text })
-        state = reduce(state, 4, "message_end", """{"message":{"role":"assistant","content":"done"}}""")
+    @Test fun streamAccumulatesIndexedBlocksUntilAuthoritativeEnd() {
+        var state = reduce(detail(), 1, "message_start", """{"messageId":"m","message":{"role":"assistant","content":[{"type":"text","text":"pre"}]}}""")
+        state = reduce(state, 2, "message_update", """{"messageId":"m","blockIndex":0,"blockType":"text","delta":"a"}""")
+        state = reduce(state, 3, "message_update", """{"messageId":"m","blockIndex":0,"blockType":"text","delta":"b"}""")
+        assertEquals(listOf("preab"), projectLiveTimeline(state).map { it.text })
+        state = reduce(state, 4, "message_update", """{"messageId":"m","blockIndex":2,"blockType":"toolcall","delta":"{","blockInfo":{"id":"t","name":"read"}}""")
+        state = reduce(state, 5, "message_update", """{"messageId":"m","blockIndex":1,"blockType":"thinking","delta":"why"}""")
+        state = reduce(state, 6, "message_update", """{"messageId":"m","blockIndex":2,"blockType":"toolcall","delta":"}"}""")
+        assertEquals(1, state.entries.size)
+        val items = projectLiveTimeline(state)
+        assertEquals("preab", items.first().text)
+        assertEquals("why", items.first().thinking)
+        assertEquals("t", items.last().toolCallId)
+        assertEquals("read", items.last().toolName)
+        assertEquals("{}", items.last().toolArgs)
+        state = reduce(state, 7, "message_end", """{"messageId":"m","message":{"role":"assistant","content":"done"}}""")
+        assertEquals(JsonPrimitive("message_end"), state.entries.single().jsonObject["type"])
         assertEquals(listOf("done"), projectLiveTimeline(state).map { it.text })
+    }
+    @Test fun interleavedDeltasAndEndOnlyAffectTheirOwnMessage() {
+        var state = reduce(detail(), 1, "message_update", """{"messageId":"a","blockIndex":0,"blockType":"text","delta":"A"}""")
+        state = reduce(state, 2, "message_update", """{"messageId":"b","blockIndex":0,"blockType":"text","delta":"B"}""")
+        state = reduce(state, 3, "message_update", """{"messageId":"a","blockIndex":0,"blockType":"text","delta":"2"}""")
+        assertEquals(2, state.entries.size)
+        assertEquals(listOf("A2", "B"), projectLiveTimeline(state).map { it.text })
+        state = reduce(state, 4, "message_end", """{"messageId":"b","message":{"role":"assistant","content":"final B"}}""")
+        assertEquals(listOf("A2", "final B"), projectLiveTimeline(state).map { it.text })
+    }
+    @Test fun deltaContinuesSnapshotStartWithoutDuplicatingToolArguments() {
+        val initial = detail("""{"type":"message_start","data":{"message":{"responseId":"m","role":"assistant","usage":{"input":4},"content":[{"type":"toolCall","id":"t","name":"read","arguments":{}}]}}}""")
+        val state = reduce(initial, 1, "message_update", """{"messageId":"m","blockIndex":0,"blockType":"toolcall","delta":"{"}""")
+        val data = state.entries.single().jsonObject.getValue("data").jsonObject
+        assertEquals(obj("""{"input":4}"""), data["usage"])
+        val tool = projectLiveTimeline(state).single()
+        assertEquals("read", tool.toolName)
+        assertEquals("{", tool.toolArgs)
     }
     @Test fun entryCarrierEnablesForkWithoutRenderingNoise() {
         var state = reduce(detail(), 1, "message_end", """{"message":{"role":"user","content":"branch"}}""")
@@ -133,7 +162,11 @@ class LiveProtocolTest {
         // Arguments stay on the step line (`toolArgs`) instead of the output text.
         assertTrue(projectLiveTimeline(state).single().toolArgs.orEmpty().contains("fixture"))
         assertTrue(projectLiveTimeline(state).single().text.contains("partial"))
-        state = reduce(state, 3, "tool_execution_end", """{"toolCallId":"t1","toolName":"read","result":{"content":[{"type":"text","text":"failed"}]},"isError":true}""")
+        state = reduce(state, 3, "tool_execution_update", """{"toolCallId":"t1","partialResult":{"content":[{"type":"text","text":"new preview"}]}}""")
+        val update = state.entries.single { it.jsonObject["type"] == JsonPrimitive("tool_execution_update") }
+        assertFalse("toolName" in update.jsonObject.getValue("data").jsonObject)
+        assertEquals("new preview", projectLiveTimeline(state).single().text)
+        state = reduce(state, 4, "tool_execution_end", """{"toolCallId":"t1","toolName":"read","result":{"content":[{"type":"text","text":"failed"}]},"isError":true}""")
         assertEquals(1, projectLiveTimeline(state).size)
         assertEquals("failed", projectLiveTimeline(state).single().text)
         assertTrue(projectLiveTimeline(state).single().isError)

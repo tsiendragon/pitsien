@@ -41,20 +41,15 @@ data class LiveDetailCacheKey(
 /** A decrypted, still-valid summary of what is on disk. */
 data class LiveCachedDetail(
     val detail: LiveDetail,
-    val savedAt: Long,
-    val expiresAt: Long,
     val truncated: Boolean,
 )
 
 /** Presence in repository state means `details[key]` came from disk, not from the server. */
 data class LiveDetailCacheSource(
-    val savedAt: Long,
-    val expiresAt: Long,
     val truncated: Boolean,
 )
 
 data class LiveDetailCacheLimits(
-    val ttlMillis: Long = 7L * 24 * 60 * 60 * 1000,
     val maxEntries: Int = 32,
     val maxTotalBytes: Long = 8L * 1024 * 1024,
     val maxEntryBytes: Int = 1536 * 1024,
@@ -67,6 +62,8 @@ data class LiveDetailCacheStats(val bytes: Long = 0, val entries: Int = 0, val l
 interface LiveDetailCache {
     suspend fun load(key: LiveDetailCacheKey, now: Long = System.currentTimeMillis()): LiveCachedDetail?
     suspend fun save(key: LiveDetailCacheKey, detail: LiveDetail, now: Long = System.currentTimeMillis()): Boolean
+    /** Drop disk-only snapshots too, but only after receiving a complete server list. */
+    suspend fun retainListed(backendId: String, listed: Set<LiveDetailCacheKey>)
     suspend fun remove(key: LiveDetailCacheKey)
     suspend fun clearBackend(backendId: String)
     suspend fun stats(): LiveDetailCacheStats
@@ -76,6 +73,7 @@ interface LiveDetailCache {
 object NoLiveDetailCache : LiveDetailCache {
     override suspend fun load(key: LiveDetailCacheKey, now: Long): LiveCachedDetail? = null
     override suspend fun save(key: LiveDetailCacheKey, detail: LiveDetail, now: Long): Boolean = false
+    override suspend fun retainListed(backendId: String, listed: Set<LiveDetailCacheKey>) = Unit
     override suspend fun remove(key: LiveDetailCacheKey) = Unit
     override suspend fun clearBackend(backendId: String) = Unit
     override suspend fun stats(): LiveDetailCacheStats = LiveDetailCacheStats()
@@ -168,16 +166,15 @@ internal fun prepareLiveDetailForCache(
 
 @Serializable
 internal data class CachedLiveDetailEnvelope(
-    val version: Int = 1,
+    val version: Int,
     val keyId: String,
     val processInstanceId: String,
     val sessionId: String,
-    val savedAt: Long,
-    val expiresAt: Long,
     val truncated: Boolean,
     val detail: LiveDetail,
 )
 
+internal const val CURRENT_CACHE_VERSION = 2
 internal const val ENVELOPE_RESERVE_BYTES = 4096
 
 internal fun sha256(text: String): String = MessageDigest.getInstance("SHA-256")

@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.dp
 import android.app.TimePickerDialog
 import android.os.Build
 import com.sam.pidash.BuildConfig
-import com.sam.pidash.data.local.CacheRetention
 import com.sam.pidash.data.local.LiveDetailCache
 import com.sam.pidash.data.local.LiveDetailCacheStats
 import com.sam.pidash.data.local.SettingsPrefs
@@ -179,11 +178,10 @@ internal fun CacheCard(prefs: SettingsPrefs, cache: LiveDetailCache) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val enabled by prefs.cacheEnabled.collectAsState()
-    val retention by prefs.cacheRetention.collectAsState()
     var confirmClear by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    val stats by produceState<LiveDetailCacheStats?>(null, enabled, retention, refreshing) {
+    val stats by produceState<LiveDetailCacheStats?>(null, enabled, refreshing) {
         value = runCatching { cache.stats() }.getOrDefault(LiveDetailCacheStats())
     }
     GroupedCard {
@@ -201,22 +199,12 @@ internal fun CacheCard(prefs: SettingsPrefs, cache: LiveDetailCache) {
                 ) {
                     Text("离线缓存正文", style = PiType.callout)
                     Text(
-                        "最近访问的对话会加密保存在本机，用于断网或重新打开时先显示；仍需与服务器同步。关闭后不再读写新缓存。",
+                        "对话加密保存在本机，不按时间过期；关闭会话时自动清除，容量不足时优先移除最早保存的缓存。关闭此开关后不再读写正文。",
                         style = PiType.caption,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Switch(checked = enabled, onCheckedChange = { prefs.setCacheEnabled(it); message = null })
-            }
-            if (enabled) {
-                Text("保留时长", style = PiType.footnote, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                SegmentedTabs(
-                    options = CacheRetention.entries.map { it.days.toString() to it.label },
-                    selected = retention.days.toString(),
-                    onSelect = { days ->
-                        CacheRetention.entries.firstOrNull { it.days == days.toIntOrNull() }?.let(prefs::setCacheRetention)
-                    },
-                )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = Tints.Hairline))
             Text(

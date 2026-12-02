@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { useStore } from 'react-redux'
+import { matchPath, useLocation } from 'react-router-dom'
 import type { LiveSessionBrowserEvent, LiveSessionDetail, LiveSessionEventMessage, LiveSessionGoalChangedFrame, LiveSessionSummary } from '@shared/live-sessions'
-import { useAppDispatch, useAppSelector } from '../../store'
+import { type RootState, useAppDispatch, useAppSelector } from '../../store'
 import {
   authRequired,
   authenticated,
@@ -23,6 +25,13 @@ function messageOf(error: unknown): string {
 }
 
 export function useLiveSessionsRuntime(): { refresh: () => Promise<void> } {
+  const { pathname } = useLocation()
+  const routeSessionId = matchPath('/live-sessions/:processInstanceId', pathname)?.params.processInstanceId
+  const currentSessionId = routeSessionId === 'gallery' || routeSessionId === 'graph' ? undefined : routeSessionId
+  const currentSessionRef = useRef(currentSessionId)
+  currentSessionRef.current = currentSessionId
+  const socketRef = useRef<WebSocket>()
+  const store = useStore<RootState>()
   const dispatch = useAppDispatch()
   const auth = useAppSelector(state => state.liveSessions.auth)
   const details = useAppSelector(state => state.liveSessions.details)
@@ -66,10 +75,13 @@ export function useLiveSessionsRuntime(): { refresh: () => Promise<void> } {
         case 'live_session_snapshot':
           // A snapshot means the session is talking to us again.
           cancelDetach(pendingDetach.current, (frame.data as LiveSessionDetail).summary.processInstanceId)
-          dispatch(liveSessionSnapshot(frame.data as LiveSessionDetail))
+          dispatch(liveSessionSnapshot({ ...frame.data as LiveSessionDetail, authoritative: true }))
           break
         case 'live_session_event':
           dispatch(liveSessionEvent(frame.data as LiveSessionEventMessage))
+          break
+        case 'live_session_summary_changed':
+          dispatch(liveSessionAttached({ sessions: [frame.data as LiveSessionSummary] }))
           break
         case 'live_session_claim_changed':
           dispatch(liveSessionClaimChanged(frame.data as LiveSessionSummary))
@@ -129,10 +141,24 @@ export function useLiveSessionsRuntime(): { refresh: () => Promise<void> } {
       }
       if (stopped.current) return
       const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-      socket = new WebSocket(`${protocol}//${location.host}/api/live-sessions/ws?ticket=${encodeURIComponent(ticket)}`)
+      const session = currentSessionRef.current
+      const detail = session ? store.getState().liveSessions.details[session] : undefined
+      const query = new URLSearchParams(session ? { session } : { list: '1' })
+      if (detail && !detail.needsResync) {
+        query.set('since', String(detail.summary.eventSequence))
+        if (detail.replayEpoch) query.set('epoch', detail.replayEpoch)
+      }
+      const subscription = '&' + query.toString()
+      socket = new WebSocket(`${protocol}//${location.host}/api/live-sessions/ws?ticket=${encodeURIComponent(ticket)}${subscription}`)
+      socketRef.current = socket
       socket.onopen = () => {
         retry = 0
         dispatch(setLiveWebSocketConnected(true))
+        const processInstanceId = currentSessionRef.current
+        if (session === processInstanceId) return
+        socket?.send(JSON.stringify(processInstanceId
+          ? { type: 'subscribe_session', processInstanceId }
+          : { type: 'unsubscribe_session' }))
       }
       socket.onmessage = event => {
         try { applyFrame(JSON.parse(String(event.data)) as LiveSessionBrowserEvent) }
@@ -141,6 +167,7 @@ export function useLiveSessionsRuntime(): { refresh: () => Promise<void> } {
       socket.onerror = () => {}
       socket.onclose = event => {
         socket = undefined
+        socketRef.current = undefined
         dispatch(setLiveWebSocketConnected(false))
         if (event.code === 1008 || event.code === 4401) {
           dispatch(authRequired('Live Session 认证已失效'))
@@ -159,7 +186,15 @@ export function useLiveSessionsRuntime(): { refresh: () => Promise<void> } {
       socket?.close()
       dispatch(setLiveWebSocketConnected(false))
     }
-  }, [auth, dispatch, refresh])
+  }, [auth, dispatch, refresh, store])
+
+  useEffect(() => {
+    const socket = socketRef.current
+    if (auth !== 'authenticated' || socket?.readyState !== WebSocket.OPEN) return
+    socket.send(JSON.stringify(currentSessionId
+      ? { type: 'subscribe_session', processInstanceId: currentSessionId }
+      : { type: 'unsubscribe_session' }))
+  }, [auth, currentSessionId])
 
   useEffect(() => {
     if (auth !== 'authenticated') return

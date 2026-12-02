@@ -6,7 +6,6 @@ import com.sam.pidash.data.local.DisplayPrefs
 import com.sam.pidash.data.local.EncryptedLiveCookieStore
 import com.sam.pidash.data.local.EncryptedLiveDetailCache
 import com.sam.pidash.data.local.LiveDetailCacheStats
-import com.sam.pidash.data.local.LiveDetailCacheLimits
 import com.sam.pidash.data.local.SettingsPrefs
 import com.sam.pidash.data.repo.PiDashRepository
 import com.sam.pidash.domain.model.SessionKey
@@ -45,14 +44,7 @@ class PiDashApp : Application() {
     override fun onCreate() {
         super.onCreate()
         settingsPrefs = SettingsPrefs(this)
-        liveDetailCache = EncryptedLiveDetailCache(this) {
-            LiveDetailCacheLimits(
-                ttlMillis = settingsPrefs.cacheRetention.value.millis,
-                maxEntries = 32,
-                maxTotalBytes = 8L * 1024 * 1024,
-                maxEntryBytes = 1536 * 1024,
-            )
-        }
+        liveDetailCache = EncryptedLiveDetailCache(this)
         repository = PiDashRepository(
             BackendStore(this), appScope, EncryptedLiveCookieStore(this), liveDetailCache,
             cacheEnabled = { settingsPrefs.cacheEnabled.value },

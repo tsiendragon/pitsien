@@ -49,7 +49,7 @@ class LiveActivitiesTest {
         assertTrue(progressActivity.items.none { it.role == "assistant" && it.text == "checking" && !it.intermediate })
     }
     @Test fun aPartialReplyAndInterruptedToolAreUnconfirmed() {
-        val update = """{"type":"message_update","data":{"message":{"role":"assistant","content":"partial"}}}"""
+        val update = """{"type":"message_update","data":{"messageId":"m","blockIndex":0,"blockType":"text","delta":"partial"}}"""
         assertEquals("待确认", projectLiveActivities(detail(user, update)).single().state)
         val start = """{"type":"tool_execution_start","data":{"toolCallId":"t","toolName":"read"}}"""
         assertEquals("执行状态待确认", projectLiveActivities(detail(user, start)).single().state)

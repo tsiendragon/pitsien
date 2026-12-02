@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { LiveSessionDetail, LiveSessionEventMessage, LiveSessionSummary } from '@shared/live-sessions'
+import { collectToolStates, contentParts, messageFromEntry } from '../features/live-sessions/LiveSessionPage'
 import reducer, {
+  liveSessionAttached,
   liveSessionEvent,
   liveSessionGoalChanged,
   liveSessionOwned,
@@ -35,6 +37,68 @@ function event(processInstanceId: string, sequence: number, type = 'agent_start'
 function uiEvent(processInstanceId: string, sequence: number, type: 'extension_ui' | 'extension_ui_closed', data: unknown): LiveSessionEventMessage {
   return { type: 'event', processInstanceId, sequence, event: { type, data } }
 }
+
+describe('snapshot windows', () => {
+  const history = Array.from({ length: 150 }, (_, i) => ({
+    type: 'message', id: `entry-${i}`, message: { role: 'assistant', content: `old ${i}` },
+  }))
+  const tail = history.slice(30).map(entry => ({ ...entry, message: { role: 'assistant', content: 'corrected' } }))
+  const window = { entries: tail, entriesTruncated: true, totalEntries: 150 }
+
+  it('keeps the loaded prefix and replaces all 120 overlapping messages', () => {
+    const loaded = reducer(undefined, liveSessionAttached(detail(summary('a'), history)))
+    const state = reducer(loaded, liveSessionSnapshot({ summary: summary('a', 2), ...window }))
+    expect(state.details.a.entries).toEqual([...history.slice(0, 30), ...tail])
+    expect(state.details.a).toMatchObject({ entriesTruncated: true, totalEntries: 150, snapshotStartIndex: 30 })
+  })
+
+  it('installs a first truncated snapshot and uses raw rather than visible length for paging', () => {
+    const state = reducer(undefined, liveSessionSnapshot({
+      summary: summary('a'), ...window, entries: [{ type: 'message_start' }, ...tail],
+    }))
+    expect(state.details.a.entries).toEqual(tail)
+    expect(state.details.a.snapshotStartIndex).toBe(29)
+  })
+
+  it('replaces everything and clears truncation metadata on a full snapshot', () => {
+    const loaded = reducer(undefined, liveSessionSnapshot({ summary: summary('a'), ...window }))
+    const state = reducer(loaded, liveSessionSnapshot(detail(summary('a', 2), history.slice(-1))))
+    expect(state.details.a.entries).toEqual(history.slice(-1))
+    expect(state.details.a.entriesTruncated).toBeUndefined()
+    expect(state.details.a.totalEntries).toBeUndefined()
+  })
+
+  it('heals a gap using the projected id of a live message, not its event sequence or array offset', () => {
+    const entries = [{ type: 'message_start' }, ...history.slice(0, 30)]
+    let state = reducer(undefined, liveSessionSnapshot(detail(summary('a', 5, 1000), entries)))
+    state = reducer(state, liveSessionEvent({ ...event('a', 1001), event: {
+      type: 'message_end', data: { entryId: tail[0].id, message: { role: 'assistant', content: 'stale' } },
+    } }))
+    state = reducer(state, liveSessionEvent(event('a', 1003)))
+    expect(state.details.a.needsResync).toBe(true)
+    state = reducer(state, liveSessionSnapshot({ summary: summary('a', 5, 1003), ...window }))
+    expect(state.details.a.needsResync).toBeUndefined()
+    expect(state.details.a.entries).toEqual([...history.slice(0, 30), ...tail])
+  })
+
+  it('joins a non-overlapping tail only when it identifies the last local entry as its parent', () => {
+    const loaded = reducer(undefined, liveSessionSnapshot(detail(summary('a'), history)))
+    const next = { ...tail[0], id: 'new', parentId: history.at(-1)!.id }
+    const incoming = { summary: summary('a', 2), entriesTruncated: true, totalEntries: 151 }
+    const joined = reducer(loaded, liveSessionSnapshot({ ...incoming, entries: [next] }))
+    expect(joined.details.a.entries).toEqual([...history, next])
+    const unrelated = { ...next, parentId: 'unknown' }
+    const unaligned = reducer(loaded, liveSessionSnapshot({ ...incoming, entries: [unrelated] }))
+    expect(unaligned.details.a.entries).toEqual([unrelated])
+    expect(unaligned.details.a.snapshotStartIndex).toBe(150)
+  })
+
+  it('does not carry history across sessions running in the same process', () => {
+    const loaded = reducer(undefined, liveSessionSnapshot(detail(summary('a'), history)))
+    const state = reducer(loaded, liveSessionSnapshot({ summary: { ...summary('a', 2), sessionId: 'new' }, ...window }))
+    expect(state.details.a.entries).toEqual(tail)
+  })
+})
 
 describe('liveSessionsSlice', () => {
   it('applies goal changes read from the session file without a revision bump', () => {
@@ -116,12 +180,81 @@ describe('liveSessionsSlice', () => {
     expect(state.details.a.entries).toEqual([{ type: 'fresh' }])
   })
 
+  describe('message delta stream', () => {
+    function stream() {
+      let state = reducer(undefined, liveSessionSnapshot(detail(summary('a'))))
+      function send(type: string, data: unknown) {
+        state = reducer(state, liveSessionEvent({ ...event('a', state.details.a.summary.eventSequence + 1), event: { type, data } }))
+      }
+      const delta = (blockIndex: number, blockType: string, delta: string, blockInfo?: { id: string; name: string }) =>
+        send('message_update', { messageId: 'm', blockIndex, blockType, delta, blockInfo })
+      return { send, delta, entries: () => state.details.a.entries, view: () => messageFromEntry(state.details.a.entries[0]) }
+    }
+
+    it('appends three text deltas in delivery order to the initial message', () => {
+      const s = stream()
+      s.send('message_start', { messageId: 'm', message: { role: 'assistant', content: [{ type: 'text', text: 'prefix:' }] } })
+      expect(s.view()?.text).toBe('prefix:')
+      for (const chunk of ['one', ' two', ' three']) s.delta(0, 'text', chunk)
+      expect(s.view()?.text).toBe('prefix:one two three')
+      expect(s.entries()).toHaveLength(1)
+    })
+
+    it('keeps interleaved text and tool arguments separate, including incomplete JSON', () => {
+      const s = stream()
+      s.delta(0, 'text', 'a')
+      s.delta(1, 'toolcall', '', { id: 't', name: 'bash' })
+      s.delta(1, 'toolcall', '{"command":')
+      expect(contentParts(s.view()?.content)[1].arguments).toBe('{"command":')
+      s.delta(0, 'text', 'b')
+      s.delta(1, 'toolcall', '"pwd"}')
+      expect(contentParts(s.view()?.content)).toEqual([{ type: 'text', text: 'ab' },
+        { type: 'toolCall', id: 't', name: 'bash', arguments: { command: 'pwd' } }])
+      expect(collectToolStates(s.entries()).get('t')).toMatchObject({ called: true, toolName: 'bash', command: 'pwd' })
+    })
+
+    it('ends just the matching stream with authoritative content', () => {
+      const s = stream()
+      s.delta(0, 'text', 'draft')
+      s.send('message_update', { messageId: 'other', blockIndex: 0, blockType: 'text', delta: 'still live' })
+      const message = { role: 'assistant', content: [{ type: 'text', text: 'corrected' }] }
+      s.send('message_end', { messageId: 'm', message })
+      expect(s.entries()).toEqual([
+        expect.objectContaining({ type: 'message_update', data: expect.objectContaining({ messageId: 'other' }) }),
+        expect.objectContaining({ type: 'message_end', data: { messageId: 'm', message } }),
+      ])
+      expect(messageFromEntry(s.entries()[1])).toMatchObject({ ...message, text: 'corrected' })
+    })
+
+    it('keeps one entry across block starts and repeated updates', () => {
+      const s = stream()
+      s.send('message_start', { message: { role: 'assistant', responseId: 'm', content: [] } })
+      for (const chunk of ['', 'ab', 'c', '']) {
+        s.delta(0, 'text', chunk)
+        expect(s.entries()).toHaveLength(1)
+      }
+      expect(s.entries()[0]).toMatchObject({ data: { messageId: 'm', blocks: [{ type: 'text', text: 'abc' }] } })
+    })
+
+    it('presents ordered content parts and excludes thinking from visible text', () => {
+      const s = stream()
+      s.delta(2, 'text', 'last')
+      s.delta(0, 'text', 'first')
+      s.delta(1, 'thinking', 'rea')
+      s.delta(1, 'thinking', 'son')
+      expect(s.view()).toMatchObject({ role: 'assistant', text: 'first\nlast' })
+      expect(contentParts(s.view()?.content)).toEqual([
+        { type: 'text', text: 'first' }, { type: 'thinking', thinking: 'reason' }, { type: 'text', text: 'last' },
+      ])
+    })
+  })
+
   it('normalizes a raw snapshot with many streaming updates to one final message', () => {
     const value = summary('a', 2, 3)
     const entries = [
-      { type: 'message_update', data: { message: { role: 'assistant', content: 'a' } } },
-      { type: 'message_update', data: { message: { role: 'assistant', content: 'ab' } } },
-      { type: 'message_end', data: { message: { role: 'assistant', content: 'done' } } },
+      { type: 'message_update', data: { messageId: 'm', blockIndex: 0, blockType: 'text', delta: 'a' } },
+      { type: 'message_update', data: { messageId: 'm', blockIndex: 0, blockType: 'text', delta: 'b' } },
+      { type: 'message_end', data: { messageId: 'm', message: { role: 'assistant', content: 'done' } } },
     ]
     const state = reducer(undefined, liveSessionSnapshot(detail(value, entries)))
     expect(state.details.a.entries).toEqual([expect.objectContaining({ type: 'message_end' })])

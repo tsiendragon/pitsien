@@ -119,6 +119,14 @@ export const liveSessionApi = {
   }).then(json<{ ok: true; groups: LiveSessionGroup[] }>).then(result => result.groups),
   detail: (processInstanceId: string) => fetch(`/api/live-sessions/${encodeURIComponent(processInstanceId)}`, { credentials: 'same-origin' })
     .then(json<LiveSessionDetail>),
+  entries: (processInstanceId: string, before?: number, limit?: number) => {
+    const query = new URLSearchParams()
+    if (before !== undefined) query.set('before', String(before))
+    if (limit !== undefined) query.set('limit', String(limit))
+    return fetch(`/api/live-sessions/${encodeURIComponent(processInstanceId)}/entries${query.size ? `?${query}` : ''}`, { credentials: 'same-origin' })
+      .then(json<{ ok: true; result: { entries: unknown[]; hasMore: boolean; nextBefore: number | null } }>)
+      .then(body => body.result)
+  },
   claim: (processInstanceId: string, requestedLeaseMs = 30_000) => post<{ ok: true; result: { leaseId: string; expiresAt?: number } }>(
     `/api/live-sessions/${encodeURIComponent(processInstanceId)}/claim`, { requestedLeaseMs },
   ),

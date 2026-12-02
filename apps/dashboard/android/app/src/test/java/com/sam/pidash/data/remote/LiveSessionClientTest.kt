@@ -1,5 +1,8 @@
 package com.sam.pidash.data.remote
 
+import com.sam.pidash.data.local.AesGcmLiveDetailCipher
+import com.sam.pidash.data.local.EncryptedLiveDetailCache
+import com.sam.pidash.data.local.liveDetailCacheKey
 import com.sam.pidash.data.local.LiveCookieStore
 import com.sam.pidash.data.local.LiveCachedDetail
 import com.sam.pidash.data.local.LiveDetailCache
@@ -15,6 +18,7 @@ import com.sam.pidash.domain.model.ModelProviderRequest
 import com.sam.pidash.domain.model.VoicePolishContext
 import com.sam.pidash.domain.model.VoicePolishMessage
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -286,6 +290,26 @@ class LiveSessionClientTest {
             assertEquals("pi_live_session=$cookie", calls.single().cookie)
             assertEquals("Bearer edge-fixture", calls.single().authorization)
         } finally { socket.cancel() }
+    }
+
+    @Test fun reconnectUsesAppliedSequenceAndFallbackSnapshotCanResetIt() = runBlocking {
+        val repo = repository()
+        val key = SessionKey(backend.id, process)
+        repo.focus(key)
+        suspend fun receive(type: String, data: String) = repo.handleFrame(backend.id, buildJsonObject {
+            put("type", type); put("data", pidashJson.parseToJsonElement(data).jsonObject)
+        })
+        fun query(): String? {
+            val socket = client.openSocket(object : WebSocketListener() {}, compact = false, session = process, baseline = repo.details.value[key])
+            return try { socket.request().url.query } finally { socket.cancel() }
+        }
+        assertEquals("session=$process", query())
+        receive("live_session_snapshot", detail)
+        receive("live_session_event", """{"type":"event","processInstanceId":"$process","sequence":1,"event":{"type":"turn_start"}}""")
+        assertEquals("session=$process&since=1", query())
+        receive("live_session_snapshot", detail.dropLast(1) + ""","replayEpoch":"new"}""")
+        assertEquals("session=$process&since=0&epoch=new", query())
+        assertTrue(repo.details.value[key]!!.entries.isEmpty())
     }
 
     @Test fun oversizedResponsesAreRejectedBeforeDecode() = runBlocking {
@@ -608,7 +632,7 @@ class LiveSessionClientTest {
 
     @Test fun cacheLoadMarksProvenanceAndServerSnapshotAlwaysWins() = runBlocking {
         val cache = MemoryDetailCache().apply {
-            cached = LiveCachedDetail(cachedDetail(revision = 1, entry = "disk-old"), 1_000, 99_999, truncated = true)
+            cached = LiveCachedDetail(cachedDetail(revision = 1, entry = "disk-old"), truncated = true)
         }
         val repo = repository(cache)
         val key = SessionKey(backend.id, process)
@@ -629,7 +653,7 @@ class LiveSessionClientTest {
         val gate = CountDownLatch(1)
         val cache = MemoryDetailCache().apply {
             loadGate = gate
-            cached = LiveCachedDetail(cachedDetail(revision = 1, entry = "disk-old"), 1_000, 99_999, truncated = false)
+            cached = LiveCachedDetail(cachedDetail(revision = 1, entry = "disk-old"), truncated = false)
         }
         val repo = repository(cache)
         val key = SessionKey(backend.id, process)
@@ -652,7 +676,7 @@ class LiveSessionClientTest {
         val gate = CountDownLatch(1)
         val cache = MemoryDetailCache().apply {
             loadGate = gate
-            cached = LiveCachedDetail(cachedDetail(revision = 1, entry = "old-account"), 1_000, 99_999, truncated = false)
+            cached = LiveCachedDetail(cachedDetail(revision = 1, entry = "old-account"), truncated = false)
         }
         val repo = repository(cache)
         val key = SessionKey(backend.id, process)
@@ -684,7 +708,7 @@ class LiveSessionClientTest {
     @Test fun anAuthoritativeSnapshotCanReplaceACacheWithHigherOldSequence() = runBlocking {
         val old = cachedDetail(revision = 30, entry = "old-cache")
         val cache = MemoryDetailCache().apply {
-            cached = LiveCachedDetail(old.copy(summary = old.summary.copy(eventSequence = 100)), 1_000, 99_999, truncated = false)
+            cached = LiveCachedDetail(old.copy(summary = old.summary.copy(eventSequence = 100)), truncated = false)
         }
         val repo = repository(cache)
         val key = SessionKey(backend.id, process)
@@ -694,6 +718,46 @@ class LiveSessionClientTest {
         assertTrue(repo.refresh(key).isSuccess)
         assertEquals("authoritative", repo.details.value[key]!!.entries.single().text())
         assertFalse(repo.cachedSnapshots.value.containsKey(key))
+    }
+
+    @Test fun shutdownRemovesTheSnapshotOnlyAfterAcknowledgement() = runBlocking {
+        val cache = MemoryDetailCache()
+        val repo = repository(cache)
+        val key = SessionKey(backend.id, process)
+        repo.focus(key)
+        handler = { reply(it, detail.replace("\"status\":", "\"capabilities\":[\"session_shutdown\"],\"status\":")) }
+        repo.refresh(key).getOrThrow()
+        handler = { reply(it, "{}", 500) }
+        assertTrue(repo.shutdown(key).isFailure)
+        assertTrue(cache.removed.isEmpty())
+        handler = { reply(it, "{}") }
+        repo.shutdown(key).getOrThrow()
+        assertEquals(process, cache.removed.single().processInstanceId)
+        assertNull(repo.details.value[key])
+    }
+
+    @Test fun firstCompleteListPrunesUnfocusedDiskFilesButFailedListDoesNot() = runBlocking {
+        val root = java.nio.file.Files.createTempDirectory("pidash-disk-list").toFile()
+        try {
+            val aes = javax.crypto.KeyGenerator.getInstance("AES").apply { init(128) }.generateKey()
+            val cache = EncryptedLiveDetailCache(root, AesGcmLiveDetailCipher { aes })
+            val key = liveDetailCacheKey(backend, cookie, process)!!
+            val other = key.copy(processInstanceId = "closed")
+            val body = cachedDetail(1, "disk")
+            assertTrue(cache.save(key, body))
+            assertTrue(cache.save(other, body.copy(summary = body.summary.copy(processInstanceId = "closed"))))
+            val repo = repository(cache)
+            assertTrue(repo.refreshMachine(backend.id).isFailure)
+            assertEquals(2, cache.stats().entries)
+            handler = { when (it.requestURI.path) {
+                "/api/live-sessions" -> reply(it, """{"sessions":[{"processInstanceId":"$process","sessionId":"session-fixture","cwd":"/allowed"}]}""")
+                "/api/live-session-meta" -> reply(it, """{"meta":{}}""")
+                else -> reply(it, "{}", 404)
+            } }
+            repo.refreshMachine(backend.id).getOrThrow()
+            assertNull(cache.load(other))
+            assertNotNull(cache.load(key))
+        } finally { root.deleteRecursively() }
     }
 
     @Test fun unauthorizedAndRemovedSessionsClearTheirCachedBodies() = runBlocking {
@@ -765,6 +829,7 @@ class LiveSessionClientTest {
             saveGate?.await(5, TimeUnit.SECONDS)
             return true
         }
+        override suspend fun retainListed(backendId: String, listed: Set<LiveDetailCacheKey>) = Unit
         override suspend fun remove(key: LiveDetailCacheKey) { removed += key }
         override suspend fun stats(): com.sam.pidash.data.local.LiveDetailCacheStats =
             com.sam.pidash.data.local.LiveDetailCacheStats()

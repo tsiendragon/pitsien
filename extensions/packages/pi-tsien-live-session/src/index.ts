@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { SudoApprovals, runSudo, prepareSudoSpec, preflightSudoSpec } from "./sudo.ts";
 import { existsSync } from "node:fs";
 import { Type } from "typebox";
@@ -15,6 +16,7 @@ import { autoCompactTargetConfig, resolveCompactionTrigger } from "pi-tsien-shar
 import { GOAL_STATE_CHANGED_EVENT } from "pi-tsien-shared/src/lib/goal-events.ts";
 import { LiveSessionClient, type LiveSessionClientOptions } from "./client.ts";
 import { LeaseError, LeaseManager, type LeaseSnapshot } from "./lease.ts";
+import { messageDelta, slimEventPayload, type MessageDelta } from "./payload.ts";
 import { SnapshotProjector } from "./projector.ts";
 import { buildContextView, contextViewJson, CONTEXT_TOTAL_TEXT_BUDGET, type ContextView, type ContextViewInput } from "./context-view.ts";
 import { dispatchLiveFeatureCommand, liveFeatureSnapshots, subscribeLiveFeatures } from "pi-tsien-shared/src/lib/live-observer.ts";
@@ -43,6 +45,8 @@ const PROCESS_IDENTITY_SYMBOL = Symbol.for("pi.live-session.process-identity.v1"
  */
 export const DEFAULT_STATUS_HEARTBEAT_MS = 20_000;
 const LIVE_FEATURE_PUBLISH_INTERVAL_MS = 250;
+/** One second is below human streaming-reading cadence and bounds update latency. */
+const STREAM_COALESCE_MS = 1_000;
 
 /**
  * Goal updates arrive in bursts (one turn can save progress, the work graph and a
@@ -66,6 +70,19 @@ type PendingFeatureSnapshot = {
   snapshot: unknown;
   ctx?: ExtensionContext;
 };
+
+// Panel producers stamp the envelope at read time. Nested timestamps belong to
+// the payload (e.g. a task's updatedAt); leave them and array order intact.
+function featureContent(snapshot: unknown): unknown {
+  if (!snapshot || typeof snapshot !== "object" || !Object.hasOwn(snapshot, "generatedAt")) return snapshot;
+  const { generatedAt, ...content } = snapshot as Record<string, unknown>;
+  return content;
+}
+
+type PendingStreamUpdate = (
+  | { type: "message_update"; data: MessageDelta }
+  | { type: "tool_execution_update"; data: { toolCallId?: string } }
+) & { ctx: ExtensionContext }; 
 
 type QueuedInput = {
   /** Stable id for the dashboard: a queued prompt can be withdrawn by this id. */
@@ -231,6 +248,11 @@ export function registerLiveSessionExtension(
   let featureCleanup: (() => void) | undefined;
   let featurePublishTimer: ReturnType<typeof setTimeout> | undefined;
   const pendingFeatureSnapshots = new Map<string, PendingFeatureSnapshot>();
+  const lastSentFeatureContent = new Map<string, unknown>();
+  const pendingStreamUpdates = new Map<string, PendingStreamUpdate>();
+  // Some providers have no responseId at start (or ever). Keep one key through end.
+  let fallbackMessageId: string | undefined;
+  let streamFlushTimer: ReturnType<typeof setTimeout> | undefined;
   let proofJobs: { sessionId: string; snapshot: ProofJobsSnapshot } | undefined;
   let proofJobsCleanup: (() => void) | undefined;
   /**
@@ -279,7 +301,7 @@ export function registerLiveSessionExtension(
       if (!client || !projector) return;
       // The broker ignores a snapshot whose revision is not newer.
       projector.markChanged();
-      client.sendSnapshot();
+      sendSnapshot();
     }, GOAL_SNAPSHOT_DEBOUNCE_MS);
     goalSnapshotTimer.unref?.();
   };
@@ -326,6 +348,7 @@ export function registerLiveSessionExtension(
     publishedStatus = status;
     const currentClient = client;
     if (!projector || !currentClient || (currentClient.isReady && !currentClient.isReady())) return;
+    flushStreamUpdates();
     currentClient.publish(projector.createEvent("summary_update", { status }));
   };
 
@@ -359,13 +382,65 @@ export function registerLiveSessionExtension(
     (statusHeartbeat as { unref?: () => void }).unref?.();
   };
 
-  const publish = (type: string, data: unknown, ctx?: ExtensionContext): void => {
+  const publishNow = (type: string, data: unknown, ctx?: ExtensionContext): void => {
     if (ctx) currentContext = ctx;
     lastActivityAt = Date.now();
     const currentClient = client;
     if (!projector || !currentClient || (currentClient.isReady && !currentClient.isReady())) return;
-    const event = projector.createEvent(type, data);
+    const event = projector.createEvent(type, slimEventPayload(type, data));
     currentClient.publish(event);
+  };
+
+  const flushStreamUpdates = (): void => {
+    if (streamFlushTimer) clearTimeout(streamFlushTimer);
+    streamFlushTimer = undefined;
+    const pending = [...pendingStreamUpdates.values()];
+    pendingStreamUpdates.clear();
+    for (const update of pending) publishNow(update.type, update.data, update.ctx);
+  };
+
+  /**
+   * Coalesce key for a high-frequency stream update; `undefined` means "no
+   * stable identity, send it now". Falling back to the bare event type would
+   * make updates from different messages share one slot and overwrite each
+   * other, so every update without an id would be lost but the last. A model
+   * that reports no `responseId` (optional upstream) hits that case.
+   */
+  const streamCoalesceKey = (update: PendingStreamUpdate): string | undefined => {
+    if (update.type === "message_update") return `${update.type}:${update.data.messageId}:${update.data.blockIndex}`;
+    const id = update.data.toolCallId;
+    return id ? `${update.type}:${id}` : undefined;
+  };
+
+  const publish = (type: string, data: unknown, ctx?: ExtensionContext): void => {
+    flushStreamUpdates();
+    publishNow(type, data, ctx);
+  };
+
+  const publishStream = (update: PendingStreamUpdate): void => {
+    const key = streamCoalesceKey(update);
+    if (key === undefined) return publish(update.type, update.data, update.ctx);
+    currentContext = update.ctx;
+    lastActivityAt = Date.now();
+    const previous = pendingStreamUpdates.get(key);
+    if (previous?.type === "message_update" && update.type === "message_update") {
+      update.data = { ...previous.data, ...update.data, delta: previous.data.delta + update.data.delta };
+    }
+    pendingStreamUpdates.set(key, update);
+    if (streamFlushTimer) return;
+    streamFlushTimer = setTimeout(flushStreamUpdates, STREAM_COALESCE_MS);
+    streamFlushTimer.unref?.();
+  };
+
+  const clearStreamUpdates = (): void => {
+    if (streamFlushTimer) clearTimeout(streamFlushTimer);
+    streamFlushTimer = undefined;
+    pendingStreamUpdates.clear();
+  };
+
+  const sendSnapshot = (): void => {
+    flushStreamUpdates();
+    client?.sendSnapshot();
   };
 
   /**
@@ -520,6 +595,18 @@ export function registerLiveSessionExtension(
     if (featurePublishTimer) clearTimeout(featurePublishTimer);
     featurePublishTimer = undefined;
     pendingFeatureSnapshots.clear();
+    lastSentFeatureContent.clear();
+  };
+
+  const rememberSentFeature = (feature: string, snapshot: unknown): void => {
+    // Own the baseline even if a producer later mutates its tasks in place.
+    // Copy the ~2 KB payload only on send, never to check a duplicate.
+    try {
+      lastSentFeatureContent.set(feature, structuredClone(featureContent(snapshot)));
+    } catch {
+      // The observer accepts unknown values; a non-cloneable panel can still publish.
+      lastSentFeatureContent.delete(feature);
+    }
   };
 
   const flushFeatureSnapshots = (): void => {
@@ -531,6 +618,7 @@ export function registerLiveSessionExtension(
     pendingFeatureSnapshots.clear();
     for (const [feature, value] of pending) {
       publish("live_feature_snapshot", { feature, snapshot: value.snapshot }, value.ctx);
+      rememberSentFeature(feature, value.snapshot);
     }
   };
 
@@ -539,6 +627,12 @@ export function registerLiveSessionExtension(
     snapshot: unknown,
     ctx?: ExtensionContext,
   ): void => {
+    // Node compares own object keys independent of insertion order, without serializing.
+    if (lastSentFeatureContent.has(feature) && isDeepStrictEqual(lastSentFeatureContent.get(feature), featureContent(snapshot))) {
+      // A sent, B queued, A received again: B is no longer the latest state.
+      pendingFeatureSnapshots.delete(feature);
+      return;
+    }
     pendingFeatureSnapshots.set(feature, { snapshot, ctx });
     if (featurePublishTimer) return;
     featurePublishTimer = setTimeout(
@@ -583,6 +677,8 @@ export function registerLiveSessionExtension(
     for (const [feature, snapshot] of liveFeatureSnapshots()) {
       if (snapshot === undefined) continue;
       client?.publish(projector.createEvent("live_feature_snapshot", { feature, snapshot }));
+      rememberSentFeature(feature, snapshot);
+      pendingFeatureSnapshots.delete(feature);
     }
     const scope = proofJobs;
     if (!scope || currentContext?.sessionManager.getSessionId() !== scope.sessionId) return;
@@ -594,6 +690,7 @@ export function registerLiveSessionExtension(
     client?.publish(projector.createEvent("live_feature_snapshot", {
       feature: PROOF_JOBS_FEATURE, snapshot: scope.snapshot,
     }));
+    rememberSentFeature(PROOF_JOBS_FEATURE, scope.snapshot);
   };
 
   const lease = new LeaseManager({
@@ -1114,7 +1211,7 @@ export function registerLiveSessionExtension(
                 : `已从 ${targetId} 分叉出新会话。`,
             }, next);
             projector?.markChanged();
-            client?.sendSnapshot();
+            sendSnapshot();
           },
         });
         if (result.cancelled) {
@@ -1134,6 +1231,8 @@ export function registerLiveSessionExtension(
   pi.on("session_start", async (event, ctx) => {
     sudoApprovals.cancelAll();
     resetProofJobs();
+    clearStreamUpdates();
+    fallbackMessageId = undefined;
     currentContext = ctx;
     // A new/forked/switched session has not sent anything yet; the old payload
     // belongs to another conversation.
@@ -1175,7 +1274,7 @@ export function registerLiveSessionExtension(
       });
       // New projector starts its sequence at 0; the snapshot below is what
       // re-aligns the broker's expected sequence.
-      client.sendSnapshot();
+      sendSnapshot();
       queueMicrotask(flushTreeAction);
       return;
     }
@@ -1204,12 +1303,14 @@ export function registerLiveSessionExtension(
         sessionId: ctx.sessionManager.getSessionId(),
       }),
       getSnapshot: () => {
+        flushStreamUpdates();
         if (!projector) throw new Error("Live Session projector is unavailable");
         return projector.createSnapshot();
       },
       executeCommand,
       afterSnapshot: republishLiveFeatures,
       onConnected: () => {
+        flushStreamUpdates();
         reconnecting = false;
         // `onConnected` runs just BEFORE `sendSnapshot()`, so defer to a microtask
         // to stay sequence-contiguous.
@@ -1221,6 +1322,8 @@ export function registerLiveSessionExtension(
         queueMicrotask(flushFeatureSnapshots);
       },
       onDisconnected: () => {
+        lastSentFeatureContent.clear();
+        clearStreamUpdates();
         sudoApprovals.cancelAll();
         reconnecting = true;
         projector?.markChanged();
@@ -1251,7 +1354,7 @@ export function registerLiveSessionExtension(
   // re-projected branch.
   pi.on("session_tree", (event, ctx) => {
     projector?.markChanged();
-    client?.sendSnapshot();
+    sendSnapshot();
     publish("session_tree", {
       newLeafId: event.newLeafId,
       oldLeafId: event.oldLeafId,
@@ -1305,13 +1408,17 @@ export function registerLiveSessionExtension(
     }, ctx);
   });
   pi.on("message_start", (event, ctx) => {
-    if (isVisibleMessage(event.message)) publish("message_start", { message: event.message }, ctx);
+    if (!isVisibleMessage(event.message)) return;
+    if (event.message.role === "assistant") {
+      fallbackMessageId = event.message.responseId ? undefined : randomUUID();
+      publish("message_start", { message: event.message, messageId: event.message.responseId || fallbackMessageId }, ctx);
+    } else publish("message_start", { message: event.message }, ctx);
   });
   pi.on("message_update", (event, ctx) => {
-    if (isVisibleMessage(event.message)) publish("message_update", {
-      message: event.message,
-      assistantMessageEvent: event.assistantMessageEvent,
-    }, ctx);
+    if (event.message.role !== "assistant") return;
+    const id = fallbackMessageId ?? (event.message.responseId || (fallbackMessageId = randomUUID()));
+    const data = messageDelta(event, id);
+    if (data) publishStream({ type: "message_update", data, ctx });
   });
   /**
    * Resolve the session-entry id of a message pi has just persisted.
@@ -1362,15 +1469,18 @@ export function registerLiveSessionExtension(
     // message's session-entry id to the nearest PRECEDING `message_end`, so
     // `message_end` must stay adjacent to the deferred `message_entry`.
     publishContextTelemetry(ctx);
+    const messageId = event.message.role === "assistant" ? fallbackMessageId ?? event.message.responseId : undefined;
+    if (event.message.role === "assistant") fallbackMessageId = undefined;
     publish("message_end", {
       message: event.message,
+      ...(messageId ? { messageId } : {}),
       ...(completedInput ? { channel: completedInput.channel } : {}),
       ...(entryId?.id ? { entryId: entryId.id } : {}),
     }, ctx);
     publishMessageEntry(ctx, event.message);
   });
   pi.on("tool_execution_start", (event, ctx) => publish("tool_execution_start", event, ctx));
-  pi.on("tool_execution_update", (event, ctx) => publish("tool_execution_update", event, ctx));
+  pi.on("tool_execution_update", (data, ctx) => publishStream({ type: "tool_execution_update", data, ctx }));
   pi.on("tool_execution_end", (event, ctx) => publish("tool_execution_end", event, ctx));
   pi.on("model_select", (event, ctx) => {
     publish("model_select", {
@@ -1442,6 +1552,7 @@ export function registerLiveSessionExtension(
     }
     clearFeaturePublishQueue();
     clearInputQueue();
+    clearStreamUpdates();
     stopStatusHeartbeat();
     // Drop the captured provider payload with the session it belongs to; nothing
     // reads it after this, and a 1 MB payload should not outlive its conversation.

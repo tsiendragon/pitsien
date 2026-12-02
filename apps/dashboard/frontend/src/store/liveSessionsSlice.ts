@@ -1,3 +1,4 @@
+import { accumulatedData, appendStream, startStream } from '../features/live-sessions/streamMessage'
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit'
 import {
   applyLiveSessionSummaryPatch,
@@ -10,7 +11,18 @@ import {
   type LiveSessionUiRequest,
 } from '@shared/live-sessions'
 
-export interface LiveSessionDetailState extends LiveSessionDetail {
+interface SnapshotDetail extends LiveSessionDetail {
+  /** Ordered socket snapshots may re-anchor even a numerically older cursor. */
+  authoritative?: boolean
+  entriesTruncated?: boolean
+  totalEntries?: number
+}
+
+export interface LiveSessionDetailState extends SnapshotDetail {
+  /** Raw `before` cursor of the last snapshot; older cached rows can overlap a fetched page. */
+  snapshotStartIndex?: number
+  /** Exclusive raw cursor for the loaded prefix. Null means history is exhausted. */
+  earlierPage?: { nextBefore?: number | null; rawPrefixCount: number; visiblePrefixCount: number }
   needsResync?: boolean
 }
 
@@ -59,7 +71,7 @@ function eventKey(message: LiveSessionEventMessage): string | undefined {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined
   const record = data as Record<string, unknown>
   const nestedMessage = record.message && typeof record.message === 'object' ? record.message as Record<string, unknown> : undefined
-  const id = record.messageId || record.toolCallId || record.id || nestedMessage?.id
+  const id = record.messageId || record.toolCallId || record.id || nestedMessage?.responseId || nestedMessage?.id
   return typeof id === 'string' ? `${message.event.type}:${id}` : undefined
 }
 
@@ -97,10 +109,14 @@ function removeMatchingOptimisticUserMessage(detail: LiveSessionDetailState, mes
 }
 
 function appendEvent(detail: LiveSessionDetailState, message: LiveSessionEventMessage): void {
+  removeMatchingOptimisticUserMessage(detail, message)
   const next = { ...message.event, sequence: message.sequence }
   const type = message.event.type
   const key = eventKey(message)
-  removeMatchingOptimisticUserMessage(detail, message)
+  if (type === 'message_start') {
+    const data = next.data as { message?: { role?: unknown } } | undefined
+    if (!key || data?.message?.role !== 'assistant') return
+  }
   if (type === 'message_entry') {
     // The bridge can only read a message's session-entry id AFTER pi persists it,
     // so it arrives as a follow-up event. Fold it into the message it belongs to
@@ -147,14 +163,21 @@ function appendEvent(detail: LiveSessionDetailState, message: LiveSessionEventMe
       const entry = detail.entries[candidateIndex]
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
       const candidate = entry as Record<string, unknown>
-      if (candidate.type !== type) continue
+      if (candidate.type !== type && !(type === 'message_update' && candidate.type === 'message_start')) continue
       if (!key) { index = candidateIndex; break }
       const candidateMessage: LiveSessionEventMessage = {
         type: 'event', processInstanceId: message.processInstanceId,
         sequence: Number(candidate.sequence) || 0,
-        event: candidate as LiveSessionEventMessage['event'],
+        event: { type, data: candidate.data },
       }
       if (eventKey(candidateMessage) === key) { index = candidateIndex; break }
+    }
+    if (type === 'message_update') {
+      const previous = detail.entries[index] as LiveSessionEventMessage['event'] | undefined
+      const baseline = previous?.type === 'message_start' ? startStream(previous.data) : accumulatedData(previous)
+      const stream = appendStream(baseline, next.data)
+      if (!stream) return
+      next.data = stream
     }
     if (index >= 0) detail.entries[index] = next
     else detail.entries.push(next)
@@ -163,9 +186,12 @@ function appendEvent(detail: LiveSessionDetailState, message: LiveSessionEventMe
       for (let index = detail.entries.length - 1; index >= 0; index--) {
         const candidate = detail.entries[index]
         if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
-        const candidateType = (candidate as Record<string, unknown>).type
-        if (candidateType === 'message_update') detail.entries.splice(index, 1)
-        else if (candidateType === 'message_end' || candidateType === 'message') break
+        const row = candidate as Record<string, unknown>
+        if (row.type !== 'message_update' && row.type !== 'message_start') continue
+        if (key && eventKey({ ...message, event: { type, data: row.data } }) === key) {
+          detail.entries.splice(index, 1)
+          break
+        }
       }
       const data = message.event.data && typeof message.event.data === 'object' && !Array.isArray(message.event.data)
         ? (message.event.data as Record<string, unknown>).message : undefined
@@ -189,7 +215,7 @@ function appendEvent(detail: LiveSessionDetailState, message: LiveSessionEventMe
         else if (candidateType === 'tool_execution_end') break
       }
     }
-    if (type !== 'message_start') detail.entries.push(next)
+    detail.entries.push(next)
   }
   if (detail.entries.length > 1_000) detail.entries.splice(0, detail.entries.length - 1_000)
 }
@@ -218,6 +244,55 @@ function normalizeEntries(summary: LiveSessionSummary, entries: unknown[]): unkn
   return detail.entries
 }
 
+function entryId(entry: unknown): string | undefined {
+  if (!entry || typeof entry !== 'object') return undefined
+  const row = entry as Record<string, unknown>
+  if (typeof row.id === 'string') return row.id
+  if (typeof row.entryId === 'string') return row.entryId
+  if (row.type !== 'message_end' || !row.data || typeof row.data !== 'object') return undefined
+  const id = (row.data as Record<string, unknown>).entryId
+  return typeof id === 'string' ? id : undefined
+}
+
+function snapshotWindow(incoming: SnapshotDetail, current?: LiveSessionDetailState) {
+  const { summary, entries: raw, entriesTruncated, totalEntries } = incoming
+  const tail = normalizeEntries(summary, raw)
+  const window = {
+    replayEpoch: incoming.replayEpoch,
+    entriesTruncated,
+    totalEntries,
+    snapshotStartIndex: totalEntries === undefined ? undefined : totalEntries - raw.length,
+    earlierPage: entriesTruncated ? { rawPrefixCount: 0, visiblePrefixCount: 0 } : undefined,
+    entries: tail,
+  }
+  if (!entriesTruncated || !current || current.summary.sessionId !== summary.sessionId) return window
+
+  // totalEntries - raw.length is a cursor in THIS retained server array, not the previous one:
+  // resync and eviction shift indices, normalization folds rows, and live sequence counts events.
+  // Split at the first raw tail entry's stable id, before normalization can hide that boundary.
+  const first = raw[0]
+  const firstId = entryId(first)
+  let boundary = firstId ? current.entries.findIndex(entry => entryId(entry) === firstId) : -1
+  if (boundary < 0 && first && typeof first === 'object' && 'parentId' in first && typeof first.parentId === 'string') {
+    // A non-overlapping branch page can still name its immediate predecessor.
+    boundary = current.entries.findIndex(entry => entryId(entry) === first.parentId) + 1
+  }
+  if (boundary <= 0) return window // No proven older prefix. Never replay an uncertain local tail.
+  const covered = new Set(raw.map(entryId))
+  const prefix = current.entries.slice(0, boundary).filter(entry => {
+    const id = entryId(entry)
+    return !id || !covered.has(id)
+  })
+  // A normalized prefix may hide raw rows. Carry that difference forward when
+  // the new window retains the whole prefix, rather than paging those rows twice.
+  const previous = current.earlierPage
+  const folded = previous && boundary >= previous.visiblePrefixCount ? previous.rawPrefixCount - previous.visiblePrefixCount : 0
+  const rawPrefixCount = prefix.length + folded
+  const nextBefore = window.snapshotStartIndex === undefined ? previous?.nextBefore
+    : Math.max(0, window.snapshotStartIndex - rawPrefixCount)
+  return { ...window, earlierPage: { nextBefore, rawPrefixCount, visiblePrefixCount: prefix.length }, entries: [...prefix, ...tail] }
+}
+
 const liveSessionsSlice = createSlice({
   name: 'liveSessions',
   initialState,
@@ -243,7 +318,7 @@ const liveSessionsSlice = createSlice({
       if (action.payload.browserClientId) state.browserClientId = action.payload.browserClientId
       state.auth = 'authenticated'
     },
-    liveSessionAttached(state, action: PayloadAction<LiveSessionDetail | { sessions: LiveSessionSummary[] }>) {
+    liveSessionAttached(state, action: PayloadAction<SnapshotDetail | { sessions: LiveSessionSummary[] }>) {
       if ('sessions' in action.payload) {
         for (const summary of action.payload.sessions) upsertSummary(state, summary)
         return
@@ -251,14 +326,14 @@ const liveSessionsSlice = createSlice({
       if (!upsertSummary(state, action.payload.summary)) return
       state.details[action.payload.summary.processInstanceId] = {
         summary: { ...action.payload.summary, claim: { ...action.payload.summary.claim } },
-        entries: normalizeEntries(action.payload.summary, action.payload.entries),
+        ...snapshotWindow(action.payload, state.details[action.payload.summary.processInstanceId]),
         ...(action.payload.goal ? { goal: action.payload.goal } : {}),
       }
       // The registry is authoritative for unanswered dialogs, so a fresh attach
       // restores them (a reconnected browser would otherwise never see them).
       state.pendingUi[action.payload.summary.processInstanceId] = pendingUiBucket(action.payload.pendingUi)
     },
-    liveSessionSnapshot(state, action: PayloadAction<LiveSessionDetail>) {
+    liveSessionSnapshot(state, action: PayloadAction<SnapshotDetail>) {
       const incoming = action.payload
       const current = state.details[incoming.summary.processInstanceId]
       // A snapshot is fresh when it carries a newer revision OR a newer event
@@ -268,7 +343,7 @@ const liveSessionsSlice = createSlice({
       // the copy we already hold. Gating on revision alone discarded exactly the
       // payload needed to heal missed events and froze the transcript until a
       // full page reload.
-      const fresh = !current
+      const fresh = incoming.authoritative || !current
         || incoming.summary.revision > current.summary.revision
         || incoming.summary.eventSequence > current.summary.eventSequence
       if (!fresh) return
@@ -277,7 +352,7 @@ const liveSessionsSlice = createSlice({
       state.sessions[incoming.summary.processInstanceId] = { ...incoming.summary, claim: { ...incoming.summary.claim } }
       state.details[incoming.summary.processInstanceId] = {
         summary: { ...incoming.summary, claim: { ...incoming.summary.claim } },
-        entries: normalizeEntries(incoming.summary, incoming.entries),
+        ...snapshotWindow(incoming, current?.replayEpoch === incoming.replayEpoch ? current : undefined),
         // A snapshot replaces timeline + summary, but the goal anchor may come
         // from the server's file scan (`live_session_goal_changed`) rather than
         // its entries — keep the newest one unless the snapshot carries its own.
@@ -309,6 +384,23 @@ const liveSessionsSlice = createSlice({
         else delete detail.summary.goal
         if (anchor) detail.goal = anchor
         else delete detail.goal
+      }
+    },
+    earlierEntriesLoaded(state, action: PayloadAction<{
+      processInstanceId: string
+      entries: unknown[]
+      hasMore: boolean
+      nextBefore: number | null
+    }>) {
+      const { processInstanceId, entries, hasMore, nextBefore } = action.payload
+      const detail = state.details[processInstanceId]
+      if (!detail?.entriesTruncated) return
+      const older = normalizeEntries(detail.summary, entries)
+      detail.entries.unshift(...older)
+      detail.earlierPage = {
+        nextBefore: hasMore ? nextBefore : null,
+        rawPrefixCount: (detail.earlierPage?.rawPrefixCount ?? 0) + entries.length,
+        visiblePrefixCount: (detail.earlierPage?.visiblePrefixCount ?? 0) + older.length,
       }
     },
     liveSessionEvent(state, action: PayloadAction<LiveSessionEventMessage>) {
@@ -490,7 +582,7 @@ const liveSessionsSlice = createSlice({
 
 export const {
   authRequired, authenticated, authChecking, setLiveSessionError, setLiveWebSocketConnected,
-  sessionsLoaded, liveSessionAttached, liveSessionSnapshot, liveSessionEvent, liveSessionGoalChanged,
+  sessionsLoaded, liveSessionAttached, liveSessionSnapshot, earlierEntriesLoaded, liveSessionEvent, liveSessionGoalChanged,
   liveSessionClaimChanged, liveSessionReconnecting, liveSessionDetached,
   liveSessionOwned, liveSessionReleased, liveSessionUserMessageAdded,
   liveSessionUserMessageRemoved, liveSessionUserMessageAcknowledged, selectLiveSession, clearLiveSessions, uiAnswered,

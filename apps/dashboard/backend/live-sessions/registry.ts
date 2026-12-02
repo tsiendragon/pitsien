@@ -1,4 +1,6 @@
+import { SERVER_FRAME_BUDGET_BYTES } from './frame-budget.js'
 import { EventEmitter } from 'events'
+import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'crypto'
 import {
   applyLiveSessionSummaryPatch,
@@ -30,6 +32,15 @@ function goalProgressField(goal: GoalAnchor | null | undefined): { goal?: LiveSe
   return progress ? { goal: progress } : {}
 }
 
+/** Roughly the most recent few turns for the first screen, independent of registry retention. */
+export const DEFAULT_SNAPSHOT_TAIL_ENTRIES = 120
+
+interface WindowedLiveSessionDetail extends LiveSessionDetail {
+  /** Size of the currently retained timeline, not the on-disk session history. */
+  totalEntries: number
+  entriesTruncated?: true
+}
+
 export interface LiveSessionTransport {
   send(message: LiveSessionCommandEnvelope | { type: 'welcome'; protocolVersion: 2; heartbeatMs: number }): void
   close?(): void
@@ -57,6 +68,11 @@ type Entry = {
   canonicalCwd: string
   summary?: LiveSessionSummary
   entries: unknown[]
+  // Timeline rows coalesce streams and omit UI/summary events. Keep the actual wire
+  // suffix separately: a delta here is the original fragment, never folded text.
+  replay: { frame: LiveSessionEventMessage; bytes: number }[]
+  replayBytes: number
+  replayEpoch: string
   revision: number
   sequence: number
   awaitingResync: boolean
@@ -120,6 +136,44 @@ export interface LiveSessionRegistryOptions {
 
 function resultRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+// Bound sparse allocation from a wire index: snapshots serialize every intervening slot as null.
+const MAX_STREAM_BLOCKS = 65_536
+
+function foldMessageUpdate(event: LiveSessionEventMessage['event'], previous: unknown) {
+  const data = resultRecord(event.data)
+  if (!data || data.message || Array.isArray(data.blocks) || !('delta' in data)) return event
+  const { messageId, blockIndex, blockType, delta } = data
+  if (typeof messageId !== 'string' || typeof blockIndex !== 'number' || !Number.isSafeInteger(blockIndex) || blockIndex < 0 || blockIndex >= MAX_STREAM_BLOCKS
+    || (blockType !== 'text' && blockType !== 'thinking' && blockType !== 'toolcall') || typeof delta !== 'string') return undefined
+  const prior = resultRecord(resultRecord(previous)?.data)
+  const blocks: unknown[] = Array.isArray(prior?.blocks) ? prior.blocks.slice() : []
+  const block = resultRecord(blocks[blockIndex])
+  const info = resultRecord(data.blockInfo)
+  blocks[blockIndex] = {
+    ...block, type: blockType, text: (typeof block?.text === 'string' ? block.text : '') + delta,
+    ...(typeof info?.id === 'string' ? { toolId: info.id } : {}),
+    ...(typeof info?.name === 'string' ? { toolName: info.name } : {}),
+  }
+  const usage = data.usage ?? prior?.usage
+  return { ...event, data: { messageId, blocks, ...(usage ? { usage } : {}) } }
+}
+
+/** Snapshot normalization replays wire events: a full message_start seeds every block for subsequent deltas. */
+function replayableEntry(entry: unknown): unknown {
+  const row = resultRecord(entry)
+  if (row?.type !== 'message_update') return entry
+  const data = resultRecord(row.data)
+  if (!Array.isArray(data?.blocks)) return entry
+  const content = data.blocks.map((value: unknown) => {
+    const block = resultRecord(value)
+    if (!block || typeof block.text !== 'string') return null
+    if (block.type === 'thinking') return { type: 'thinking', thinking: block.text }
+    if (block.type === 'toolcall') return { type: 'toolCall', id: block.toolId, name: block.toolName, arguments: block.text }
+    return { type: 'text', text: block.text }
+  })
+  return { ...row, type: 'message_start', data: { messageId: data.messageId, message: { role: 'assistant', content, usage: data.usage } } }
 }
 
 /** Project a bridge `extension_ui` payload into the dashboard-side request shape. */
@@ -215,6 +269,7 @@ export class LiveSessionRegistry extends EventEmitter {
       lineage: inferProcessLineage(hello.pid),
       canonicalCwd,
       entries: [],
+      replay: [], replayBytes: 0, replayEpoch: '',
       revision: -1,
       sequence: -1,
       awaitingResync: true,
@@ -252,6 +307,9 @@ export class LiveSessionRegistry extends EventEmitter {
     entry.canonicalCwd = canonicalCwd
     entry.revision = snapshot.revision
     entry.sequence = snapshot.sequence
+    entry.replay.length = 0
+    entry.replayBytes = 0
+    entry.replayEpoch = randomUUID()
     entry.awaitingResync = false
     entry.cursorStale = false
     entry.entries = snapshot.entries.slice(-this.maxTimelineEntries)
@@ -311,11 +369,19 @@ export class LiveSessionRegistry extends EventEmitter {
     entry.cursorStale = false
     entry.summary.eventSequence = message.sequence
     entry.summary.lastActivityAt = this.now()
-    this.projectEvent(entry, message)
+    const summaryChanged = this.projectEvent(entry, message)
     const event = this.slimEvent(message.event)
     this.appendTimelineEvent(entry, event)
     if (entry.entries.length > this.maxTimelineEntries) entry.entries.splice(0, entry.entries.length - this.maxTimelineEntries)
-    this.emit('event', event === message.event ? message : { ...message, event })
+    const frame = event === message.event ? message : { ...message, event }
+    const bytes = Buffer.byteLength(JSON.stringify({ type: 'live_session_event', data: frame }))
+    entry.replay.push({ frame, bytes })
+    entry.replayBytes += bytes
+    while (entry.replay.length && (entry.replay.length > this.maxTimelineEntries || entry.replayBytes > SERVER_FRAME_BUDGET_BYTES)) {
+      entry.replayBytes -= entry.replay.shift()!.bytes
+    }
+    this.emit('event', frame)
+    if (summaryChanged) this.emit('summary_changed', { ...entry.summary, claim: { ...entry.summary.claim } })
     return true
   }
 
@@ -379,9 +445,32 @@ export class LiveSessionRegistry extends EventEmitter {
       .sort((left, right) => left.startedAt - right.startedAt || left.processInstanceId.localeCompare(right.processInstanceId))
   }
 
-  get(processInstanceId: string): LiveSessionDetail | undefined {
+  /** undefined means the client needs an authoritative baseline; [] is already current. */
+  replaySince(id: string, since: number, epoch: string | null): LiveSessionEventMessage[] | undefined {
+    const entry = this.entries.get(id)
+    if (!entry?.attached || entry.awaitingResync || (epoch !== null && epoch !== entry.replayEpoch) || since < 0 || since > entry.sequence) return
+    const missing = entry.sequence - since
+    if (missing > entry.replay.length) return
+    return entry.replay.slice(entry.replay.length - missing).map(({ frame }) => frame)
+  }
+
+  /** Internal consumers such as the supervisor still see the entire retained timeline. */
+  get(processInstanceId: string, tailEntries = this.maxTimelineEntries): WindowedLiveSessionDetail | undefined {
     const entry = this.entries.get(processInstanceId)
-    return entry?.attached && entry.summary ? this.detailOf(entry) : undefined
+    return entry?.attached && entry.summary ? this.detailOf(entry, tailEntries) : undefined
+  }
+
+  /**
+   * before is an exclusive zero-based index in the current retained timeline (default: end).
+   * Start with snapshot.totalEntries - snapshot.entries.length, then use nextBefore.
+   * Offsets are not durable: a resync, removal or retention eviction can shift them.
+   */
+  getEntries(processInstanceId: string, before: number | undefined, limit: number) {
+    const { entries } = this.requireAttached(processInstanceId)
+    const end = before ?? entries.length
+    if (end > entries.length) throw new LiveSessionRegistryError('invalid_before', 'before exceeds the retained timeline')
+    const start = Math.max(0, end - limit)
+    return { entries: entries.slice(start, end).map(replayableEntry), hasMore: start > 0, nextBefore: start > 0 ? start : null }
   }
 
   /** Return metadata for usage accounting even when this process is not the newest process for its cwd. */
@@ -776,8 +865,10 @@ export class LiveSessionRegistry extends EventEmitter {
       for (let candidateIndex = entry.entries.length - 1; candidateIndex >= 0; candidateIndex--) {
         if (matches(entry.entries[candidateIndex], type)) { index = candidateIndex; break }
       }
-      if (index >= 0) entry.entries[index] = event
-      else entry.entries.push(event)
+      const next = type === 'message_update' ? foldMessageUpdate(event, entry.entries[index]) : event
+      if (!next) return
+      if (index >= 0) entry.entries[index] = next
+      else entry.entries.push(next)
       return
     }
     if (type === 'message_end') {
@@ -798,9 +889,10 @@ export class LiveSessionRegistry extends EventEmitter {
     entry.entries.push(event)
   }
 
-  private projectEvent(entry: Entry, message: LiveSessionEventMessage): void {
+  private projectEvent(entry: Entry, message: LiveSessionEventMessage): boolean {
     const summary = entry.summary
-    if (!summary) return
+    if (!summary) return false
+    const { status, sessionName, model, thinkingLevel, contextUsage, compact, compacting } = summary
     const data = resultRecord(message.event.data)
     if (message.event.type === 'agent_start') summary.status = 'running'
     if (message.event.type === 'agent_settled') summary.status = 'idle'
@@ -842,6 +934,11 @@ export class LiveSessionRegistry extends EventEmitter {
       }
       this.emit('claim_changed', summary)
     }
+    // Cursor/activity advance on every event; only projected display values warrant a list frame.
+    return summary.status !== status || summary.sessionName !== sessionName || summary.thinkingLevel !== thinkingLevel
+      || summary.model?.provider !== model?.provider || summary.model?.id !== model?.id
+      || (message.event.type === 'summary_update' && (!isDeepStrictEqual(summary.contextUsage, contextUsage)
+        || !isDeepStrictEqual(summary.compact, compact) || !isDeepStrictEqual(summary.compacting, compacting)))
   }
 
   private requireConnection(processInstanceId: string, transport: LiveSessionTransport): Entry {
@@ -912,10 +1009,14 @@ export class LiveSessionRegistry extends EventEmitter {
     }
   }
 
-  private detailOf(entry: Entry): LiveSessionDetail {
+  private detailOf(entry: Entry, tailEntries = DEFAULT_SNAPSHOT_TAIL_ENTRIES): WindowedLiveSessionDetail {
+    const totalEntries = entry.entries.length
     return {
       summary: { ...entry.summary!, claim: { ...entry.summary!.claim } },
-      entries: [...entry.entries],
+      replayEpoch: entry.replayEpoch,
+      entries: entry.entries.slice(Math.max(0, totalEntries - tailEntries)).map(replayableEntry),
+      totalEntries,
+      ...(totalEntries > tailEntries ? { entriesTruncated: true as const } : {}),
       pendingUi: [...entry.pendingUi.values()],
       ...(entry.goal ? { goal: entry.goal } : {}),
     }

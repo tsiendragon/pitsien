@@ -45,7 +45,7 @@ function context(): ExtensionContext {
   } as unknown as ExtensionContext;
 }
 
-test("turn_end publishes only the explicit allowlist, preserving turn data without context", async () => {
+test("turn_end publishes only its explicit status allowlist", async () => {
   const harness = extensionHarness();
   const ctx = context();
   const published: EventMessage[] = [];
@@ -102,20 +102,17 @@ test("turn_end publishes only the explicit allowlist, preserving turn data witho
   assert.equal("type" in data, false, "the envelope already carries the event type");
   assert.equal("futureLargePayload" in data, false, "new pi fields are not forwarded implicitly");
   assert.equal(data.turnIndex, 7);
-  assert.deepEqual(data.message, message);
-  assert.deepEqual(data.toolResults, toolResults);
+  assert.equal("message" in data, false);
+  assert.equal("toolResults" in data, false);
+  assert.equal("entries" in data, false);
   assert.equal(data.messageEntryId, "message-entry-1");
   assert.deepEqual(data.toolResultEntryIds, ["tool-entry-1"]);
-  assert.deepEqual(data.entries, [{ type: "custom", customType: "boundary", data: { kept: true } }]);
   assert.equal(data.outcome, "completed");
   assert.equal(data.continue, true);
   assert.deepEqual(Object.keys(data), [
     "turnIndex",
-    "message",
-    "toolResults",
     "messageEntryId",
     "toolResultEntryIds",
-    "entries",
     "outcome",
     "continue",
   ]);

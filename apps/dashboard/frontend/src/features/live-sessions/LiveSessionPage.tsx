@@ -79,6 +79,8 @@ import { PendingDeliveryBar, pendingDeliveries, pendingDeliveryLabel, pendingDel
 import LiveErrorAlert from './LiveErrorAlert'
 import { forkLiveSessionAtStep } from './forkPlacement'
 import { useLiveSessionsRefresh } from './LiveSessionsRuntime'
+import { streamMessageOf } from './streamMessage'
+import { useEarlierEntries } from './useEarlierEntries'
 
 const DocumentPanel = lazy(() => import('../../components/DocumentPanel'))
 
@@ -143,13 +145,14 @@ function editableTextContent(content: unknown): string | undefined {
   return textParts.join('\n')
 }
 
-function messageFromEntry(entry: unknown): { role: string; text: string; content: unknown; channel?: string; toolName?: string; toolCallId?: string; isError?: boolean; providerError?: string } | undefined {
+export function messageFromEntry(entry: unknown): { role: string; text: string; content: unknown; channel?: string; toolName?: string; toolCallId?: string; isError?: boolean; providerError?: string } | undefined {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined
   const record = entry as Record<string, unknown>
   let message: Record<string, unknown> | undefined
   let channel: string | undefined
   if (record.type === 'message' && record.message && typeof record.message === 'object') message = record.message as Record<string, unknown>
-  if (record.type === 'message_end' || record.type === 'message_update') {
+  if (record.type === 'message_update') message = streamMessageOf(entry)
+  if (record.type === 'message_start' || record.type === 'message_end') {
     const data = record.data && typeof record.data === 'object' && !Array.isArray(record.data)
       ? record.data as Record<string, unknown> : record
     const rawMessage = data.message && typeof data.message === 'object' ? data.message : record.message
@@ -350,6 +353,7 @@ function entryMessageId(entry: unknown): string | undefined {
     : record.message && typeof record.message === 'object' && !Array.isArray(record.message)
       ? record.message as Record<string, unknown>
       : undefined
+  if (typeof data?.messageId === 'string') return data.messageId
   return typeof message?.id === 'string' && message.id ? message.id : undefined
 }
 
@@ -554,7 +558,7 @@ export function CollapsibleMarkdown({ content, onFileOpen, showRaw = true, onRea
   )
 }
 
-function contentParts(content: unknown): Array<Record<string, unknown>> {
+export function contentParts(content: unknown): Array<Record<string, unknown>> {
   if (typeof content === 'string') return content ? [{ type: 'text', text: content }] : []
   if (!Array.isArray(content)) return []
   return content.filter((part): part is Record<string, unknown> => !!part && typeof part === 'object' && !Array.isArray(part))
@@ -2925,11 +2929,7 @@ export default function LiveSessionPage() {
     timelineAtBottom.current = false
   }, [])
 
-  const handleTimelineScroll = useCallback(() => {
-    const el = timelineScrollRef.current
-    if (!el) return
-    timelineAtBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
-  }, [])
+  const earlier = useEarlierEntries(detail, timelineScrollRef, timelineAtBottom)
 
   // Follow content growth while pinned. Depends on the entries array itself, not
   // its length: streaming `message_update` / `tool_execution_update` events replace
@@ -3418,7 +3418,10 @@ export default function LiveSessionPage() {
           <>
             <div className="flex min-h-0 flex-1">
               <div className="flex min-w-0 flex-1 flex-col">
-                <div ref={timelineScrollRef} onScroll={handleTimelineScroll} data-timeline-scroll="" className="flex flex-1 flex-col overflow-y-auto p-3">
+                <div ref={timelineScrollRef} onScroll={earlier.handleScroll} data-timeline-scroll="" className="flex flex-1 flex-col overflow-y-auto p-3">
+                  {earlier.available && <button type="button" className="self-center px-2 py-1 text-xs text-muted hover:text-text" disabled={earlier.status === 'loading'} onClick={earlier.load}>
+                    {earlier.status === 'error' ? '加载更早记录失败，点击重试' : earlier.status === 'loading' ? '加载更早…' : '加载更早记录'}
+                  </button>}
                   {/* 活动视图与完整对话都占满时间线列，宽屏下不再留出两侧空白。 */}
                   <div ref={timelineContentRef} className={auxiliary ? 'flex flex-col space-y-3' : 'w-full space-y-3'}>
                     {workflowItems.map(workflow => <LiveWorkflowProgressCard key={String(workflow.id)} workflow={workflow} sessions={sessions} onOpen={workflowValue => { setFocusedSubagentId(undefined); setFocusedSubagentRecord(undefined); setFocusedWorkflow(workflowValue) }} />)}

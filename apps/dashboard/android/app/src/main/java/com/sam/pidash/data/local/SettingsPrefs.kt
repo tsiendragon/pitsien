@@ -18,19 +18,6 @@ enum class CodeFontScale(val storageValue: String, val label: String, val multip
     }
 }
 
-/** How long an offline transcript may be shown before the server is asked again. */
-enum class CacheRetention(val days: Int, val label: String) {
-    SHORT(3, "3 天"),
-    STANDARD(7, "7 天"),
-    LONG(30, "30 天");
-
-    val millis: Long get() = days * 24L * 60L * 60L * 1000L
-
-    companion object {
-        fun fromDays(days: Int): CacheRetention = entries.firstOrNull { it.days == days } ?: STANDARD
-    }
-}
-
 /**
  * App-wide preferences that are not about a specific session.
  *
@@ -67,11 +54,6 @@ class SettingsPrefs(context: Context) {
 
     private val _voiceAsrContext = MutableStateFlow(prefs.getBoolean(KEY_VOICE_ASR_CONTEXT, true))
     val voiceAsrContext: StateFlow<Boolean> = _voiceAsrContext.asStateFlow()
-
-    private val _cacheRetention = MutableStateFlow(
-        CacheRetention.fromDays(prefs.getInt(KEY_CACHE_DAYS, CacheRetention.STANDARD.days)),
-    )
-    val cacheRetention: StateFlow<CacheRetention> = _cacheRetention.asStateFlow()
 
     fun setCodeScale(value: CodeFontScale) {
         if (_codeScale.value == value) return
@@ -112,12 +94,6 @@ class SettingsPrefs(context: Context) {
         _cacheEnabled.value = value
     }
 
-    fun setCacheRetention(value: CacheRetention) {
-        if (_cacheRetention.value == value) return
-        prefs.edit().putInt(KEY_CACHE_DAYS, value.days).apply()
-        _cacheRetention.value = value
-    }
-
     fun setVoicePolish(value: Boolean) {
         if (_voicePolish.value == value) return
         prefs.edit().putBoolean(KEY_VOICE_POLISH, value).apply()
@@ -143,7 +119,6 @@ class SettingsPrefs(context: Context) {
         const val KEY_MODEL = "default_model"
         const val KEY_THINKING = "default_thinking"
         const val KEY_CACHE_ENABLED = "cache_enabled"
-        const val KEY_CACHE_DAYS = "cache_days"
         const val KEY_VOICE_POLISH = "voice_polish"
         const val KEY_VOICE_POLISH_CONTEXT = "voice_polish_context"
         const val KEY_VOICE_ASR_CONTEXT = "voice_asr_context"

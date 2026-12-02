@@ -8,6 +8,7 @@
 import './env-bootstrap.js'
 import express, { Request, Response, NextFunction } from 'express'
 import WebSocket, { WebSocketServer } from 'ws'
+import { perMessageDeflate, sendTextFrame } from './ws-compression.js'
 import { createServer, IncomingMessage } from 'http'
 import { fileURLToPath } from 'url'
 import { dirname, join } from 'path'
@@ -95,7 +96,8 @@ const DIST_DIR = join(__dirname, '..', 'frontend', 'dist')
 // ─── App & Server ────────────────────────────────────────────
 const app = express()
 const server = createServer(app)
-const wss = new WebSocketServer({ noServer: true })
+const wss = new WebSocketServer({ noServer: true, perMessageDeflate })
+// Keep PTY onData chunks (including individual key echoes) and realtime audio off zlib.
 const ptyWss = new WebSocketServer({ noServer: true })
 const asrRealtimeWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
 asrRealtimeWss.on('connection', (ws, req) => {
@@ -359,7 +361,7 @@ function sendFrame(ws: any, type: string, data: unknown): void {
   if (!ws || ws.readyState !== 1) return
   const frame = frameFor(type, data)
   if (frame === undefined) return
-  try { ws.send(frame) } catch { /* client went away mid-send */ }
+  try { sendTextFrame(ws, frame) } catch { /* client went away mid-send */ }
 }
 
 // ─── Broadcast to all WS clients ────────────────────────────
@@ -367,7 +369,7 @@ function broadcast(type: string, data: any): void {
   const msg = frameFor(type, data)
   if (msg === undefined) return
   for (const ws of wsClients) {
-    try { if (ws.readyState === 1) ws.send(msg) } catch {}
+    try { if (ws.readyState === 1) sendTextFrame(ws, msg) } catch {}
   }
 }
 

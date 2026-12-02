@@ -28,7 +28,6 @@ class SettingsPrefsTest {
         assertEquals("", prefs.defaultModel.value)
         assertEquals("", prefs.defaultThinking.value)
         assertTrue(prefs.cacheEnabled.value)
-        assertEquals(CacheRetention.STANDARD, prefs.cacheRetention.value)
         assertTrue(prefs.voicePolish.value)
         assertTrue(prefs.voicePolishContext.value)
         assertTrue(prefs.voiceAsrContext.value)
@@ -42,7 +41,6 @@ class SettingsPrefsTest {
             setDefaultModel(" anthropic/claude-sonnet-4 ")
             setDefaultThinking("high")
             setCacheEnabled(false)
-            setCacheRetention(CacheRetention.LONG)
             setVoicePolish(false)
             setVoicePolishContext(false)
             setVoiceAsrContext(false)
@@ -54,11 +52,9 @@ class SettingsPrefsTest {
         assertEquals("anthropic/claude-sonnet-4", reopened.defaultModel.value)
         assertEquals("high", reopened.defaultThinking.value)
         assertFalse(reopened.cacheEnabled.value)
-        assertEquals(CacheRetention.LONG, reopened.cacheRetention.value)
         assertFalse(reopened.voicePolish.value)
         assertFalse(reopened.voicePolishContext.value)
         assertFalse(reopened.voiceAsrContext.value)
-        assertEquals(30 * 24L * 60 * 60 * 1000, reopened.cacheRetention.value.millis)
     }
 
     @Test fun unknownDeliveryModesAreRejectedInsteadOfStored() {
@@ -73,9 +69,8 @@ class SettingsPrefsTest {
 
     @Test fun unknownStoredValuesFallBackToDefaults() {
         context.getSharedPreferences("pidash.settings", Context.MODE_PRIVATE).edit()
-            .putString("code_scale", "huge").putInt("cache_days", 99).commit()
+            .putString("code_scale", "huge").commit()
         val prefs = SettingsPrefs(context)
         assertEquals(CodeFontScale.STANDARD, prefs.codeScale.value)
-        assertEquals(CacheRetention.STANDARD, prefs.cacheRetention.value)
     }
 }

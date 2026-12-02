@@ -147,7 +147,6 @@ class LiveDetailCacheTest {
 
     @Test fun storedSnapshotKeepsTheNewestEntriesWithinItsEntryBudget() = runBlocking {
         val limits = LiveDetailCacheLimits(
-            ttlMillis = 100_000,
             maxEntries = 4,
             maxTotalBytes = 64 * 1024,
             maxEntryBytes = 5_000,
@@ -164,15 +163,42 @@ class LiveDetailCacheTest {
         assertTrue(retainedFiles().single().length() <= limits.maxEntryBytes)
     }
 
-    @Test fun expiredOrCorruptFilesAreDeletedWithoutAPlaintextFallback() = runBlocking {
-        val limits = LiveDetailCacheLimits(ttlMillis = 500, maxEntries = 2, maxTotalBytes = 64 * 1024, maxEntryBytes = 16 * 1024)
-        val cache = cache(limits)
-        val key = liveDetailCacheKey(backend, cookie, "expired")!!
-        assertTrue(cache.save(key, detail(process = "expired", entries = listOf("old body")), now = 1_000))
-        val expiredFile = retainedFiles().single()
-        assertNull(cache.load(key, now = 1_501))
-        assertFalse(expiredFile.exists())
+    @Test fun oldSnapshotsSurviveReadsAndLaterWrites() = runBlocking {
+        val cache = cache()
+        val key = liveDetailCacheKey(backend, cookie, "old")!!
+        assertTrue(cache.save(key, detail(process = "old"), now = 1_000))
+        val later = 3650L * 24 * 60 * 60 * 1000
+        val other = liveDetailCacheKey(backend, cookie, "other")!!
+        assertTrue(cache.save(other, detail(process = "other"), now = later))
+        assertNotNull(cache.load(key, now = later))
+        assertNotNull(cache.load(other, now = 0)) // clock rollback doesn't expire it either
+    }
 
+    @Test fun legacyVersionExplicitOrOmittedIsDeletedAndRebuilt() = runBlocking {
+        val cache = cache()
+        val key = liveDetailCacheKey(backend, cookie, "old")!!
+        val cipher = AesGcmLiveDetailCipher { aesKey }
+        val aad = key.storageId().toByteArray()
+        for (explicit in listOf(true, false)) {
+            assertTrue(cache.save(key, detail(process = "old")))
+            val file = retainedFiles().single()
+            val json = com.sam.pidash.data.remote.pidashJson
+            val fields = json.parseToJsonElement(cipher.decrypt(file.readBytes(), aad).decodeToString()) as kotlinx.serialization.json.JsonObject
+            val legacy = buildJsonObject {
+                fields.filterKeys { it != "version" }.forEach { (k, v) -> put(k, v) }
+                if (explicit) put("version", 1)
+                put("savedAt", 1000); put("expiresAt", Long.MAX_VALUE)
+            }
+            file.writeBytes(cipher.encrypt(legacy.toString().toByteArray(), aad))
+            assertNull(cache.load(key))
+            assertFalse(file.exists())
+        }
+        assertTrue(cache.save(key, detail(process = "old")))
+        assertNotNull(cache.load(key))
+    }
+
+    @Test fun corruptFilesAreDeletedWithoutAPlaintextFallback() = runBlocking {
+        val cache = cache()
         val corruptKey = liveDetailCacheKey(backend, cookie, "corrupt")!!
         assertTrue(cache.save(corruptKey, detail(process = "corrupt", entries = listOf("secret body")), now = 2_000))
         val corruptFile = retainedFiles().single()
@@ -183,7 +209,6 @@ class LiveDetailCacheTest {
 
     @Test fun entryCountAndTotalBytesAreBoundedWithOldestFilesRemovedFirst() = runBlocking {
         val limits = LiveDetailCacheLimits(
-            ttlMillis = 100_000,
             maxEntries = 2,
             maxTotalBytes = 3_500,
             maxEntryBytes = 6_000,

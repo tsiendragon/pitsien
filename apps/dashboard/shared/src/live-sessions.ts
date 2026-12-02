@@ -383,6 +383,8 @@ export type LiveSessionServerMessage =
   | LiveSessionCommandEnvelope
 
 export interface LiveSessionDetail {
+  /** Changes whenever a bridge snapshot replaces the event history. */
+  replayEpoch?: string
   summary: LiveSessionSummary
   entries: unknown[]
   /** Android compact-sync projection; thinking/tool details are loaded on demand. */
@@ -428,6 +430,7 @@ export type LiveSessionBrowserEventType =
   | 'live_session_attached'
   | 'live_session_snapshot'
   | 'live_session_event'
+  | 'live_session_summary_changed'
   | 'live_session_claim_changed'
   | 'live_session_goal_changed'
   | 'live_session_reconnecting'

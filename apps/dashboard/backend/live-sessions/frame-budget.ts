@@ -82,14 +82,12 @@ export function trimDetailToBudget(
 
   // Cost of everything that is not the entries array, so the budget covers the whole frame.
   const serializedShell = JSON.stringify({ ...detail, entries: [] })
-  const shellSize = Math.max(0, (serializedShell === undefined ? 0 : Buffer.byteLength(serializedShell, 'utf8')) - 2)
+  const shellSize = Buffer.byteLength(serializedShell, 'utf8')
   let remaining = budgetBytes - shellSize
 
   const kept: unknown[] = []
-  let firstSize = -1
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const size = entrySize(entries[index])
-    if (kept.length === 0) firstSize = size
     // Keep going past the floor only while entries still fit. Once the newest
     // entry alone exceeds the budget the floor cannot apply: keeping 20 huge
     // entries would recreate exactly the oversized frame this guards against.
@@ -101,16 +99,18 @@ export function trimDetailToBudget(
     remaining -= size + separatorSize
     kept.push(entries[index])
   }
-  kept.reverse()
-
-  const overBudget = kept.length === 1 && shellSize + firstSize > budgetBytes
   if (kept.length === entries.length) {
-    return { value: raw, droppedEntries: 0, keptEntries: kept.length, overBudget }
+    return { value: raw, droppedEntries: 0, keptEntries: kept.length, overBudget: remaining < 0 }
   }
+  const window = { entriesTruncated: true, totalEntries: detail.totalEntries ?? entries.length }
+  // A budget-only truncation introduces metadata not present in the original shell.
+  const trimmedShellSize = Buffer.byteLength(JSON.stringify({ ...detail, ...window, entries: [] }), 'utf8')
+  remaining -= trimmedShellSize - shellSize
+  while (remaining < 0 && kept.length > 1) remaining += entrySize(kept.pop()) + 1
   return {
-    value: { ...detail, entries: kept },
+    value: { ...detail, ...window, entries: kept.reverse() },
     droppedEntries: entries.length - kept.length,
     keptEntries: kept.length,
-    overBudget,
+    overBudget: remaining < 0,
   }
 }

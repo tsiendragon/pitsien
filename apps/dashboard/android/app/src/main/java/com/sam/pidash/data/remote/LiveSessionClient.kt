@@ -374,8 +374,20 @@ class LiveSessionClient(
         Unit
     }
 
-    fun openSocket(listener: WebSocketListener, compact: Boolean = true): WebSocket =
-        openSocketAt("/api/live-sessions/ws" + if (compact) "?compact=1" else "", listener)
+    fun openSocket(listener: WebSocketListener, compact: Boolean = true, session: String? = null, baseline: LiveDetail? = null): WebSocket {
+        val req = request("/api/live-sessions/ws")
+        val url = req.url.newBuilder().apply {
+            if (compact) addQueryParameter("compact", "1")
+            if (session == null) addQueryParameter("list", "1") else {
+                addQueryParameter("session", session)
+                if (baseline != null && baseline.summary.processInstanceId == session && baseline.compact == compact) {
+                    addQueryParameter("since", baseline.summary.eventSequence.toString())
+                    baseline.replayEpoch?.let { addQueryParameter("epoch", it) }
+                }
+            }
+        }.build()
+        return http.newWebSocket(req.newBuilder().url(url).build(), listener)
+    }
 
     /** The server bridges this stream to DashScope; the app sends only PCM audio frames. */
     fun openAsrSocket(listener: WebSocketListener): WebSocket = openSocketAt("/api/asr/realtime", listener)

@@ -74,7 +74,6 @@ export class LiveSessionClient {
   private blocked = false;
   private pendingBytes = 0;
   private readonly pendingCritical: PendingFrame[] = [];
-  private readonly pendingUpdates = new Map<string, PendingFrame>();
   private readonly requestCache = new Map<string, Promise<CommandResultMessage>>();
 
   constructor(options: LiveSessionClientOptions) {
@@ -103,7 +102,7 @@ export class LiveSessionClient {
       this.disconnectForOverflow("Live Session event exceeds limit");
       return;
     }
-    this.sendMessage(message, this.coalesceKey(message));
+    this.sendMessage(message);
   }
 
   sendSnapshot(): void {
@@ -263,11 +262,12 @@ export class LiveSessionClient {
     }
   }
 
-  private sendMessage(message: ExtensionToBrokerMessage, updateKey?: string): void {
+  private sendMessage(message: ExtensionToBrokerMessage): void {
     const line = `${JSON.stringify(message)}\n`;
     const frame = { line, bytes: Buffer.byteLength(line, "utf8") };
     if (this.blocked) {
-      this.enqueue(frame, updateKey);
+      // Sequence-bearing frames cannot be replaced here without creating holes.
+      this.enqueue(frame);
       return;
     }
     const socket = this.socket;
@@ -282,14 +282,8 @@ export class LiveSessionClient {
     }
   }
 
-  private enqueue(frame: PendingFrame, updateKey?: string): void {
-    if (updateKey) {
-      const previous = this.pendingUpdates.get(updateKey);
-      if (previous) this.pendingBytes -= previous.bytes;
-      this.pendingUpdates.set(updateKey, frame);
-    } else {
-      this.pendingCritical.push(frame);
-    }
+  private enqueue(frame: PendingFrame): void {
+    this.pendingCritical.push(frame);
     this.pendingBytes += frame.bytes;
     if (this.pendingBytes > MAX_CONNECTION_BUFFER_BYTES) {
       this.disconnectForOverflow("Live Session pending buffer exceeds limit");
@@ -302,13 +296,6 @@ export class LiveSessionClient {
       if (!frame) break;
       this.pendingBytes -= frame.bytes;
       this.writeFrame(frame);
-    }
-    while (!this.blocked && this.pendingUpdates.size > 0) {
-      const first = this.pendingUpdates.entries().next().value as [string, PendingFrame] | undefined;
-      if (!first) break;
-      this.pendingUpdates.delete(first[0]);
-      this.pendingBytes -= first[1].bytes;
-      this.writeFrame(first[1]);
     }
   }
 
@@ -323,12 +310,6 @@ export class LiveSessionClient {
     } catch {
       socket.destroy();
     }
-  }
-
-  private coalesceKey(message: EventMessage): string | undefined {
-    if (message.event.type !== "message_update" && message.event.type !== "tool_execution_update") return undefined;
-    const id = message.event.data.messageId ?? message.event.data.toolCallId ?? message.event.data.id;
-    return typeof id === "string" ? `${message.event.type}:${id}` : message.event.type;
   }
 
   private startHeartbeat(heartbeatMs: number): void {
@@ -380,7 +361,6 @@ export class LiveSessionClient {
 
   private clearPending(): void {
     this.pendingCritical.length = 0;
-    this.pendingUpdates.clear();
     this.pendingBytes = 0;
   }
 }
