@@ -39,6 +39,7 @@ import com.sam.pidash.domain.model.LiveActivity
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.activityStatus
 import com.sam.pidash.domain.model.groupActivityDetail
+import com.sam.pidash.domain.model.thinkingBadge
 import com.sam.pidash.domain.model.detailTraceEntries
 import com.sam.pidash.domain.model.isDetailTool
 import com.sam.pidash.domain.model.TranscriptRow
@@ -48,7 +49,7 @@ import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Spacing
 
 /**
- * Full record for one turn: every step, its arguments, its output and the thinking.
+ * Full record for one turn: every step, its arguments and its output.
  * Opened from a card, so the reading surface stays clean until asked.
  */
 @Composable
@@ -168,7 +169,7 @@ internal fun DetailTraceBlock(
     val scheme = MaterialTheme.colorScheme
     val counts = listOfNotNull(
         "${row.toolCount} 步".takeIf { row.toolCount > 0 },
-        "${row.thinkingCount} 段思考".takeIf { row.thinkingCount > 0 },
+        thinkingBadge(row.thinkingCount).takeIf { it.isNotEmpty() },
     ).joinToString(" · ")
     val entries = remember(row.items) { detailTraceEntries(row.items) }
     // Folded blocks still have to say what happened: lead with the failing step,

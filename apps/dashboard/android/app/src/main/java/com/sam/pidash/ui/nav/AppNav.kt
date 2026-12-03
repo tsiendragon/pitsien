@@ -13,6 +13,9 @@ import com.sam.pidash.PiDashApp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -20,6 +23,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.sam.pidash.data.repo.PiDashRepository
 import com.sam.pidash.domain.model.SessionKey
+import kotlinx.coroutines.flow.first
 import com.sam.pidash.ui.backends.BackendsScreen
 import com.sam.pidash.ui.chat.ChatScreen
 import com.sam.pidash.ui.live.LiveSessionScreen
@@ -47,6 +51,19 @@ fun AppNav(repo: PiDashRepository) {
     val nav = rememberNavController()
     val app = LocalContext.current.applicationContext as PiDashApp
     val pending by app.pendingSession.collectAsState()
+    var restoredLastSession by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (restoredLastSession) return@LaunchedEffect
+        restoredLastSession = true
+        if (app.pendingSession.value != null) return@LaunchedEffect
+        if (!app.settingsPrefs.cacheEnabled.value) return@LaunchedEffect
+        val last = repo.lastSession.first { it != null } ?: return@LaunchedEffect
+        val configured = repo.backends.first { it.isNotEmpty() }
+        if (app.pendingSession.value != null) return@LaunchedEffect
+        if (configured.none { it.id == last.backendId }) return@LaunchedEffect
+        nav.navigate(Routes.live(SessionKey(last.backendId, last.processInstanceId))) { launchSingleTop = true }
+    }
 
     // A notification tap may arrive before or after the first frame; either way the nav host
     // is ready by the time this effect runs, and the request is cleared after use.

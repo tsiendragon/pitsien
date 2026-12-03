@@ -66,8 +66,8 @@ class TextCopyTest {
             }
         }
     }
-    private fun message(text: String, role: String = "assistant", thinking: String? = null) =
-        LiveTimelineItem("message", role, text, thinking = thinking)
+    private fun message(text: String, role: String = "assistant", thinkingCount: Int = 0) =
+        LiveTimelineItem("message", role, text, thinkingCount = thinkingCount)
     private fun activity(reply: String, prompt: String = "请检查当前项目") = LiveActivity("turn", "本轮", "done", listOf(message(prompt, "user"), message(reply)))
     private fun tool(args: String = """{"path":"/workspace/demo.txt"}""", output: String = "  第一行输出\n第二行输出  ") =
         LiveTimelineItem("tool", "tool", output, toolName = "read", toolCallId = "call", toolArgs = args)
@@ -78,8 +78,8 @@ class TextCopyTest {
         compose.onNodeWithText(label).performClick()
     }
 
-    @Test fun wholeAssistantIncludesHiddenBodyAndThinkingWithoutOwnership() {
-        val item = message(longText(), thinking = "  思考原文\n尾部  ")
+    @Test fun wholeAssistantIncludesHiddenBodyWithoutOwnership() {
+        val item = message(longText(), thinkingCount = 1)
         fixture { NativeMessageCard(item, {}, {}, compactAssistant = true, enabled = false) }
         compose.onNodeWithText("TAIL_ONLY_IN_FULL_SOURCE", substring = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("回复操作，可展开全文").performClick()
@@ -95,19 +95,21 @@ class TextCopyTest {
     }
     @Test fun wholeActivityIncludesEveryRecordAndDoesNotNavigate() {
         var opens = 0
-        val items = listOf(message("  请求  ", "user"), message("中间回复", thinking = "思考"),
+        val items = listOf(message("  请求  ", "user"), message("中间回复", thinkingCount = 1),
             tool("{\"command\":\"pwd\"}", "原始错误").copy(isError = true), message(longText()).copy(id = "final"))
         fixture { NativeActivityCard(LiveActivity("turn", "本轮", "done", items), { opens++ }) }
         pickActivityCopy("复制整条消息")
         compose.runOnIdle { assertEquals(wholeActivityText(items), copied()); assertEquals(0, opens) }
     }
-    @Test fun wholeToolIncludesPrecedingAndOwnThinkingEvenInCompactMode() {
-        val before = listOf(message("", thinking = "重复"), message("", thinking = "重复"))
-        val item = tool("{\"command\":\"pwd\"}", "  输出\n尾行  ").copy(thinking = "自身思考")
+    @Test fun wholeToolDoesNotExportThinkingCounts() {
+        val before = listOf(message("", thinkingCount = 1), message("", thinkingCount = 1))
+        val item = tool("{\"command\":\"pwd\"}", "  输出\n尾行  ").copy(thinkingCount = 1)
         fixture { NativeStepCard(item, {}, {}, precedingThinking = before) }
+        compose.onNodeWithText("🤔🤔🤔").assertExists()
         openTool()
         compose.onNodeWithText("复制整条").performScrollTo().performClick()
-        compose.runOnIdle { assertEquals(wholeMessageText(item.copy(thinking = "重复\n\n重复\n\n自身思考")), copied()) }
+        compose.runOnIdle { assertEquals(wholeMessageText(item), copied()) }
+        compose.onNodeWithText("复制思考").assertDoesNotExist()
     }
     @Test fun emptyActivityCannotOverwriteClipboardWithWholeCopy() {
         fixture { NativeActivityCard(LiveActivity("turn", "本轮", "done", listOf(message(""))), {}) }
@@ -117,7 +119,7 @@ class TextCopyTest {
         compose.runOnIdle { assertEquals("sentinel", copied()) }
     }
     @Test fun wholeCopyInNonCompactLayoutRemainsReachableAtLargeFont() {
-        val item = message(longText(), thinking = "思考")
+        val item = message(longText(), thinkingCount = 1)
         fixture(scale = 2f) { NativeMessageCard(item, {}, {}, enabled = false, onQuote = {}, onAnnotate = {}) }
         compose.onNodeWithText("复制整条消息").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         compose.runOnIdle { assertEquals(wholeMessageText(item), copied()) }
@@ -131,16 +133,14 @@ class TextCopyTest {
         compose.onNodeWithText("复制文字").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(text, copied()) }
     }
-    @Test fun readOnlyAssistantCopiesFullBodyAndSeparateThinking() {
+    @Test fun readOnlyAssistantCopiesFullBodyWithoutThinkingProse() {
         val text = longText()
-        val thought = "  思考原文\n保留换行  "
-        fixture { NativeMessageCard(message(text, thinking = thought), {}, {}, compactAssistant = true, enabled = false) }
+        fixture { NativeMessageCard(message(text, thinkingCount = 1), {}, {}, compactAssistant = true, enabled = false) }
         compose.onNodeWithContentDescription("回复操作，可展开全文").performClick()
         compose.onNodeWithText("复制正文").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(text, copied()) }
-        compose.onNodeWithContentDescription("回复操作，可展开全文").performClick()
-        compose.onNodeWithText("复制思考").performClick()
-        compose.runOnIdle { assertEquals(thought, copied()) }
+        compose.onNodeWithText("复制思考").assertDoesNotExist()
+        compose.onNodeWithText("查看思考").assertDoesNotExist()
     }
     @Test fun activityReplyCopyDoesNotNavigateAndIncludesHiddenTail() {
         var opens = 0
@@ -155,13 +155,12 @@ class TextCopyTest {
         pickActivityCopy("复制请求")
         compose.runOnIdle { assertEquals(prompt, copied()) }
     }
-    @Test fun activityThinkingCopyPreservesDuplicatesAndOrder() {
-        val thinking = "  重复的原始思考  "
-        val items = listOf(message("问题", "user"), message("", thinking = thinking).copy(id = "t1"),
-            message("", thinking = thinking).copy(id = "t2"), message("回复").copy(id = "answer"))
+    @Test fun activityThinkingHasNoCopyAction() {
+        val items = listOf(message("问题", "user"), message("", thinkingCount = 1).copy(id = "t1"),
+            message("", thinkingCount = 1).copy(id = "t2"), message("回复").copy(id = "answer"))
         fixture { NativeActivityCard(LiveActivity("turn", "本轮", "done", items), {}) }
-        pickActivityCopy("复制思考")
-        compose.runOnIdle { assertEquals("$thinking\n\n$thinking", copied()) }
+        compose.onNodeWithText("复制").performScrollTo().performClick()
+        compose.onNodeWithText("复制思考").assertDoesNotExist()
     }
     @Test fun toolArgumentsCopyIsNotLimitedByDisplayTruncation() {
         val args = """{"body":"${"x".repeat(66000)}TAIL"}"""
@@ -185,13 +184,13 @@ class TextCopyTest {
         compose.onNodeWithText("复制输出").performClick()
         compose.runOnIdle { assertEquals(output, copied()) }
     }
-    @Test fun mergedToolThinkingCopiesChronologicalOriginals() {
-        val a = message("", thinking = "  第一段  ")
-        val b = message("", thinking = "第二段\n下一行").copy(id = "second")
+    @Test fun mergedToolThinkingRendersAdjacentBadgesWithoutProse() {
+        val a = message("", thinkingCount = 1)
+        val b = message("", thinkingCount = 2).copy(id = "second")
         fixture { NativeStepCard(tool(), {}, {}, showArguments = true, precedingThinking = listOf(a, b)) }
+        compose.onNodeWithText("🤔🤔🤔").assertExists()
         openTool()
-        compose.onNodeWithText("复制思考").performClick()
-        compose.runOnIdle { assertEquals("${a.thinking}\n\n${b.thinking}", copied()) }
+        compose.onNodeWithText("复制思考").assertDoesNotExist()
     }
     @Test fun codeCopyKeepsCodeWithoutFenceOrLanguage() {
         val code = "  echo hello\n    printf world"
@@ -234,13 +233,11 @@ class TextCopyTest {
         compose.onNodeWithText("/workspace/demo.txt").performTouchInput { click(center) }
         compose.runOnIdle { assertEquals("/workspace/demo.txt", opened) }
     }
-    @Test fun standaloneThinkingHasCopyAfterExpansion() {
-        val thought = "独立思考\n完整第二行"
-        fixture { NativeMessageCard(message("", thinking = thought), {}, {}, compactAssistant = true, enabled = false) }
+    @Test fun standaloneThinkingHasBadgeWithoutExpansionOrCopy() {
+        fixture { NativeMessageCard(message("", thinkingCount = 2), {}, {}, compactAssistant = true, enabled = false) }
+        compose.onNodeWithText("🤔🤔").assertExists()
         compose.onNodeWithText("复制思考").assertDoesNotExist()
-        compose.onNodeWithText("独立思考").performClick()
-        compose.onNodeWithText("复制思考").performClick()
-        compose.runOnIdle { assertEquals(thought, copied()) }
+        compose.onNodeWithText("查看思考").assertDoesNotExist()
     }
     @Test fun renderingDoesNotChangeExistingClipboard() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -296,7 +293,7 @@ class TextCopyTest {
             Spacer(Modifier.height(12.dp))
             NativeMessageCard(message("**已完成**：正文可长按选词，也可在右侧菜单复制。"), {}, {}, compactAssistant = true, enabled = false)
             Spacer(Modifier.height(12.dp))
-            NativeStepCard(tool(), {}, {}, showArguments = true, precedingThinking = listOf(message("", thinking = "先核对文件内容。")))
+            NativeStepCard(tool(), {}, {}, showArguments = true, precedingThinking = listOf(message("", thinkingCount = 1)))
         }
         openTool()
     }
@@ -313,11 +310,11 @@ class TextCopyTest {
         compose.onRoot().captureRoboImage("src/test/screenshots/copy-actions-large-font.png")
     }
     @Test fun readOnlyMessageMenuOffersCopyWithoutOwnership() {
-        fixture { NativeMessageCard(message("只读会话也可以复制正文。", thinking = "完整思考"), {}, {}, compactAssistant = true, enabled = false) }
+        fixture { NativeMessageCard(message("只读会话也可以复制正文。", thinkingCount = 1), {}, {}, compactAssistant = true, enabled = false) }
         compose.onNodeWithContentDescription("回复操作").performClick()
         compose.onNodeWithText("复制正文").assertIsDisplayed().assertIsEnabled()
-        compose.onNodeWithText("复制思考").assertIsDisplayed().assertIsEnabled()
-        compose.onNodeWithText("查看思考").assertIsDisplayed()
+        compose.onNodeWithText("复制思考").assertDoesNotExist()
+        compose.onNodeWithText("查看思考").assertDoesNotExist()
     }
 
     private class SelectionToolbar : TextToolbar {

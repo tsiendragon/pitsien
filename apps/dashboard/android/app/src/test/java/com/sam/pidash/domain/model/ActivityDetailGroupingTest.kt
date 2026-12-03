@@ -5,10 +5,10 @@ import org.junit.Test
 
 class ActivityDetailGroupingTest {
     private fun user(id: String) = LiveTimelineItem(id, "user", "用户消息")
-    private fun thought(id: String, status: String = "done") = LiveTimelineItem(id, "assistant", "", thinking = "思考内容", status = status)
+    private fun thought(id: String, status: String = "done") = LiveTimelineItem(id, "assistant", "", thinkingCount = 1, status = status)
     private fun tool(id: String, status: String = "done", error: Boolean = false) =
         LiveTimelineItem(id, "tool", "工具输出", toolName = "bash", toolCallId = id, status = status, isError = error)
-    private fun reply(id: String) = LiveTimelineItem(id, "assistant", "正文", thinking = "附带思考")
+    private fun reply(id: String) = LiveTimelineItem(id, "assistant", "正文", thinkingCount = 1)
 
     @Test fun mixedThoughtsAndToolsAreGroupedWithoutReorderingOrLosingItems() {
         val input = listOf(user("u"), reply("a"), thought("t1"), tool("c1"), thought("t2"), tool("c2"), reply("b"))
@@ -25,8 +25,8 @@ class ActivityDetailGroupingTest {
     }
 
     @Test fun normalMessagesImagesAndErrorsBreakTraceAndStayVisible() {
-        val error = LiveTimelineItem("e", "assistant", "", thinking = "诊断", isError = true)
-        val image = LiveTimelineItem("i", "assistant", "", thinking = "说明", images = listOf(LiveImage("image/png", "fixture")))
+        val error = LiveTimelineItem("e", "assistant", "", thinkingCount = 1, isError = true)
+        val image = LiveTimelineItem("i", "assistant", "", thinkingCount = 1, images = listOf(LiveImage("image/png", "fixture")))
         val rows = groupActivityDetail(listOf(thought("a"), error, tool("b"), image, user("u")))
         assertEquals(5, rows.size)
         assertTrue(rows[1] is ActivityDetailRow.Message)

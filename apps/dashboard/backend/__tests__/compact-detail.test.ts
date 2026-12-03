@@ -20,12 +20,13 @@ describe('compact live detail', () => {
     expect(compact.compact).toBe(true)
     const message = compact.entries[0]
     expect(message.message.content).toEqual([
-      { type: 'thinking', thinking: '' },
       { type: 'toolCall', id: 'call-1', name: 'bash', piArgsOmitted: true },
       { type: 'text', text: 'final answer' },
     ])
-    expect(message.piOmitted).toMatchObject({ thinking: true, args: true })
-    expect(message.message.content[1].arguments).toBeUndefined()
+    expect(message.message.piThinkingCount).toBe(1)
+    expect(message.piOmitted).toMatchObject({ args: true })
+    expect(message.piOmitted.thinking).toBeUndefined()
+    expect(message.message.content[0].arguments).toBeUndefined()
     expect(compact.entries[1].piOmitted).toMatchObject({ output: true })
     expect(compact.entries[2].piOmitted).toMatchObject({ args: true, output: true })
     expect(JSON.stringify(compact)).not.toContain('secret reasoning')
@@ -46,6 +47,6 @@ describe('compact live detail', () => {
     expect(event.data.event.piOmitted).toMatchObject({ args: true, output: true })
     expect(JSON.stringify(event)).not.toContain('secret')
     expect(compactEvent({ type: 'message_end', data: { message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'secret reasoning' }, { type: 'text', text: 'answer' }] } } }))
-      .toMatchObject({ piOmitted: { thinking: true } })
+      .toMatchObject({ data: { message: { piThinkingCount: 1, content: [{ type: 'text', text: 'answer' }] } } })
   })
 })

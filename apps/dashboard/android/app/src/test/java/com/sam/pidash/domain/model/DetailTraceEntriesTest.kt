@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DetailTraceEntriesTest {
-    private fun thought(id: String) = LiveTimelineItem(id, "assistant", "", thinking = "思考 $id")
+    private fun thought(id: String) = LiveTimelineItem(id, "assistant", "", thinkingCount = 1)
     private fun tool(id: String) = LiveTimelineItem(id, "tool", "输出 $id", toolName = "read", toolCallId = id)
     private fun flatten(rows: List<DetailTraceEntry>) = rows.flatMap { it.precedingThinking + it.item }
 
@@ -24,7 +24,7 @@ class DetailTraceEntriesTest {
     }
     @Test fun neverCrossesMessagesImagesOrErrors() {
         val barriers = listOf(
-            LiveTimelineItem("reply", "assistant", "正常回复", thinking = "附带思考"),
+            LiveTimelineItem("reply", "assistant", "正常回复", thinkingCount = 1),
             thought("error").copy(isError = true),
             thought("image").copy(images = listOf(LiveImage("image/png", "fixture"))),
         )

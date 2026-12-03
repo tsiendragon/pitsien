@@ -38,8 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +47,7 @@ import com.sam.pidash.domain.model.ActivityPhase
 import com.sam.pidash.domain.model.ActivityStatus
 import com.sam.pidash.domain.model.FollowUpKind
 import com.sam.pidash.domain.model.wholeActivityText
+import com.sam.pidash.domain.model.thinkingBadge
 import com.sam.pidash.domain.model.LiveActivity
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.activityStatus
@@ -56,8 +55,6 @@ import com.sam.pidash.domain.model.followUpSummary
 import com.sam.pidash.domain.model.quoteOrCommentKind
 import com.sam.pidash.ui.common.rememberCopyText
 import com.sam.pidash.ui.common.MetaAction
-import com.sam.pidash.ui.common.Collapsible
-import com.sam.pidash.ui.common.ExpandHint
 import com.sam.pidash.ui.common.MetaText
 import com.sam.pidash.ui.common.StatusDot
 import com.sam.pidash.ui.common.PulsingDot
@@ -70,28 +67,6 @@ import com.sam.pidash.ui.theme.Spacing
 private const val CARD_REPLY_LINES = 16
 private const val CARD_REPLY_CHARS = 1400
 
-/** One line in the thinking window; a blank text is a provider-hidden thinking step. */
-internal data class ActivityThinkingLine(
-    val id: String,
-    val text: String,
-    /** Compact sync omitted the prose; tapping needs a full-record load. */
-    val omitted: Boolean = false,
-)
-
-/** Keep block order and duplicates, but do not invent a row when no thinking block exists. */
-internal fun activityThinkingLines(items: List<LiveTimelineItem>): List<ActivityThinkingLine> =
-    items.flatMap { item ->
-        val blocks = if (item.thinkingBlocks.isNotEmpty()) item.thinkingBlocks
-        else listOfNotNull(item.thinking?.takeIf { it.isNotBlank() })
-        blocks.mapIndexed { index, text ->
-            ActivityThinkingLine(
-                id = "${item.id}:$index",
-                text = if (item.thinkingOmitted) "思考内容按需加载；点顶部「加载完整记录」" else text,
-                omitted = item.thinkingOmitted,
-            )
-        }
-    }
-
 /** Zebra bands aid scanning; failure/running states win over the neutral stripe. */
 private fun stepRowTint(index: Int, item: LiveTimelineItem, scheme: ColorScheme): Color = when {
     // Status tints are stronger than a neutral stripe but still leave the text readable.
@@ -101,13 +76,10 @@ private fun stepRowTint(index: Int, item: LiveTimelineItem, scheme: ColorScheme)
     else -> Color.Transparent
 }
 
-private fun thinkingRowTint(index: Int, scheme: ColorScheme): Color =
-    if (index % 2 == 1) scheme.surface.copy(alpha = Tints.Block) else Color.Transparent
-
 /**
  * WebUI-style Activity Card for mobile:
  * - Header: user request badge + prompt text
- * - Body: progress notes, collapsible execution steps (`⚡ 执行步骤`), collapsible thinking (`💭 思考过程`),
+ * - Body: progress notes and collapsible execution steps (`⚡ 执行步骤`),
  *   quote/comment follow-ups, and rendered Markdown reply
  * - Footer: turn status badge + action to open full record / quote / fork
  */
@@ -117,7 +89,7 @@ internal fun NativeActivityCard(
     onOpen: () -> Unit,
     onOpenPath: (String) -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
-    /** Compact sync: expanding steps/thinking asks the screen for the full record. */
+    /** Compact sync: expanding steps asks the screen for the full record. */
     onRequestFullDetail: () -> Unit = {},
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -139,19 +111,14 @@ internal fun NativeActivityCard(
                 (it.intermediate || it.channel == "commentary")
         }
     }
-    val thinkingLines = remember(activity.items) { activityThinkingLines(activity.items) }
-    val thinkingText = remember(thinkingLines) {
-        thinkingLines.map { it.text.trim() }.filter { it.isNotEmpty() }.joinToString("\n\n")
-    }
+    val thinking = remember(activity.items) { thinkingBadge(activity.items.sumOf { it.thinkingCount }) }
 
     // The activity card is a summary first: execution steps start folded so a long
     // turn stays skimmable. The header still carries step/failure/running counts.
     var stepsExpanded by remember(activity.id) { mutableStateOf(false) }
-    var thinkingExpanded by remember(activity.id) { mutableStateOf(false) }
     var promptExpanded by remember(activity.id) { mutableStateOf(false) }
     var replyExpanded by remember(activity.id) { mutableStateOf(false) }
     var stepDetail by remember(activity.id) { mutableStateOf<LiveTimelineItem?>(null) }
-    var thinkingDetail by remember(activity.id) { mutableStateOf<String?>(null) }
 
     val accent = when {
         status.failed -> scheme.error
@@ -237,7 +204,7 @@ internal fun NativeActivityCard(
                     }
                 }
 
-                // Collapsible execution steps and thinking share one header component with
+                // Collapsible execution steps share one header component with
                 // the full-record page: same box, pill and chevron, only the accent differs.
                 if (tools.isNotEmpty()) {
                     val runningCount = tools.count { it.status == "running" }
@@ -248,7 +215,11 @@ internal fun NativeActivityCard(
                     }
                     TraceBlock(
                         title = "执行步骤",
-                        counts = "${tools.size} 步" + if (states.isEmpty()) " · 全部完成" else "",
+                        counts = listOfNotNull(
+                            "${tools.size} 步",
+                            thinking.takeIf { it.isNotEmpty() },
+                            "全部完成".takeIf { states.isEmpty() },
+                        ).joinToString(" · "),
                         states = states,
                         expanded = stepsExpanded,
                         onToggle = {
@@ -276,62 +247,6 @@ internal fun NativeActivityCard(
                                         onOpenUrl = onOpenUrl,
                                         onOpenDetail = { stepDetail = it },
                                     )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (thinkingLines.isNotEmpty()) {
-                    TraceBlock(
-                        title = "思考过程",
-                        counts = "${thinkingLines.size} 段",
-                        accent = scheme.primary,
-                        summary = if (thinkingText.isBlank()) "🤔" else null,
-                        expanded = thinkingExpanded,
-                        onToggle = {
-                            if (!thinkingExpanded) onRequestFullDetail()
-                            thinkingExpanded = !thinkingExpanded
-                        },
-                    ) {
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .heightIn(max = 480.dp)
-                                .verticalScroll(rememberScrollState())
-                                .testTag("activity-thinking-window")
-                                .padding(horizontal = 6.dp),
-                        ) {
-                            thinkingLines.forEachIndexed { index, line ->
-                                val hidden = line.text.isBlank()
-                                val summary = line.text.trim().replace(Regex("\\s+"), " ")
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .background(thinkingRowTint(index, scheme))
-                                        .heightIn(min = if (hidden) 32.dp else 48.dp)
-                                        .then(if (hidden) Modifier.semantics {
-                                            contentDescription = "模型未显示思考内容"
-                                        } else Modifier.clickable { thinkingDetail = line.text })
-                                        .padding(horizontal = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (hidden) {
-                                        Text("🤔", style = PiType.subhead)
-                                    } else {
-                                        Text(
-                                            summary,
-                                            style = PiType.footnote,
-                                            color = scheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = scheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -407,8 +322,6 @@ internal fun NativeActivityCard(
                                 onClick = { copyMenuOpen = false; copy(latestReply?.text.orEmpty()) })
                             if (prompt.isNotBlank()) DropdownMenuItem(text = { Text("复制请求") },
                                 onClick = { copyMenuOpen = false; copy(firstUser?.text.orEmpty()) })
-                            if (thinkingText.isNotBlank()) DropdownMenuItem(text = { Text("复制思考") },
-                                onClick = { copyMenuOpen = false; copy(thinkingLines.map { it.text }.filter { it.isNotBlank() }.joinToString("\n\n")) })
                             if (progressNotes.isNotEmpty()) DropdownMenuItem(text = { Text("复制进度") },
                                 onClick = { copyMenuOpen = false; copy(progressNotes.joinToString("\n\n") { it.text }) })
                         }
@@ -428,9 +341,6 @@ internal fun NativeActivityCard(
     }
     stepDetail?.let { step ->
         StepDetailDialog(step, onDismiss = { stepDetail = null })
-    }
-    thinkingDetail?.let { thought ->
-        ThinkingDetailDialog(thought, onDismiss = { thinkingDetail = null })
     }
 }
 

@@ -1,12 +1,19 @@
 package com.sam.pidash.data.repo
 
+import com.sam.pidash.data.local.LastSession
+import com.sam.pidash.data.local.LastSessionStore
 import com.sam.pidash.data.local.LiveCookieStore
 import com.sam.pidash.data.local.LiveCachedDetail
 import com.sam.pidash.data.local.LiveDetailCache
 import com.sam.pidash.data.local.LiveDetailCacheKey
 import com.sam.pidash.data.local.LiveDetailCacheSource
+import com.sam.pidash.data.local.NoLastSessionStore
 import com.sam.pidash.data.local.NoLiveDetailCache
+import com.sam.pidash.data.local.NoSessionListCache
+import com.sam.pidash.data.local.SessionListCache
+import com.sam.pidash.data.local.liveCookieBinding
 import com.sam.pidash.data.local.liveDetailCacheKey
+import com.sam.pidash.data.local.sha256
 import com.sam.pidash.data.remote.*
 import com.sam.pidash.domain.model.*
 import kotlinx.coroutines.*
@@ -36,8 +43,12 @@ class LivePiRepository(
     private val scope: CoroutineScope,
     private val cookies: LiveCookieStore,
     private val detailCache: LiveDetailCache = NoLiveDetailCache,
+    private val sessionListCache: SessionListCache = NoSessionListCache,
+    private val lastSessionStore: LastSessionStore = NoLastSessionStore,
     private val cacheEnabled: () -> Boolean = { true },
+    private val prefetchPolicy: () -> PrefetchPolicy = { PrefetchPolicy(false, false, false) },
     private val clock: () -> Long = System::currentTimeMillis,
+    private val clientFactory: (Backend, LiveCookieStore) -> LiveSessionClient = ::LiveSessionClient,
 ) {
     private val lock = Any()
     private val detailStateLock = Any()
@@ -47,6 +58,32 @@ class LivePiRepository(
     private val cacheWrites = mutableMapOf<SessionKey, Job>()
     private val mutationLocks = mutableMapOf<SessionKey, Mutex>()
     private val cacheWriteLocks = mutableMapOf<SessionKey, Mutex>()
+    private val prefetcher = DetailPrefetcher(
+        fetch = { key ->
+            if (backendStates.value[key.backendId]?.connected != true) null
+            else client(key.backendId).detail(key.slotKey, compact = true)
+        },
+        save = { key, detail ->
+            val writeLock = synchronized(lock) { cacheWriteLocks.getOrPut(key) { Mutex() } }
+            writeLock.withLock { saveDetailToCache(key, detail) }
+            rows.update { current ->
+                val listed = current[key.backendId] ?: return@update current
+                current + (key.backendId to listed.map { summary ->
+                    if (summary.processInstanceId == key.slotKey && summary.sessionId == detail.summary.sessionId &&
+                        summary.revision <= detail.summary.revision) detail.summary
+                    else summary
+                })
+            }
+        },
+        cachedRevision = { key ->
+            val cacheKey = cacheKeyFor(key)
+            if (cacheKey == null) null
+            else runCatching { detailCache.load(cacheKey, clock()) }.getOrNull()?.detail?.summary?.revision
+        },
+        scope = scope,
+        policy = prefetchPolicy,
+    )
+    private val listCacheLoaded = mutableSetOf<String>()
     private val starting = mutableSetOf<String>()
     /** Backends where the user explicitly requested full thinking/tool detail. */
     private val fullModeBackends = mutableSetOf<String>()
@@ -61,15 +98,19 @@ class LivePiRepository(
      */
     @Volatile private var backgroundWatch = false
     private var backgroundStopJob: Job? = null
+    val lastSession: StateFlow<LastSession?> = lastSessionStore.last
+        .stateIn(scope, SharingStarted.Eagerly, null)
     private val focusState = MutableStateFlow<SessionKey?>(null)
     private val focused: SessionKey? get() = focusState.value
     private val rows = MutableStateFlow<Map<String, List<LiveSummary>>>(emptyMap())
     // A detail/delta can populate rows before the first complete server list arrives.
     private val fullLists = MutableStateFlow<Set<String>>(emptySet())
+    internal val fullyListedBackends: Set<String> get() = fullLists.value
     private val closing = MutableStateFlow<Set<SessionKey>>(emptySet())
     private val metadata = MutableStateFlow<Map<String, Map<String, LiveMeta>>>(emptyMap())
     private val _states = MutableStateFlow<Map<String, LiveBackendState>>(emptyMap())
     private val _machineLoads = MutableStateFlow<Map<String, MachineLoadState>>(emptyMap())
+    private val _machineNets = MutableStateFlow<Map<String, MachineNetState>>(emptyMap())
     private val _details = MutableStateFlow<Map<SessionKey, LiveDetail>>(emptyMap())
     private val _cacheSources = MutableStateFlow<Map<SessionKey, LiveDetailCacheSource>>(emptyMap())
     private val _leases = MutableStateFlow<Map<SessionKey, LiveLease>>(emptyMap())
@@ -77,6 +118,8 @@ class LivePiRepository(
     val backendStates: StateFlow<Map<String, LiveBackendState>> = _states
     /** Host pressure per backend, refreshed by the machine list; never claims a session. */
     val machineLoads: StateFlow<Map<String, MachineLoadState>> = _machineLoads
+    /** Host NIC throughput per backend, refreshed independently of machine loads. */
+    val machineNets: StateFlow<Map<String, MachineNetState>> = _machineNets
     val details: StateFlow<Map<SessionKey, LiveDetail>> = _details
     /**
      * Keys present here show an offline snapshot loaded from disk, not the server's
@@ -141,6 +184,7 @@ class LivePiRepository(
                 clients.remove(id)
                 val configChanged = next == null || next.baseUrl != previous.backend.baseUrl ||
                     next.token != previous.backend.token
+                if (next == null) listCacheLoaded.remove(id)
                 if (configChanged) {
                     // A rename keeps the paired cookie and disk snapshots; a new origin or
                     // credential invalidates both by design.
@@ -151,11 +195,21 @@ class LivePiRepository(
             list.forEach { backend ->
                 if (clients.containsKey(backend.id)) return@forEach
                 try {
-                    clients[backend.id] = LiveSessionClient(backend, cookies)
+                    clients[backend.id] = clientFactory(backend, cookies)
                     if (foreground) startLoop(backend.id)
                 } catch (error: Exception) {
                     _states.update { it + (backend.id to LiveBackendState(message = error.message ?: "服务器地址无效")) }
                 }
+            }
+        }
+        list.forEach { backend ->
+            if (synchronized(lock) { listCacheLoaded.add(backend.id) }) {
+                scope.launch {
+                    val cached = runCatching { sessionListCache.load(backend) }.getOrNull()
+                    if (cached != null) rows.update { current ->
+                        if (!current.containsKey(backend.id)) current + (backend.id to cached) else current
+                    }
+                }.invokeOnCompletion { synchronized(lock) { listCacheLoaded.remove(backend.id) } }
             }
         }
     }
@@ -172,6 +226,7 @@ class LivePiRepository(
         _errors.update { it.filterKeys { key -> key.backendId != id } }
         _states.update { it - id }
         _machineLoads.update { it - id }
+        _machineNets.update { it - id }
         mutationLocks.keys.removeAll { it.backendId == id }
         clearBackendCache(id)
     }
@@ -186,8 +241,49 @@ class LivePiRepository(
             _details.update { it - cachedKeys }
             _cacheSources.update { it.filterKeys { key -> key.backendId != id } }
         }
-        scope.launch { runCatching { detailCache.clearBackend(id) } }
+        scope.launch {
+            runCatching { detailCache.clearBackend(id) }
+            runCatching { sessionListCache.clear(id) }
+            clearLastSessionForBackend(id)
+        }
     }
+
+    private suspend fun clearLastSessionForBackend(id: String) {
+        clearLastSession { it.backendId == id }
+    }
+
+    private suspend fun clearLastSessionIfRemoved(id: String, processes: Set<String>) {
+        clearLastSession { it.backendId == id && it.processInstanceId !in processes }
+    }
+
+    private suspend fun clearLastSession(matches: (LastSession) -> Boolean) {
+        if (lastSessionStore.last.first()?.let(matches) == true) lastSessionStore.clear()
+    }
+
+    private fun rememberOpenedSession(key: SessionKey) {
+        if (!foreground) return
+        scope.launch {
+            val backend = backends.value.firstOrNull { it.id == key.backendId } ?: return@launch
+            val cookie = runCatching { cookies.load(backend) }.getOrNull() ?: return@launch
+            val identity = runCatching { liveDetailCacheKey(backend, cookie, key.slotKey) }.getOrNull() ?: return@launch
+            runCatching { lastSessionStore.save(LastSession(key.backendId, key.slotKey, clock())) }
+            if (focused != key || cacheKeyFor(key) != identity) clearLastSessionForSession(key)
+        }
+    }
+
+    private suspend fun clearLastSessionForSession(key: SessionKey) {
+        clearLastSession { it.backendId == key.backendId && it.processInstanceId == key.slotKey }
+    }
+
+    /** Settings clears both encrypted snapshots and the navigation entry into them. */
+    suspend fun clearAllCaches() {
+        detailCache.clearAll()
+        sessionListCache.clearAll()
+        lastSessionStore.clear()
+    }
+
+    private fun sessionListIdentity(backend: Backend, cookie: String): String =
+        sha256(liveCookieBinding(backend) + "\n" + cookie)
 
     private fun cacheKeyFor(key: SessionKey): LiveDetailCacheKey? {
         val backend = backends.value.firstOrNull { it.id == key.backendId } ?: return null
@@ -220,6 +316,7 @@ class LivePiRepository(
                             truncated = cached.truncated,
                         ))
                         _details.value = _details.value + (key to cached.detail)
+                        rememberOpenedSession(key)
                     }
                 }
             }
@@ -309,6 +406,7 @@ class LivePiRepository(
 
     fun setForeground(value: Boolean) {
         foreground = value
+        prefetcher.setForeground(value)
         synchronized(lock) {
             if (value) {
                 backgroundWatch = false
@@ -512,13 +610,29 @@ class LivePiRepository(
                 _cacheSources.value = _cacheSources.value - key
             }
         }
-        if (focused == key) scheduleCacheWrite(key, detail)
+        if (focused == key) {
+            scheduleCacheWrite(key, detail)
+            rememberOpenedSession(key)
+        }
     }
     private suspend fun applySessionList(id: String, list: List<LiveSummary>) {
         val byProcess = list.associateBy { it.processInstanceId }
         val previous = rows.value[id].orEmpty()
         rows.update { it + (id to list) }
         fullLists.update { it + id }
+        submitDetails(id, list)
+        val backend = backends.value.firstOrNull { it.id == id }
+        val cookie = backend?.let { runCatching { cookies.load(it) }.getOrNull() }
+        val identity = if (backend != null && cookie != null) sessionListIdentity(backend, cookie) else null
+        if (backend != null && identity != null && synchronized(lock) { clients.containsKey(id) }) {
+            runCatching { sessionListCache.save(backend, list) }
+            val current = backends.value.firstOrNull { it.id == id }
+            val currentCookie = current?.let { runCatching { cookies.load(it) }.getOrNull() }
+            if (current != backend || currentCookie == null || sessionListIdentity(current, currentCookie) != identity) {
+                runCatching { sessionListCache.clear(id) }
+            }
+        }
+        clearLastSessionIfRemoved(id, byProcess.keys)
         val removed = previous.filter { it.processInstanceId !in byProcess }
             .mapTo(mutableSetOf()) { SessionKey(id, it.processInstanceId) }
         synchronized(detailStateLock) {
@@ -530,8 +644,8 @@ class LivePiRepository(
         // Filenames are identity hashes: compare against the whole list, not just sessions
         // this app process has focused. A failed/unloaded list never reaches this path.
         if (detailCache !== NoLiveDetailCache) {
-            val backend = backends.value.firstOrNull { it.id == id } ?: return
-            val cookie = cookies.load(backend) ?: return
+            backend ?: return
+            cookie ?: return
             val keep = byProcess.keys.mapNotNullTo(mutableSetOf()) { process ->
                 runCatching { liveDetailCacheKey(backend, cookie, process) }.getOrNull()
             }
@@ -540,12 +654,18 @@ class LivePiRepository(
         closing.update { keys -> keys.filterNot { it.backendId == id && it.slotKey !in byProcess }.toSet() }
     }
 
+    private fun submitDetails(id: String, list: List<LiveSummary>) {
+        if (backendStates.value[id]?.connected != true) return
+        list.forEach { prefetcher.submit(SessionKey(id, it.processInstanceId), it.revision) }
+    }
+
     private suspend fun refreshBackend(id: String, forceOrganization: Boolean = false) {
         val api = client(id)
         val list = api.list()
         if (!isCurrentClient(id, api)) return
         applySessionList(id, list)
         _states.update { it + (id to LiveBackendState(connected = true)) }
+        submitDetails(id, list)
         if (!foreground && backgroundWatch) scheduleBackgroundStopLocked()
         _leases.value.filterKeys { it.backendId == id }.forEach { (key, lease) ->
             val live = list.find { it.processInstanceId == key.slotKey }
@@ -678,6 +798,50 @@ class LivePiRepository(
             }
         }.awaitAll()
         _machineLoads.update { it.filterKeys { id -> backends.value.any { b -> b.id == id } } }
+    }
+
+    /** Read NIC throughput in parallel; failures retain the last reading for each backend. */
+    suspend fun refreshMachineNets() = coroutineScope {
+        var targets = backends.value.mapNotNull { backend ->
+            val api = synchronized(lock) { clients[backend.id] } ?: return@mapNotNull null
+            backend.id to api
+        }
+        // Match machine loads: do not miss the first poll while saved clients are created.
+        if (targets.size < backends.value.size) {
+            delay(250)
+            targets = backends.value.mapNotNull { backend ->
+                val api = synchronized(lock) { clients[backend.id] } ?: return@mapNotNull null
+                backend.id to api
+            }
+        }
+        if (targets.isEmpty()) {
+            _machineNets.update { it.filterKeys { id -> backends.value.any { b -> b.id == id } } }
+            return@coroutineScope
+        }
+        _machineNets.update { current ->
+            targets.fold(current) { map, (id, _) ->
+                map + (id to (map[id] ?: MachineNetState()).copy(loading = true, error = null))
+            }
+        }
+        targets.map { (id, api) ->
+            async {
+                val result = runCatching { api.machineNet() }
+                _machineNets.update { current ->
+                    val previous = current[id]
+                    current + (id to result.fold(
+                        onSuccess = { MachineNetState(net = it, loading = false) },
+                        onFailure = { error ->
+                            MachineNetState(
+                                net = previous?.net,
+                                loading = false,
+                                error = error.message ?: "无法读取网卡流量",
+                            )
+                        },
+                    ))
+                }
+            }
+        }.awaitAll()
+        _machineNets.update { it.filterKeys { id -> backends.value.any { b -> b.id == id } } }
     }
 
     suspend fun refreshAll() = coroutineScope {

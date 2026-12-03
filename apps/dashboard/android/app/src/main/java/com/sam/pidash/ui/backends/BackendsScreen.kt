@@ -290,7 +290,7 @@ fun BackendsScreen(repo: PiDashRepository, onBack: () -> Unit) {
                 }
             }
             item { SectionLabel("本地缓存") }
-            item { CacheCard(settingsPrefs, cache) }
+            item { CacheCard(settingsPrefs, cache, repo) }
             item { SectionLabel("服务器") }
             if (backends.isNotEmpty()) item {
                 Text(

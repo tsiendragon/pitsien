@@ -39,6 +39,7 @@ import com.sam.pidash.BuildConfig
 import com.sam.pidash.data.local.LiveDetailCache
 import com.sam.pidash.data.local.LiveDetailCacheStats
 import com.sam.pidash.data.local.SettingsPrefs
+import com.sam.pidash.data.repo.PiDashRepository
 import com.sam.pidash.domain.model.Backend
 import com.sam.pidash.domain.model.ConnectionState
 import com.sam.pidash.domain.model.LiveBackendState
@@ -174,10 +175,15 @@ private fun SessionDefaultsDialog(
 /* ─────────────────────────────── Local cache ─────────────────────────────── */
 
 @Composable
-internal fun CacheCard(prefs: SettingsPrefs, cache: LiveDetailCache) {
+internal fun CacheCard(prefs: SettingsPrefs, cache: LiveDetailCache, repo: PiDashRepository? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val enabled by prefs.cacheEnabled.collectAsState()
+    val detailPrefetch by prefs.detailPrefetch.collectAsState()
+    val detailPrefetchOnMobileData by prefs.detailPrefetchOnMobileData.collectAsState()
+    val maxSessions by prefs.cacheMaxSessions.collectAsState()
+    val totalMb by prefs.cacheTotalMb.collectAsState()
+    val sessionMb by prefs.cacheSessionMb.collectAsState()
     var confirmClear by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -206,11 +212,62 @@ internal fun CacheCard(prefs: SettingsPrefs, cache: LiveDetailCache) {
                 }
                 Switch(checked = enabled, onCheckedChange = { prefs.setCacheEnabled(it); message = null })
             }
+            ToggleRow(
+                label = "自动预取全部会话正文",
+                hint = "需开启离线缓存正文。联网时把每个会话的精简正文加密保存到本机，断网后也能打开查看；会占用网络和存储空间。",
+                checked = detailPrefetch,
+            ) { prefs.setDetailPrefetch(it); message = null }
+            ToggleRow(
+                label = "允许使用移动数据预取",
+                hint = "关闭后仅在 Wi-Fi 下自动预取；判断不了网络类型时不会使用移动数据。",
+                checked = detailPrefetchOnMobileData,
+            ) { prefs.setDetailPrefetchOnMobileData(it); message = null }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = Tints.Hairline))
             Text(
                 stats?.let { cacheSummary(it) } ?: "正在统计缓存…",
                 style = PiType.footnote,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            stats?.let { s ->
+                Text(
+                    "已缓存 ${s.entries} 个会话 · ${formatBytes(s.bytes)} / 上限 $maxSessions 个 · ${totalMb} MB",
+                    style = PiType.caption,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = Tints.Hairline))
+            Text("最多缓存会话数", style = PiType.callout)
+            Text(
+                "越大越占存储，断网可查看的会话越多。",
+                style = PiType.caption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SegmentedTabs(
+                options = listOf(128, 256, 512, 1024, 2048).map { it.toString() to it.toString() },
+                selected = maxSessions.toString(),
+                onSelect = { prefs.setCacheMaxSessions(it.toInt()) },
+            )
+            Text("缓存总容量", style = PiType.callout)
+            Text(
+                "所有会话合计不超过这个大小，越大越占存储。",
+                style = PiType.caption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SegmentedTabs(
+                options = listOf(64, 128, 256, 512, 1024, 2048).map { it.toString() to "$it MB" },
+                selected = totalMb.toString(),
+                onSelect = { prefs.setCacheTotalMb(it.toInt()) },
+            )
+            Text("单个会话上限", style = PiType.callout)
+            Text(
+                "超长对话会截断旧消息；不能超过总容量。",
+                style = PiType.caption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            SegmentedTabs(
+                options = listOf(16, 32, 64, 128, 256).map { it.toString() to "$it MB" },
+                selected = sessionMb.toString(),
+                onSelect = { prefs.setCacheSessionMb(it.toInt()) },
             )
             message?.let { Text(it, style = PiType.caption, color = MaterialTheme.colorScheme.primary) }
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
@@ -246,7 +303,8 @@ internal fun CacheCard(prefs: SettingsPrefs, cache: LiveDetailCache) {
             TextButton(onClick = {
                 confirmClear = false
                 scope.launch {
-                    val removed = runCatching { cache.clearAll() }.isSuccess
+                    val removed = if (repo == null) runCatching { cache.clearAll() }.isSuccess
+                    else runCatching { repo.live.clearAllCaches() }.isSuccess
                     message = if (removed) "缓存已清除" else "清除失败，请稍后再试"
                     refreshing = !refreshing
                 }

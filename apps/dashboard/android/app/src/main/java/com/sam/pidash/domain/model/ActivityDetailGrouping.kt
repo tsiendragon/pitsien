@@ -11,7 +11,7 @@ internal sealed interface ActivityDetailRow {
     data class Trace(val items: List<LiveTimelineItem>) : ActivityDetailRow {
         override val id: String get() = "trace:${items.first().id}"
         val toolCount: Int get() = items.count(::isDetailTool)
-        val thinkingCount: Int get() = items.count(::isDetailThinking)
+        val thinkingCount: Int get() = items.sumOf { it.thinkingCount }
         val failedCount: Int get() = items.count { it.isError || it.status == "error" }
         val runningCount: Int get() = items.count { !it.isError && it.status == "running" }
         val unknownCount: Int get() = items.count { !it.isError && it.status !in setOf("done", "running", "error") }
@@ -23,7 +23,7 @@ internal fun isDetailTool(item: LiveTimelineItem): Boolean =
 
 internal fun isDetailThinking(item: LiveTimelineItem): Boolean =
     !isDetailTool(item) && item.role == "assistant" && item.text.isBlank() &&
-        !item.thinking.isNullOrBlank() && item.images.isEmpty() && !item.isError && !item.forkable
+        item.thinkingCount > 0 && item.images.isEmpty() && !item.isError && !item.forkable
 
 internal fun groupActivityDetail(items: List<LiveTimelineItem>): List<ActivityDetailRow> {
     val rows = mutableListOf<ActivityDetailRow>()

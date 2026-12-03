@@ -36,7 +36,7 @@ import org.robolectric.annotation.GraphicsMode
 class LiveCompleteTranscriptTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun thought(id: String, text: String) = LiveTimelineItem(id, "assistant", "", thinking = text)
+    private fun thought(id: String, text: String) = LiveTimelineItem(id, "assistant", "", thinkingCount = 1)
     private fun tool(id: String, name: String, command: String, error: Boolean = false) = LiveTimelineItem(
         id, "tool",
         if (error) "The symlink check fails because canonical() resolves the parent." else "ok",

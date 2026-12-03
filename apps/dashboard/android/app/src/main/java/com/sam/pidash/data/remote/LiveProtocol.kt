@@ -28,7 +28,7 @@ private fun messageOf(entry: JsonObject): JsonObject? = when (entry.str("type"))
                 val text = block.str("text").orEmpty()
                 when (block.str("type")) {
                     "text" -> add(block)
-                    "thinking" -> add(buildJsonObject { put("type", "thinking"); put("thinking", text) })
+                    "thinking" -> add(buildJsonObject { put("type", "thinking") })
                     "toolcall" -> add(buildJsonObject {
                         put("type", "toolCall"); put("arguments", text)
                         block["toolId"]?.let { put("id", it) }; block["toolName"]?.let { put("name", it) }
@@ -67,7 +67,7 @@ private fun startBlocks(message: JsonObject): JsonArray = buildJsonArray {
             val part = raw as? JsonObject
             add(when (part?.str("type")) {
                 "text" -> buildJsonObject { put("type", "text"); put("text", part.str("text").orEmpty()) }
-                "thinking" -> buildJsonObject { put("type", "thinking"); put("text", part.str("thinking").orEmpty()) }
+                "thinking" -> buildJsonObject { put("type", "thinking") }
                 "toolCall" -> buildJsonObject {
                     val args = part["arguments"]
                     put("type", "toolcall")
@@ -95,7 +95,8 @@ private fun accumulate(previous: JsonObject?, data: JsonObject): JsonObject? {
     while (blocks.size <= index) blocks.add(JsonNull)
     blocks[index] = buildJsonObject {
         block?.forEach { (key, value) -> put(key, value) }
-        put("type", type); put("text", block?.str("text").orEmpty() + delta)
+        put("type", type)
+        if (type != "thinking") put("text", block?.str("text").orEmpty() + delta)
         info?.get("id")?.let { put("toolId", it) }; info?.get("name")?.let { put("toolName", it) }
     }
     return buildJsonObject {
@@ -273,11 +274,8 @@ fun projectLiveTimeline(detail: LiveDetail): List<LiveTimelineItem> {
         out[index] = item.copy(
             toolArgs = item.toolArgs ?: previous.toolArgs,
             toolName = item.toolName ?: previous.toolName,
-            thinking = item.thinking ?: previous.thinking,
-            thinkingBlocks = if (item.thinkingBlocks.isNotEmpty()) item.thinkingBlocks else previous.thinkingBlocks,
             images = if (item.images.isEmpty()) previous.images else item.images,
             forkable = item.forkable || previous.forkable,
-            thinkingOmitted = item.thinkingOmitted || previous.thinkingOmitted,
             toolArgsOmitted = item.toolArgsOmitted || previous.toolArgsOmitted,
             toolOutputOmitted = item.toolOutputOmitted || previous.toolOutputOmitted,
             imagesOmitted = item.imagesOmitted || previous.imagesOmitted,
@@ -292,20 +290,16 @@ fun projectLiveTimeline(detail: LiveDetail): List<LiveTimelineItem> {
             val role = message.str("role") ?: return@forEachIndexed
             val content = message["content"]
             val text = textParts(content)
-            // Keep empty blocks: an empty `thinking` part is not "no thinking", it is a
-            // provider that deliberately hides the reasoning. The activity UI renders it
-            // as one icon instead of dropping the step or opening an empty panel.
-            val thinkingBlocks = (content as? JsonArray)?.mapNotNull { part ->
-                val block = part as? JsonObject ?: return@mapNotNull null
-                if (block.str("type") != "thinking") return@mapNotNull null
-                block.str("thinking").orEmpty()
-            }.orEmpty()
-            val thoughts = thinkingBlocks.filter { it.isNotBlank() }
-                .joinToString("\n\n").takeIf { it.isNotBlank() }
+            // Every reduced stream contains the complete current blocks. Recount that
+            // array instead of adding deltas, which would count a growing block twice.
+            val contentCount = (content as? JsonArray)?.count { part ->
+                (part as? JsonObject)?.str("type") == "thinking"
+            } ?: 0
+            val thinkingCount = contentCount.takeIf { it > 0 }
+                ?: (message["piThinkingCount"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
             val errorMessage = message.str("errorMessage")?.takeIf { it.isNotBlank() }
                 ?: if (message.str("stopReason") == "error") "模型请求失败，服务端未提供详细原因。" else null
             val toolFailed = (message["isError"] as? JsonPrimitive)?.booleanOrNull == true
-            val thinkingOmitted = omitted(entry, message, "thinking")
             val argsOmitted = omitted(entry, message, "args")
             val outputOmitted = omitted(entry, message, "output")
             val imagesOmitted = omitted(entry, message, "images")
@@ -331,7 +325,6 @@ fun projectLiveTimeline(detail: LiveDetail): List<LiveTimelineItem> {
                         toolCallId = toolCallId,
                         toolArgs = callArgs[toolCallId],
                         images = images,
-                        thinkingOmitted = thinkingOmitted,
                         toolArgsOmitted = argsOmitted,
                         toolOutputOmitted = outputOmitted,
                         imagesOmitted = imagesOmitted,
@@ -344,15 +337,14 @@ fun projectLiveTimeline(detail: LiveDetail): List<LiveTimelineItem> {
             // return [thinking, text] constantly). Only a toolCall makes it an interim step;
             // text-less thinking stays folded too.
             val hasToolCallPart = contentParts?.any { (it as? JsonObject)?.str("type") == "toolCall" } == true
-            if (body.isNotBlank() || thinkingBlocks.isNotEmpty() || images.isNotEmpty()) {
+            if (body.isNotBlank() || thinkingCount > 0 || images.isNotEmpty()) {
                 put(
                     LiveTimelineItem(
                         id = entryId ?: "message-${data.str("messageId") ?: entry.str("sequence") ?: index}-$role",
                         role = role,
                         text = preview(body),
                         timestamp = at,
-                        thinking = thoughts?.let(::preview),
-                        thinkingBlocks = thinkingBlocks.map(::preview),
+                        thinkingCount = thinkingCount,
                         toolName = message.str("toolName"),
                         isError = toolFailed || errorMessage != null,
                         entryId = entryId,
@@ -361,7 +353,6 @@ fun projectLiveTimeline(detail: LiveDetail): List<LiveTimelineItem> {
                         status = if (errorMessage != null || toolFailed) "error" else if (type == "message_update") "running" else "done",
                         intermediate = hasToolCallPart || text.isBlank(),
                         images = images,
-                        thinkingOmitted = thinkingOmitted,
                         toolArgsOmitted = argsOmitted,
                         toolOutputOmitted = outputOmitted,
                         imagesOmitted = imagesOmitted,
