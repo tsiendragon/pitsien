@@ -16,6 +16,10 @@ concurrency:
 jobs:
   build-check:
     runs-on: ubuntu-latest
+    # Sync transforms use runServiceSync, avoiding a MessagePort worker that inherits NODE_OPTIONS.
+    # This costs one spawned process per sync call and protects build/test tools from duplicate loaders.
+    env:
+      ESBUILD_WORKER_THREADS: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,6 +79,8 @@ jobs:
   test:
     name: test (${{ matrix.name }})
     runs-on: ubuntu-latest
+    env:
+      ESBUILD_WORKER_THREADS: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -135,6 +141,8 @@ jobs:
 
   mcp-conformance:
     runs-on: ubuntu-latest
+    env:
+      ESBUILD_WORKER_THREADS: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

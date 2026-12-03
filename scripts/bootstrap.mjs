@@ -51,7 +51,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { componentProjects } from "./component-deps.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -280,14 +280,9 @@ function findTsxLoader() {
 	return candidates.find((candidate) => existsSync(candidate));
 }
 
-/** Environment for running a TypeScript entry point without installing a root `tsx`. */
+/** Environment for running package scripts that provide their own TypeScript loader. */
 function typescriptEnv() {
-	const loader = findTsxLoader();
-	if (loader) {
-		const preload = `--import ${pathToFileURL(loader).href}`;
-		const existing = process.env.NODE_OPTIONS ?? "";
-		return { ...process.env, NODE_OPTIONS: existing ? `${existing} ${preload}` : preload };
-	}
+	if (findTsxLoader()) return { ...process.env };
 	if (process.features.typescript) {
 		log("no tsx found, using this Node's built-in TypeScript support");
 		return { ...process.env };
