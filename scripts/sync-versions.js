@@ -6,6 +6,7 @@
  * and in the apps next to the packages directory (`apps/*`, never published).
  * Only dependencies on published packages are rewritten: private packages, such as the
  * fixtures in Chord's examples, are referenced by path or git URL and must stay that way.
+ * The root and coding-agent installer lockfiles are synchronized without consulting npm.
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -23,13 +24,14 @@ function readManifests(directories) {
 }
 
 const packageRoot = process.argv[2] ?? "packages";
+const repositoryRoot = dirname(packageRoot);
 const workspacePackages = readManifests(
 	findPackageDirectories(packageRoot).filter(
 		(directory) => !GENERATED_PACKAGE_SUFFIXES.some((suffix) => directory.endsWith(suffix)),
 	),
 );
 // Apps pin the workspace packages exactly too; stale pins would make npm install them from the registry.
-const appRoot = join(dirname(packageRoot), "apps");
+const appRoot = join(repositoryRoot, "apps");
 const appPackages = existsSync(appRoot) ? readManifests(findPackageDirectories(appRoot)) : [];
 // Not a filter over workspacePackages: that walk also finds leftover build output, such as
 // packages/coding-agent/binaries/<platform>, which holds non-private copies of a package's manifest.
@@ -84,6 +86,92 @@ for (const pkg of [...workspacePackages, ...appPackages]) {
 for (const pkg of updatedPackages) {
 	writeFileSync(pkg.path, `${JSON.stringify(pkg.data, null, "\t")}\n`);
 }
+
+function syncExactInternalDependencies(entry) {
+	let updates = 0;
+	for (const dependencyType of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+		for (const [dependencyName, currentSpecifier] of Object.entries(entry[dependencyType] ?? {})) {
+			const newSpecifier = versionMap.get(dependencyName);
+			if (
+				newSpecifier &&
+				currentSpecifier !== newSpecifier &&
+				/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(currentSpecifier)
+			) {
+				entry[dependencyType][dependencyName] = newSpecifier;
+				updates++;
+			}
+		}
+	}
+	return updates;
+}
+
+function syncLockfile(path, workspacePaths, rootVersion) {
+	if (!existsSync(path)) {
+		return;
+	}
+
+	const lockfile = JSON.parse(readFileSync(path, "utf8"));
+	if (!lockfile.packages) {
+		return;
+	}
+
+	let updates = 0;
+	if (rootVersion) {
+		for (const entry of [lockfile, lockfile.packages[""]]) {
+			if (entry && entry.version !== rootVersion) {
+				entry.version = rootVersion;
+				updates++;
+			}
+		}
+	}
+
+	for (const [lockPath, entry] of Object.entries(lockfile.packages)) {
+		const workspaceName = lockPath.startsWith("node_modules/") ? lockPath.slice("node_modules/".length) : undefined;
+		const workspaceVersion = workspacePaths.get(lockPath);
+		if (workspaceVersion) {
+			if (entry.version !== workspaceVersion) {
+				entry.version = workspaceVersion;
+				updates++;
+			}
+			if (workspaceName) {
+				const tarballName = workspaceName.startsWith("@") ? workspaceName.split("/")[1] : workspaceName;
+				entry.resolved = `https://registry.npmjs.org/${workspaceName}/-/${tarballName}-${workspaceVersion}.tgz`;
+			}
+		}
+
+		updates += syncExactInternalDependencies(entry);
+	}
+
+	if (updates > 0) {
+		writeFileSync(path, `${JSON.stringify(lockfile, null, "\t")}\n`);
+		console.log(`\nUpdated ${updates} version reference(s) in ${path}.`);
+	}
+}
+
+syncLockfile(
+	join(repositoryRoot, "package-lock.json"),
+	new Map(workspacePackages.map((pkg) => [dirname(pkg.path), pkg.data.version])),
+);
+const codingAgentPackage = publishedPackages.find((pkg) => pkg.data.name === "@earendil-works/pi-coding-agent");
+const installLockDirectory = join(repositoryRoot, "packages", "coding-agent", "install-lock");
+const installManifestPath = join(installLockDirectory, "package.json");
+if (codingAgentPackage && existsSync(installManifestPath)) {
+	const installManifest = JSON.parse(readFileSync(installManifestPath, "utf8"));
+	let updates = syncExactInternalDependencies(installManifest);
+	if (installManifest.version !== codingAgentPackage.data.version) {
+		installManifest.version = codingAgentPackage.data.version;
+		updates++;
+	}
+	if (updates > 0) {
+		writeFileSync(installManifestPath, `${JSON.stringify(installManifest, null, "\t")}\n`);
+		console.log(`\nUpdated ${updates} version reference(s) in ${installManifestPath}.`);
+	}
+}
+syncLockfile(
+	join(installLockDirectory, "package-lock.json"),
+	new Map([...versionMap].map(([name, version]) => [`node_modules/${name}`, version])),
+	codingAgentPackage?.data.version,
+);
 
 if (totalUpdates === 0) {
 	console.log("\nAll inter-package dependencies are already in sync.");

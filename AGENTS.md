@@ -156,6 +156,35 @@ Attribution:
 
 For release preparation, publishing, verification, or recovery, load and follow [.pi/skills/release.md](.pi/skills/release.md).
 
+## Distribution in this fork
+
+This fork ships two different things in two different ways. Do not mix them up.
+
+**Backend, runtime and extensions are built from the repo checkout.** There is no published
+artifact and no npm registry step. A machine installs by building the checkout and then
+installing that build with `scripts/release/install.mjs` (manifest -> versioned directory
+under `<prefix>/releases/<version>`, atomic `current` switch, `stack.json` state).
+
+Consequences that follow from this:
+
+- Nothing in a release path may require reaching a registry. The workspace packages are
+  never published, so a command that resolves them via npm (`npm install
+  --package-lock-only` after a version bump, for example) fails with `ETARGET`. Sync the
+  lockfile from the checkout instead; `scripts/sync-versions.js` does that for the root
+  lockfile and for `packages/coding-agent/install-lock/`.
+- Never edit a file inside an installed `<prefix>/releases/<version>/` directory to ship a
+  change. It breaks the directory's agreement with its `install.json` and the manifest, and
+  it leaves no rollback point. Cut a new version instead. If an in-place replacement was
+  ever unavoidable, record it in a document next to the code with the hashes, the reason
+  and the rollback command (see `apps/dashboard/docs/release-1.8.0-hot-replacement.md`).
+- The installed tree is what runs. Restarting a service does not change its behaviour when
+  the running file is unchanged; rebuilding and reinstalling does.
+
+**The Android app is the only artifact distributed through GitHub Releases.** It is built
+from `apps/dashboard/android`, tagged `android-v<versionName>-build<versionCode>`, and
+attached as an asset together with `build-info.json` and `SHA256SUMS`; mark it prerelease
+while it still uses the debug keystore. Everything else stays out of GitHub Releases.
+
 ## Local Install on the tsien machine
 
 The tsien workstation keeps repositories on an NFS NAS (`<nas-mount>`, aliyun NAS

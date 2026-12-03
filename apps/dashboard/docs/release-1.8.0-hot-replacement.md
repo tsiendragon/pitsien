@@ -57,6 +57,39 @@ npm 会向 registry.npmjs.org 查询 `@earendil-works/pi-ai@1.8.1`。**本 fork 
 pitsien 单体仓库（manifest + 版本目录 + 原子切换）已经脱节。1.8.0 是如何产生的，仓库里没有留下
 可复现的记录。
 
+## 发版链路：已修复
+
+上面说的 lockfile 阻碍**已经去除**。`scripts/sync-versions.js` 现在会直接从 checkout 重写两处
+lockfile（根 `package-lock.json` 与 `packages/coding-agent/install-lock/`），只改 workspace 包
+自身的 `version` 和指向它们的精确版本依赖，外部依赖的 `version` / `resolved` / `integrity`
+原样保留。`version:patch` / `version:minor` / `version:major` 里的
+`npm install --package-lock-only` 已删除，整条链路不再访问 npm registry。
+
+已实测的完整链路（2026-12-03）：
+
+```text
+npm run version:patch          -> 结束于 1.8.1，44 处依赖 + 48 处 lockfile 引用更新
+node scripts/release/manifest.mjs --version 1.8.1  -> 写出 pitsien-v1.8.1.json
+node scripts/release/manifest.mjs --check          -> 3 manifest(s) valid; content verified for 1.8.1
+```
+
+幂等性成立：连续跑两次 `sync-versions.js`，`git diff` 不变。验证后已把工作区恢复到 1.8.0
+（这次只修工具，没有真的发布 1.8.1）。
+
+下次要发一版：
+
+```bash
+npm run version:patch                                   # 或 version:minor / version:major
+node scripts/release/manifest.mjs --version <x.y.z>
+npm run build                                           # install.mjs 只检查产物，不负责构建
+node scripts/release/install.mjs --no-switch            # 先装不切，确认无误
+node scripts/release/install.mjs                        # 原子切换 current
+```
+
+注意 `TSIEN_FORK.md` 关于 `generate:models` 的警告：它会从线上拉模型数据，可能与仓库分片漂移
+而使类型检查失败。另外该文档描述的 tgz + GitHub Release 发布方式属于旧的 pi fork 架构，与当前
+pitsien 单体仓库已经脱节；现在的分发规则见仓库根 `AGENTS.md` 的「Distribution in this fork」。
+
 ## 回滚
 
 恢复原状：
@@ -68,19 +101,6 @@ systemctl restart pi-dashboard.service   # 或 App 上的「重启 Dashboard」
 ```
 
 回滚会让 thinking 正文重新开始传输（手机端仍不显示，只是多占流量），其他功能不受影响。
-
-## 下次要发版时的前置工作
-
-要恢复「版本目录 == manifest」的一致性，需要先让发版链路在本 fork 里可用，至少包括：
-
-1. 让 `version:patch` 不依赖 npm registry 解析 workspace 内部依赖
-   （例如改用 `sync-versions.js` 同时重写 lockfile 的 workspace 条目，而不是调用 `npm install`）。
-2. 确认 `npm run build` 在当前 checkout 能完整通过（注意 `TSIEN_FORK.md` 关于
-   `generate:models` 会拉取线上数据导致类型检查漂移的警告）。
-3. 用 `node scripts/release/manifest.mjs --version <x.y.z>` 生成新 manifest，
-   再用 `node scripts/release/install.mjs --no-switch` 先安装验证、确认无误后再切换。
-
-在完成第 1 步之前，任何「升版本号 → 生成 manifest」的尝试都会卡在 lockfile 上。
 
 ## 相关 commit
 
