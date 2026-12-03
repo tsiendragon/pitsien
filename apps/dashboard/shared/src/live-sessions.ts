@@ -11,6 +11,15 @@ export const LIVE_SESSION_MAX_IMAGE_TOTAL_BYTES = 6 * 1024 * 1024
 export type LiveSessionMode = 'tui' | 'rpc'
 export type LiveSessionStatus = 'idle' | 'running' | 'reconnecting'
 
+/** Latest observable activity; persisted transcript activity is never busy. */
+export interface LiveSessionActivity {
+  at: number
+  kind: 'message' | 'tool' | 'subagent' | 'background' | 'idle'
+  label: string
+  waitingOn: number
+  busy: boolean
+}
+
 export interface LiveSessionGroup {
   id: string
   name: string

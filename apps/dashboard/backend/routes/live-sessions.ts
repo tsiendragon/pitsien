@@ -21,6 +21,7 @@ import { SessionDiscardError, cleanupSessionDiscard, commitSessionDiscard, prepa
 import { SessionTreeError, buildSessionFamilyGraph, readSessionCompactions } from '../live-sessions/session-tree.js'
 import { readSessionGoalAnchor } from '../live-sessions/session-goal.js'
 import { listRepoCandidates } from '../live-sessions/repo-candidates.js'
+import { collectLiveSessionActivity } from '../live-sessions/activity.js'
 export interface LiveSessionRouteOptions {
   app: Express
   registry: LiveSessionRegistry
@@ -447,6 +448,14 @@ export class LiveSessionRoutes {
 
     this.app.get('/api/live-sessions', requireAuth, (req: AuthenticatedRequest, res: Response) => {
       res.json({ sessions: this.registry.list(), browserClientId: req.liveSessionIdentity!.browserClientId })
+    })
+
+    this.app.get('/api/live-sessions/activity', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+      const sessions = this.registry.list().map(({ sessionId, sessionFile }) => ({
+        sessionId,
+        ...(sessionFile ? { sessionFile } : {}),
+      }))
+      res.json({ at: Date.now(), sessions: collectLiveSessionActivity(sessions) })
     })
 
     /**

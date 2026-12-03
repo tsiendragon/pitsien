@@ -1,4 +1,4 @@
-import type { LiveSessionAuditEntry, LiveSessionCommand, LiveSessionContextView, LiveSessionQueue, LiveSessionDetail, LiveSessionGroup, LiveSessionMeta, LiveSessionMetaPatch, LiveSessionModelOption, LiveSessionReloadResult, LiveSessionSummary, RepoCandidate } from '@shared/live-sessions'
+import type { LiveSessionActivity, LiveSessionAuditEntry, LiveSessionCommand, LiveSessionContextView, LiveSessionQueue, LiveSessionDetail, LiveSessionGroup, LiveSessionMeta, LiveSessionMetaPatch, LiveSessionModelOption, LiveSessionReloadResult, LiveSessionSummary, RepoCandidate } from '@shared/live-sessions'
 import type { SessionTreeGraph } from '@shared/session-tree'
 import type { CacheHitStats } from '@shared/usage'
 import type { CompactionMark } from './compactionWatch'
@@ -80,6 +80,13 @@ export const liveSessionApi = {
       : '/api/usage/cache-hit',
     { credentials: 'same-origin' },
   ).then(json<CacheHitStats>),
+  /** Latest observable activity; session ids use the same double encoding as cacheHit. */
+  activity: (sessionIds: string[] = []) => fetch(
+    sessionIds.length > 0
+      ? `/api/live-sessions/activity?sessions=${sessionIds.map(id => encodeURIComponent(encodeURIComponent(id))).join(',')}`
+      : '/api/live-sessions/activity',
+    { credentials: 'same-origin' },
+  ).then(json<{ at: number; sessions: Record<string, LiveSessionActivity> }>),
   listMeta: () => fetch('/api/live-session-meta', { credentials: 'same-origin' })
     .then(json<{ meta: Record<string, LiveSessionMeta> }>).then(result => result.meta),
   patchMeta: (processInstanceId: string, patch: LiveSessionMetaPatch) => fetch(`/api/live-sessions/${encodeURIComponent(processInstanceId)}/meta`, {

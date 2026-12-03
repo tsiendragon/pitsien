@@ -85,7 +85,11 @@ describe('getVaultStats', () => {
 })
 
 describe('getRecentSessions', () => {
-  it('returns an array of sessions', async () => {
+  // Scans the real `~/.pi/agent/sessions` tree (SESSIONS_DIR is fixed to homedir at
+  // module load, so it cannot be redirected): one readdir per project dir plus a
+  // head read of up to 5 transcripts each. On a workstation with ~85 project dirs
+  // that is ~7s, well past the 5s default, so the budget is explicit.
+  it('returns an array of sessions', { timeout: 30_000 }, async () => {
     const { getRecentSessions } = await import('../pi-env.js')
     const sessions = getRecentSessions(5)
     expect(Array.isArray(sessions)).toBe(true)
