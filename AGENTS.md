@@ -185,6 +185,43 @@ from `apps/dashboard/android`, tagged `android-v<versionName>-build<versionCode>
 attached as an asset together with `build-info.json` and `SHA256SUMS`; mark it prerelease
 while it still uses the debug keystore. Everything else stays out of GitHub Releases.
 
+### Cutting a backend release
+
+```bash
+npm run version:patch                              # or version:minor / version:major
+node scripts/release/manifest.mjs --version <x.y.z>
+npm run build                                       # install.mjs only checks the output, it does not build
+PITSEN_PTY_NODEDIR=<headers> npm run release:build-dashboard
+node scripts/release/install.mjs --no-switch        # install and verify, current unchanged
+node scripts/release/install.mjs --force            # atomic switch to the new version
+systemctl restart pi-dashboard.service              # or the app's restart button
+```
+
+The four failures that actually happen:
+
+1. **`sh: tsx: not found` from `packages/ai`.** Its build starts with `generate-models`, which
+   runs `tsx`; a checkout whose `node_modules` is incomplete fails there before anything is
+   built. Fix with `npm install --offline --ignore-scripts` (the package is in the local npm
+   cache; this needs no registry access).
+2. **`install.mjs` refuses with "lockfileSha256 ... does not match".** Any step that rewrites
+   `package-lock.json` after the manifest was generated invalidates it — including the install
+   in point 1. Regenerate the manifest with `--force` and install again. Generate the manifest
+   *after* the dependency state is final, not before.
+3. **`release:build-dashboard` warns that node-pty is "prebuilt" and may SIGSEGV.** It needs
+   `PITSEN_PTY_NODEDIR` pointing at a directory shaped like `<dir>/include/node/node_version.h`
+   whose version matches the running Node exactly, and it rebuilds with the repo's own
+   node-gyp. On a distro Node the headers under `/usr/include/node` are that source; assemble
+   the shape with `mkdir -p $H/include/node && cp /usr/include/node/* $H/include/node/`. The
+   rebuilt binary can be byte-identical to a previous build — that is reproducible output, not
+   a skipped step; the script reports `ptyMode: rebuilt` either way.
+4. **`--force` is required to switch to an already-installed version.** Installing while
+   `current` points elsewhere leaves the directory in place; the plain invocation refuses
+   rather than silently reinstalling.
+
+`--prune` keeps `current` plus `--keep` versions (minimum 2) and deletes the rest, but note
+that `--rollback` then depends on `stack.json`'s `previous` still existing on disk. Deleting
+that directory yourself leaves nothing to roll back to; archive anything worth keeping first.
+
 ## Local Install on the tsien machine
 
 The tsien workstation keeps repositories on an NFS NAS (`<nas-mount>`, aliyun NAS

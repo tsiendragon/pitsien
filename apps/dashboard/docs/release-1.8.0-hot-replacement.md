@@ -1,5 +1,11 @@
 # 1.8.0 安装目录的原地热替换记录
 
+> **后续：本记录描述的偏离已于 2026-12-03 通过发布 1.8.1 消除。** 1.8.1 是一个干净的
+> `install.mjs` 产物，`current` 已切换到它；被替换过的 1.8.0 目录已删除（原始
+> dashboard bundle 存档在 `~/pi-stack/pitsien/backup/dashboard-1.8.0-original/`，
+> sha256 `f928c2bb867982f1501ceacad178d8dcaee8d91818224c7c5a86805582b41ff6`）。
+> 下文保留作为背景与「为什么不要就地改已安装版本」的案例。
+
 ## 结论先行
 
 `~/pi-stack/pitsien/releases/1.8.0/` 这个已安装版本目录**不再是 install.mjs 当初生成的快照**。
@@ -106,5 +112,7 @@ systemctl restart pi-dashboard.service   # 或 App 上的「重启 Dashboard」
 
 - `677e185fa` — android 离线历史、缓存预算可配置、移除 thinking（含 `compact.ts`）
 - `c61733d5f` — dashboard 网卡速率采样（同期合入，与本替换无关）
+- 后续发版 1.8.1 由 `818c29102` 之后的工作产生；发版步骤与常见失败见仓库根 `AGENTS.md`
+  的「Cutting a backend release」。
 
 两者都已推送到 `origin/main`。
