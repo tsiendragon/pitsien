@@ -197,6 +197,14 @@ node scripts/release/install.mjs --force            # atomic switch to the new v
 systemctl restart pi-dashboard.service              # or the app's restart button
 ```
 
+**If `apps/dashboard/frontend/src/**` changed, run `npm run bootstrap -- --force` before
+installing.** Neither `npm run build` nor `release:build-dashboard` touches the SPA; the SPA is
+built by `ensureDashboardFrontend`, which skips whenever `frontend/dist/index.html` already
+exists. Without `--force` the install picks up the previous frontend build while `server.mjs`
+looks current, so the backend serves a new API with a stale UI. Verify with
+`grep -c '<a-new-string>' apps/dashboard/frontend/dist/assets/index-*.js` before installing,
+not after — a wrong install is not visible until someone loads the page.
+
 The four failures that actually happen:
 
 1. **`sh: tsx: not found` from `packages/ai`.** Its build starts with `generate-models`, which

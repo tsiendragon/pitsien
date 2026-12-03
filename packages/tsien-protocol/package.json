@@ -1,7 +1,7 @@
 {
 	"name": "@earendil-works/pi-tsien-protocol",
 	"private": true,
-	"version": "1.8.1",
+	"version": "1.8.2",
 	"description": "Live-session wire protocol shared by the dashboard broker and the pi live-session bridge",
 	"type": "module",
 	"main": "./dist/index.js",
