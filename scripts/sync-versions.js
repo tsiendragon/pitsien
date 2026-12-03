@@ -68,7 +68,11 @@ for (const pkg of [...workspacePackages, ...appPackages]) {
 			// Registry aliases such as `npm:@earendil-works/pi-ai@0.1.2` are never workspace-linked,
 			// so lockstep bumping them would point at a version that is not published yet.
 			const newSpecifier = versionMap.get(dependencyName);
-			if (!newSpecifier || currentSpecifier === newSpecifier) {
+			if (
+				!newSpecifier ||
+				currentSpecifier === newSpecifier ||
+				!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(currentSpecifier)
+			) {
 				continue;
 			}
 
