@@ -38,6 +38,16 @@ const appPackages = existsSync(appRoot) ? readManifests(findPackageDirectories(a
 const publishedPackages = readManifests(getPublicWorkspacePackages(packageRoot).map(({ directory }) => directory));
 const versionMap = new Map(publishedPackages.map((pkg) => [pkg.data.name, pkg.data.version]));
 
+function isNonRegistrySpecifier(specifier) {
+	return (
+		specifier === "*" ||
+		specifier === "latest" ||
+		specifier.startsWith("workspace:") ||
+		specifier.includes("://") ||
+		/^(?:file:|git[+]|github:|npm:|git@)/.test(specifier)
+	);
+}
+
 console.log("Current versions:");
 for (const pkg of [...publishedPackages].sort((a, b) => a.data.name.localeCompare(b.data.name))) {
 	console.log(`  ${pkg.data.name}: ${pkg.data.version}`);
@@ -71,7 +81,7 @@ for (const pkg of [...workspacePackages, ...appPackages]) {
 			if (
 				!newSpecifier ||
 				currentSpecifier === newSpecifier ||
-				!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(currentSpecifier)
+				isNonRegistrySpecifier(currentSpecifier)
 			) {
 				continue;
 			}
