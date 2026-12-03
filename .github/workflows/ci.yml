@@ -29,22 +29,18 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      # Root `npm ci` does not install extensions/ or apps/dashboard (they have their own lockfiles),
-      # and the checkout has no packages/ai/src/providers/data (gitignored). This installs the
-      # components, rebuilds node-pty (no linux prebuild), builds the dashboard SPA bundle the
-      # backend tests serve from frontend/dist (also gitignored) and hydrates the model data from
-      # the catalog revision pinned in nix/model-catalog.json. See docs/CI-BOOTSTRAP.md.
+      # Root `npm ci` does not install extensions/ or apps/dashboard (they have their own lockfiles).
+      # This installs the components, rebuilds node-pty (no linux prebuild), builds the dashboard SPA
+      # bundle the backend tests serve from frontend/dist (also gitignored) and validates the
+      # committed model data. See docs/CI-BOOTSTRAP.md.
       - name: Bootstrap components and model data
         run: npm run bootstrap
 
       - name: Build
         run: npm run build
 
-      # `npm run build` runs pi-ai's `generate-models`, which regenerates src/providers/data from the
-      # LIVE catalog. That output drifts from the committed `*.models.ts` shards (13 files; baseten
-      # loses zai-org/GLM-5.2-Fast), so re-pin to the pinned catalog before packing or checking.
-      - name: Restore pinned model data
-        run: npm run bootstrap:model-data
+      # pi-ai's build copies the committed src/providers/data into dist; it does not regenerate data
+      # from the live catalog, so no post-build restore is needed.
 
       # Previews are published for main, release tags and PRs from branches of this repo only (see preview-packages.yml).
       - name: Pack preview packages
@@ -108,16 +104,13 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
-      # Same bootstrap as build-check: the packages/ai test suite imports src/providers/data, and the
-      # dashboard backend tests serve the SPA from frontend/dist; neither is in the checkout.
+      # Same bootstrap as build-check: the packages/ai test suite imports the committed
+      # src/providers/data, and the dashboard backend tests serve the SPA from the built frontend/dist.
       - name: Bootstrap components and model data
         run: npm run bootstrap
 
       - name: Build
         run: npm run build
-
-      - name: Restore pinned model data
-        run: npm run bootstrap:model-data
 
       - name: Build the pi-env daemon
         if: matrix.name == 'other'
