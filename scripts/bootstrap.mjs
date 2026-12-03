@@ -243,8 +243,9 @@ function ensureDashboardFrontend(force) {
  * every dependency inlined except `node-pty`) plus the node-pty binding. An installed release copies
  * it as `dashboard/`, so without it `scripts/release/install.mjs` refuses to install (`no built
  * output`) and `scripts/release/selfhost.test.mjs` has nothing to start. It is also the only build
- * product that needs the root `esbuild` and the SDK's self-contained `dist/bundle/index.js`, both of
- * which exist by the time this step runs (root install, then `npm run build`).
+ * product that needs the root `esbuild`, provided by the root install, and the SDK's self-contained
+ * `dist/bundle/index.js`, produced by `npm run build`. Bootstrap skips this step when the SDK bundle
+ * is absent; the dashboard bundle can be built after `npm run build`.
  *
  * Only built when missing: a stale bundle is the dashboard's own concern, as with the SPA bundle, and
  * rebuilding 13 MB on every bootstrap would make the idempotent path slow for no benefit.
@@ -252,8 +253,13 @@ function ensureDashboardFrontend(force) {
 function ensureDashboardSelfhost(force) {
 	const bundle = join(repoRoot, "apps", "dashboard", "dist-selfhost", "server.mjs");
 	const script = join(repoRoot, "scripts", "release", "build-dashboard.mjs");
+	const sdkBundle = join(repoRoot, "packages", "coding-agent", "dist", "bundle", "index.js");
 	if (!existsSync(script)) {
 		log("dashboard-selfhost: no build script, skipping the bundle");
+		return;
+	}
+	if (!existsSync(sdkBundle)) {
+		log("dashboard-selfhost: coding-agent bundle absent, skipping (run npm run build first)");
 		return;
 	}
 	if (!force && existsSync(bundle)) {
