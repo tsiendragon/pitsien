@@ -112,7 +112,7 @@ describe('LiveSessionsList activity line', () => {
     await waitFor(() => expect(rowActivity(failed.container).textContent).toBe('最近活动：暂无'))
   })
 
-  it('renders the label, waiting count and relative age with sorted double-encoded ids', async () => {
+  it('renders the label, waiting count and relative age without filtering activity by ids', async () => {
     const fetchMock = mockFetch({
       'session/pid a': activity({
         at: NOW - 45_000,
@@ -127,7 +127,7 @@ describe('LiveSessionsList activity line', () => {
       .toBe('最近活动：子代理运行中 ×2（等 2 个子代理） · 45 秒前'))
     const activityUrl = fetchMock.mock.calls.map(call => String(call[0]))
       .find(url => url.startsWith('/api/live-sessions/activity'))
-    expect(activityUrl).toBe('/api/live-sessions/activity?sessions=session%252Fpid%2520a')
+    expect(activityUrl).toBe('/api/live-sessions/activity')
   })
 
   it('shows the possible-stuck hint returned by the pure formatter', async () => {

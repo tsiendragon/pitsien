@@ -80,11 +80,9 @@ export const liveSessionApi = {
       : '/api/usage/cache-hit',
     { credentials: 'same-origin' },
   ).then(json<CacheHitStats>),
-  /** Latest observable activity; session ids use the same double encoding as cacheHit. */
-  activity: (sessionIds: string[] = []) => fetch(
-    sessionIds.length > 0
-      ? `/api/live-sessions/activity?sessions=${sessionIds.map(id => encodeURIComponent(encodeURIComponent(id))).join(',')}`
-      : '/api/live-sessions/activity',
+  /** Latest observable activity for every live session; the server always returns all of them. */
+  activity: () => fetch(
+    '/api/live-sessions/activity',
     { credentials: 'same-origin' },
   ).then(json<{ at: number; sessions: Record<string, LiveSessionActivity> }>),
   listMeta: () => fetch('/api/live-session-meta', { credentials: 'same-origin' })

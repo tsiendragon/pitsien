@@ -113,6 +113,18 @@ describe('live session activity', () => {
     })
   })
 
+  it('uses an honest idle subagent record when a newer heartbeat is not busy', () => {
+    const now = Date.now()
+    const file = writeRows('idle-heartbeat', [toolCall(now - 5000, 'python3 verify.py')])
+    writeLedger([
+      { workId: 'work-idle', sessionId: 'session-idle', status: 'running' },
+      { event: 'heartbeat', workId: 'work-idle', at: now - 1000, busy: false },
+    ])
+    expect(collectLiveSessionActivity([{ sessionId: 'session-idle', sessionFile: file }], { ledgerDir })['session-idle']).toEqual({
+      at: now - 1000, kind: 'subagent', label: '子代理已空闲', waitingOn: 1, busy: false,
+    })
+  })
+
   it('keeps transcript activity when a heartbeat is older, but still reports waitingOn', () => {
     const now = Date.now()
     const file = writeRows('waiting', [toolResult(now - 5000)])

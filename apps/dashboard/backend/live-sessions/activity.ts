@@ -390,15 +390,13 @@ export function collectLiveSessionActivity(
               waitingOn,
               busy: true,
             }
-          : activity
-            ? { ...activity, at: newestHeartbeat.at, waitingOn, busy: false }
-            : {
-                at: newestHeartbeat.at,
-                kind: 'subagent',
-                label: '子代理已空闲',
-                waitingOn,
-                busy: false,
-              }
+          : {
+              at: newestHeartbeat.at,
+              kind: 'subagent',
+              label: '子代理已空闲',
+              waitingOn,
+              busy: false,
+            }
       } else if (activity) {
         activity = { ...activity, waitingOn, busy: false }
       }
