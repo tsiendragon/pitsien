@@ -209,6 +209,10 @@ class LiveSessionClient(
     suspend fun machineLoad(): MachineLoad = pidashJson.decodeFromJsonElement(
         MachineLoad.serializer(), get("/api/system/load"))
 
+    /** Server-sampled host NIC throughput; null rates mean the measurement is unavailable. */
+    suspend fun machineNet(): MachineNet = pidashJson.decodeFromJsonElement(
+        MachineNet.serializer(), get("/api/system/net"))
+
     /** Providers/models from pi's models.json, with secrets omitted by the server. */
     suspend fun modelProviders(): List<ModelProvider> = withContext(Dispatchers.IO) {
         val response = get("/api/model-config/providers")

@@ -520,6 +520,52 @@ class LiveSessionClientTest {
         assertEquals(8, failed?.load?.cpuCount)
     }
 
+    @Test fun machineNetParsesTheContractAndKeepsTheLastReadingOnFailure() = runBlocking {
+        val repo = repository()
+        handler = { reply(it, """{"rxBytesPerSec":null,"txBytesPerSec":null}""") }
+        val partial = client.machineNet()
+        assertEquals(0L, partial.sampledAt)
+        assertEquals(0, partial.sampleMs)
+        assertNull(partial.rxBytesPerSec)
+        assertNull(partial.txBytesPerSec)
+        assertNull(partial.rxTotalBytes)
+        assertNull(partial.txTotalBytes)
+
+        handler = { reply(it, """{"sampledAt":1730000000000,"sampleMs":500,"rxBytesPerSec":12345.6,"txBytesPerSec":6789.0,"rxTotalBytes":123456789,"txTotalBytes":9876543}""") }
+        calls.clear()
+        repo.refreshMachineNets()
+        val loaded = repo.machineNets.value[backend.id]
+        assertNotNull(loaded)
+        assertEquals(1730000000000L, loaded?.net?.sampledAt)
+        assertEquals(500, loaded?.net?.sampleMs)
+        assertEquals(12345.6, loaded?.net?.rxBytesPerSec ?: -1.0, 0.0)
+        assertEquals(6789.0, loaded?.net?.txBytesPerSec ?: -1.0, 0.0)
+        assertEquals(123456789L, loaded?.net?.rxTotalBytes)
+        assertEquals(9876543L, loaded?.net?.txTotalBytes)
+        assertNull(loaded?.error)
+        assertEquals(listOf("/api/system/net"), calls.map { it.path })
+        assertEquals(listOf("GET"), calls.map { it.method })
+        assertTrue(repo.leases.value.isEmpty())
+
+        handler = { reply(it, """{"error":"net_load_unavailable","message":"无法读取网卡流量"}""", 500) }
+        repo.refreshMachineNets()
+        val failed = repo.machineNets.value[backend.id]
+        assertNotNull(failed?.net)
+        assertNotNull(failed?.error)
+        assertEquals(123456789L, failed?.net?.rxTotalBytes)
+    }
+
+    @Test fun machineNetDecodesExplicitlyNullTotals() = runBlocking {
+        handler = { reply(it, """{"sampledAt":1730000000000,"sampleMs":500,"rxBytesPerSec":null,"txBytesPerSec":null,"rxTotalBytes":null,"txTotalBytes":null}""") }
+        val unsupported = client.machineNet()
+        assertEquals(1730000000000L, unsupported.sampledAt)
+        assertEquals(500, unsupported.sampleMs)
+        assertNull(unsupported.rxBytesPerSec)
+        assertNull(unsupported.txBytesPerSec)
+        assertNull(unsupported.rxTotalBytes)
+        assertNull(unsupported.txTotalBytes)
+    }
+
     @Test fun modelAndThinkingSwitchesAreSharedEvenWhenAnotherClientHoldsControl() = runBlocking {
         val repo = repository()
         val key = SessionKey(backend.id, process)

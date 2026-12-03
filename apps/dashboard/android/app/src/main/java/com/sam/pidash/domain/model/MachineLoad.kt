@@ -51,3 +51,22 @@ data class MachineLoadState(
     val loading: Boolean = false,
     val error: String? = null,
 )
+
+/** Host NIC counters and server-computed rates from `/api/system/net`. */
+@Serializable
+data class MachineNet(
+    val sampledAt: Long = 0,
+    val sampleMs: Int = 0,
+    val rxBytesPerSec: Double? = null,
+    val txBytesPerSec: Double? = null,
+    /** Null on unsupported platforms; absent legacy fields retain this default. */
+    val rxTotalBytes: Long? = null,
+    val txTotalBytes: Long? = null,
+)
+
+/** Null rates are unavailable measurements, not zero throughput. */
+data class MachineNetState(
+    val net: MachineNet? = null,
+    val loading: Boolean = false,
+    val error: String? = null,
+)
