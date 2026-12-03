@@ -10,6 +10,7 @@
 | [dashboard.md](dashboard.md) | ③ pi-dashboard Web 服务（端口、环境变量、远程访问） |
 | [cloudflare-mobile-gateway.md](cloudflare-mobile-gateway.md) | 多机器移动端接入的公开实施状态（**尚未可公网部署**） |
 | [standalone-install.md](standalone-install.md) | 手动逐步安装版（前置、逐条命令、systemd、排障、卸载） |
+| [install-from-source.md](install-from-source.md) | 从源码自建安装（**不需要任何发布物**，版本化布局、原子切换、回滚） |
 | [stack-update.md](stack-update.md) | 多机更新规范（每机自选扩展/版本，`scripts/stack-update.sh`） |
 | [config.md](config.md) | 配置总览（四层地图、每个 config 谁读、怎么改） |
 | [custom-gateway.md](custom-gateway.md) | 大模型网关：申请密钥、Pi / Codex / Claude Code 配置与 API 调用 |

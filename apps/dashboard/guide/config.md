@@ -148,6 +148,7 @@ dashboard 不是自己跑 agent，而是为每个会话 slot 起一个 `pi --mod
 | `PI_DASH_LIVE_START_TIMEOUT_MS` | live session 启动超时 | 内置默认 |
 | `PI_DASH_BRIDGE_SOCKET` / `PI_DASH_BRIDGE_TOKEN` | 与 live session 桥接 | 无 |
 | `PI_DASH_TRANSPORT` | 传输方式 | 内置默认 |
+| `PI_TMUX_SCOPE` | tmux server 是否运行在独立的 systemd scope（`tmux-pi-live.scope`）里，使重启 dashboard 不终止已开的 pi session。未设/`auto` 优先用 scope，`1` 要求必须成功否则报错，`0` 显式走旧的同 cgroup 路径 | `auto` |
 | `PI_TRACE_DIR` | `trajectory-recorder` trace 落点 | `<agent dir>/pi-traces`（可移植） |
 | `PI_TIMING_DIR` | `trajectory-recorder` 计时账本 | `<agent dir>/pi-timing`（可移植） |
 | `PI_OBSERVATION_DIR` | `observation-pack` 大结果归档 | `<agent dir>/archiv`（可移植） |
