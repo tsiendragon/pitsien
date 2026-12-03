@@ -67,6 +67,73 @@ class SettingsPrefsTest {
         }
     }
 
+    @Test fun cacheLimitsDefaultsWhenKeysAreMissing() {
+        val prefs = SettingsPrefs(context)
+        assertEquals(512, prefs.cacheMaxSessions.value)
+        assertEquals(512, prefs.cacheTotalMb.value)
+        assertEquals(64, prefs.cacheSessionMb.value)
+        val limits = prefs.cacheLimits.value
+        assertEquals(512, limits.maxEntries)
+        assertEquals(512L * 1024 * 1024, limits.maxTotalBytes)
+        assertEquals(64 * 1024 * 1024, limits.maxEntryBytes)
+    }
+
+    @Test fun cacheLimitsSettersRoundTrip() {
+        val prefs = SettingsPrefs(context)
+        prefs.setCacheMaxSessions(256)
+        prefs.setCacheTotalMb(128)
+        prefs.setCacheSessionMb(32)
+        assertEquals(256, prefs.cacheMaxSessions.value)
+        assertEquals(128, prefs.cacheTotalMb.value)
+        assertEquals(32, prefs.cacheSessionMb.value)
+        val limits = prefs.cacheLimits.value
+        assertEquals(256, limits.maxEntries)
+        assertEquals(128L * 1024 * 1024, limits.maxTotalBytes)
+        assertEquals(32 * 1024 * 1024, limits.maxEntryBytes)
+    }
+
+    @Test fun cacheLimitsOutOfRangeValuesAreClamped() {
+        val prefs = SettingsPrefs(context)
+        prefs.setCacheTotalMb(1)
+        assertEquals(32, prefs.cacheTotalMb.value)
+        prefs.setCacheTotalMb(999999)
+        assertEquals(8192, prefs.cacheTotalMb.value)
+        prefs.setCacheMaxSessions(0)
+        assertEquals(16, prefs.cacheMaxSessions.value)
+        prefs.setCacheMaxSessions(99999)
+        assertEquals(4096, prefs.cacheMaxSessions.value)
+        prefs.setCacheSessionMb(0)
+        assertEquals(4, prefs.cacheSessionMb.value)
+        prefs.setCacheSessionMb(99999)
+        assertEquals(1024, prefs.cacheSessionMb.value)
+    }
+
+    @Test fun sessionCapIsClampedToTotalCap() {
+        val prefs = SettingsPrefs(context)
+        prefs.setCacheTotalMb(64)
+        prefs.setCacheSessionMb(128)
+        // sessionMb setter clamps to 4..1024, but cacheLimits clamps to totalMb
+        assertEquals(128, prefs.cacheSessionMb.value)
+        val limits = prefs.cacheLimits.value
+        assertEquals(64 * 1024 * 1024, limits.maxEntryBytes)
+    }
+
+    @Test fun cacheLimitsPersistAcrossInstances() {
+        SettingsPrefs(context).apply {
+            setCacheMaxSessions(1024)
+            setCacheTotalMb(256)
+            setCacheSessionMb(16)
+        }
+        val reopened = SettingsPrefs(context)
+        assertEquals(1024, reopened.cacheMaxSessions.value)
+        assertEquals(256, reopened.cacheTotalMb.value)
+        assertEquals(16, reopened.cacheSessionMb.value)
+        val limits = reopened.cacheLimits.value
+        assertEquals(1024, limits.maxEntries)
+        assertEquals(256L * 1024 * 1024, limits.maxTotalBytes)
+        assertEquals(16 * 1024 * 1024, limits.maxEntryBytes)
+    }
+
     @Test fun unknownStoredValuesFallBackToDefaults() {
         context.getSharedPreferences("pidash.settings", Context.MODE_PRIVATE).edit()
             .putString("code_scale", "huge").commit()

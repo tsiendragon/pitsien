@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 
-private val Context.configStore: DataStore<Preferences> by preferencesDataStore(name = "pidash_config")
+internal val Context.configStore: DataStore<Preferences> by preferencesDataStore(name = "pidash_config")
 
 /** Persists the list of backends (servers) as a JSON blob in DataStore. */
 class BackendStore(private val context: Context) {

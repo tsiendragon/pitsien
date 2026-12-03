@@ -18,6 +18,7 @@ import * as piEnv from '../pi-env.js'
 import * as memoryStore from '../memory-store.js'
 import * as memoryDrafts from '../memory-drafts.js'
 import { readMachineLoad } from '../machine-load.js'
+import { readMachineNet } from '../machine-net.js'
 import { createDashboardRestartControl } from '../dashboard-restart.js'
 
 const execAsync = promisify(exec)
@@ -68,6 +69,15 @@ export function registerSystemRoutes(deps: RouteDeps, auth?: LiveSessionBrowserA
       res.json(await readMachineLoad())
     } catch {
       res.status(500).json({ error: 'machine_load_unavailable', message: '无法读取机器负载' })
+    }
+  })
+
+  app.get('/api/system/net', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store')
+    try {
+      res.json(await readMachineNet())
+    } catch {
+      res.status(500).json({ error: 'net_load_unavailable', message: '无法读取网卡流量' })
     }
   })
 

@@ -4,24 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WholeMessageTextTest {
-    private fun item(text: String = "", role: String = "assistant", thinking: String? = null) =
-        LiveTimelineItem("id", role, text, thinking = thinking)
+    private fun item(text: String = "", role: String = "assistant", thinkingCount: Int = 0) =
+        LiveTimelineItem("id", role, text, thinkingCount = thinkingCount)
 
     @Test fun plainBodyRemainsExactIncludingWhitespaceAndMarkdown() {
         val raw = "  **正文**\n\t尾部  "
         assertEquals(raw, wholeMessageText(item(raw)))
     }
-    @Test fun thinkingAndBodyPreserveEveryCharacter() {
-        assertEquals("【思考】\n  思考\n思考  \n\n【正文】\n 正文  ",
-            wholeMessageText(item(" 正文  ", thinking = "  思考\n思考  ")))
+    @Test fun thinkingCountsAreNotExportedAsProse() {
+        assertEquals(" 正文  ", wholeMessageText(item(" 正文  ", thinkingCount = 2)))
     }
-    @Test fun activityPreservesChronologyRepeatedThinkingAndAllReplies() {
-        val items = listOf(item("请求", "user"), item(thinking = "重复"),
-            item("中间回复"), item(thinking = "重复"),
+    @Test fun activityPreservesChronologyAndAllRepliesWithoutThinking() {
+        val items = listOf(item("请求", "user"), item(thinkingCount = 1),
+            item("中间回复"), item(thinkingCount = 1),
             item("  输出\n尾行 ", "tool").copy(toolName = "bash", toolArgs = "{\"command\":\"pwd\"}"),
             item("最终回复"))
-        assertEquals("【用户请求】\n请求\n\n【助手消息】\n【思考】\n重复\n\n" +
-            "【助手消息】\n中间回复\n\n【助手消息】\n【思考】\n重复\n\n" +
+        assertEquals("【用户请求】\n请求\n\n【助手消息】\n中间回复\n\n" +
             "【工具：bash】\n\n状态：done\n\n【参数】\n{\"command\":\"pwd\"}\n\n【输出】\n  输出\n尾行 \n\n" +
             "【助手消息】\n最终回复", wholeActivityText(items))
     }
@@ -37,7 +35,7 @@ class WholeMessageTextTest {
     }
     @Test fun emptyEntriesDoNotProduceEmptyRoleHeadings() {
         assertEquals("", wholeActivityText(emptyList()))
-        assertEquals("", wholeActivityText(listOf(item(), item(thinking = ""))))
+        assertEquals("", wholeActivityText(listOf(item(), item(thinkingCount = 1))))
     }
     @Test fun failedAndRunningToolsNeverBecomeSuccessful() {
         val failed = wholeMessageText(item("原始错误", "tool").copy(toolName = "bash", isError = true))

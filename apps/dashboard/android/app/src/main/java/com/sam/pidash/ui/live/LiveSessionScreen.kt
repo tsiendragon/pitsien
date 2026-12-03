@@ -1886,7 +1886,6 @@ fun LiveSessionScreen(
     @Composable
     internal fun LiveTimelineCard(item: LiveTimelineItem, enabled: Boolean, onFork: (String) -> Unit) {
         val tool = item.toolName != null || item.role == "tool" || item.role == "toolResult"
-        var showThinking by remember(item.id) { mutableStateOf(false) }
         val background = when {
             item.isError -> MaterialTheme.colorScheme.errorContainer
             item.role == "user" -> MaterialTheme.colorScheme.primaryContainer
@@ -1895,12 +1894,8 @@ fun LiveSessionScreen(
         }
         Column(Modifier.fillMaxWidth().background(background, MaterialTheme.shapes.medium).padding(12.dp)) {
             Text("${item.role}${item.toolName?.let { " · $it" } ?: ""}${if (item.isError) " · 错误" else ""}", style = PiType.action)
-            item.thinking?.takeIf { it.isNotBlank() }?.let { thinking ->
-                TextButton(onClick = { showThinking = !showThinking }) { Text(if (showThinking) "收起思考" else "查看思考") }
-                if (showThinking) SelectionContainer { Text(thinking, style = PiType.subhead) }
-            }
             SelectionContainer {
-                Text(item.text.ifBlank { if (item.thinking.isNullOrBlank()) "（等待内容…）" else "（思考中）" },
+                Text(item.text.ifBlank { if (item.thinkingCount > 0) "🤔" else "（等待内容…）" },
                     style = if (tool) PiType.subhead.copy(
                         fontFamily = PiType.codeFamily,
                         fontFeatureSettings = PiType.codeFeatureSettings,

@@ -1,9 +1,14 @@
 package com.sam.pidash.data.repo
 
 import com.sam.pidash.data.local.BackendStore
+import com.sam.pidash.data.local.LastSession
+import com.sam.pidash.data.local.LastSessionStore
 import com.sam.pidash.data.local.LiveCookieStore
 import com.sam.pidash.data.local.LiveDetailCache
+import com.sam.pidash.data.local.NoLastSessionStore
 import com.sam.pidash.data.local.NoLiveDetailCache
+import com.sam.pidash.data.local.NoSessionListCache
+import com.sam.pidash.data.local.SessionListCache
 import com.sam.pidash.core.nowMillis
 import com.sam.pidash.data.remote.DashboardClient
 import com.sam.pidash.data.remote.WsFrame
@@ -37,15 +42,23 @@ class PiDashRepository(
     private val scope: CoroutineScope,
     liveCookies: LiveCookieStore,
     liveDetailCache: LiveDetailCache = NoLiveDetailCache,
+    sessionListCache: SessionListCache = NoSessionListCache,
+    lastSessionStore: LastSessionStore = NoLastSessionStore,
     /** Offline transcripts can be switched off in Settings; the cache stays on disk until cleared. */
     cacheEnabled: () -> Boolean = { true },
+    prefetchPolicy: () -> PrefetchPolicy = { PrefetchPolicy(false, false, false) },
 ) {
     private val clients = mutableMapOf<String, DashboardClient>()
     private val clientJobs = mutableMapOf<String, Job>()
 
     private val _backends = MutableStateFlow<List<Backend>>(emptyList())
     val backends: StateFlow<List<Backend>> = _backends
-    val live = LivePiRepository(backends, scope, liveCookies, liveDetailCache, cacheEnabled)
+    val live = LivePiRepository(
+        backends = backends, scope = scope, cookies = liveCookies, detailCache = liveDetailCache,
+        sessionListCache = sessionListCache, lastSessionStore = lastSessionStore,
+        cacheEnabled = cacheEnabled, prefetchPolicy = prefetchPolicy,
+    )
+    val lastSession: StateFlow<LastSession?> = live.lastSession
 
     private val _slotsByBackend = MutableStateFlow<Map<String, List<ChatSlot>>>(emptyMap())
     private val _connection = MutableStateFlow<Map<String, ConnectionState>>(emptyMap())

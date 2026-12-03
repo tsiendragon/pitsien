@@ -46,6 +46,38 @@ class SettingsPrefs(context: Context) {
     private val _cacheEnabled = MutableStateFlow(prefs.getBoolean(KEY_CACHE_ENABLED, true))
     val cacheEnabled: StateFlow<Boolean> = _cacheEnabled.asStateFlow()
 
+    private val _detailPrefetch = MutableStateFlow(prefs.getBoolean(KEY_DETAIL_PREFETCH, true))
+    val detailPrefetch: StateFlow<Boolean> = _detailPrefetch.asStateFlow()
+
+    private val _detailPrefetchOnMobileData = MutableStateFlow(prefs.getBoolean(KEY_DETAIL_PREFETCH_MOBILE_DATA, true))
+    val detailPrefetchOnMobileData: StateFlow<Boolean> = _detailPrefetchOnMobileData.asStateFlow()
+
+    private val _cacheMaxSessions = MutableStateFlow(
+        prefs.getInt(KEY_CACHE_MAX_SESSIONS, DEFAULT_CACHE_MAX_SESSIONS).coerceIn(16, 4096),
+    )
+    val cacheMaxSessions: StateFlow<Int> = _cacheMaxSessions.asStateFlow()
+
+    private val _cacheTotalMb = MutableStateFlow(
+        prefs.getInt(KEY_CACHE_TOTAL_MB, DEFAULT_CACHE_TOTAL_MB).coerceIn(32, 8192),
+    )
+    val cacheTotalMb: StateFlow<Int> = _cacheTotalMb.asStateFlow()
+
+    private val _cacheSessionMb = MutableStateFlow(
+        prefs.getInt(KEY_CACHE_SESSION_MB, DEFAULT_CACHE_SESSION_MB).coerceIn(4, 1024),
+    )
+    val cacheSessionMb: StateFlow<Int> = _cacheSessionMb.asStateFlow()
+
+    private val _cacheLimits = MutableStateFlow(computeCacheLimits())
+
+    /** Current cache budgets derived from the three settings; session cap never exceeds the total. */
+    val cacheLimits: StateFlow<LiveDetailCacheLimits> = _cacheLimits.asStateFlow()
+
+    private fun computeCacheLimits(): LiveDetailCacheLimits = LiveDetailCacheLimits(
+        maxEntries = _cacheMaxSessions.value,
+        maxTotalBytes = _cacheTotalMb.value.toLong() * 1024 * 1024,
+        maxEntryBytes = _cacheSessionMb.value.coerceAtMost(_cacheTotalMb.value) * 1024 * 1024,
+    )
+
     private val _voicePolish = MutableStateFlow(prefs.getBoolean(KEY_VOICE_POLISH, true))
     val voicePolish: StateFlow<Boolean> = _voicePolish.asStateFlow()
 
@@ -94,6 +126,42 @@ class SettingsPrefs(context: Context) {
         _cacheEnabled.value = value
     }
 
+    fun setDetailPrefetch(value: Boolean) {
+        if (_detailPrefetch.value == value) return
+        prefs.edit().putBoolean(KEY_DETAIL_PREFETCH, value).apply()
+        _detailPrefetch.value = value
+    }
+
+    fun setDetailPrefetchOnMobileData(value: Boolean) {
+        if (_detailPrefetchOnMobileData.value == value) return
+        prefs.edit().putBoolean(KEY_DETAIL_PREFETCH_MOBILE_DATA, value).apply()
+        _detailPrefetchOnMobileData.value = value
+    }
+
+    fun setCacheMaxSessions(value: Int) {
+        val clamped = value.coerceIn(16, 4096)
+        if (_cacheMaxSessions.value == clamped) return
+        prefs.edit().putInt(KEY_CACHE_MAX_SESSIONS, clamped).apply()
+        _cacheMaxSessions.value = clamped
+        _cacheLimits.value = computeCacheLimits()
+    }
+
+    fun setCacheTotalMb(value: Int) {
+        val clamped = value.coerceIn(32, 8192)
+        if (_cacheTotalMb.value == clamped) return
+        prefs.edit().putInt(KEY_CACHE_TOTAL_MB, clamped).apply()
+        _cacheTotalMb.value = clamped
+        _cacheLimits.value = computeCacheLimits()
+    }
+
+    fun setCacheSessionMb(value: Int) {
+        val clamped = value.coerceIn(4, 1024)
+        if (_cacheSessionMb.value == clamped) return
+        prefs.edit().putInt(KEY_CACHE_SESSION_MB, clamped).apply()
+        _cacheSessionMb.value = clamped
+        _cacheLimits.value = computeCacheLimits()
+    }
+
     fun setVoicePolish(value: Boolean) {
         if (_voicePolish.value == value) return
         prefs.edit().putBoolean(KEY_VOICE_POLISH, value).apply()
@@ -119,6 +187,14 @@ class SettingsPrefs(context: Context) {
         const val KEY_MODEL = "default_model"
         const val KEY_THINKING = "default_thinking"
         const val KEY_CACHE_ENABLED = "cache_enabled"
+        const val KEY_DETAIL_PREFETCH = "detail_prefetch"
+        const val KEY_DETAIL_PREFETCH_MOBILE_DATA = "detail_prefetch_mobile_data"
+        const val KEY_CACHE_MAX_SESSIONS = "cache_max_sessions"
+        const val KEY_CACHE_TOTAL_MB = "cache_total_mb"
+        const val KEY_CACHE_SESSION_MB = "cache_session_mb"
+        const val DEFAULT_CACHE_MAX_SESSIONS = 512
+        const val DEFAULT_CACHE_TOTAL_MB = 512
+        const val DEFAULT_CACHE_SESSION_MB = 64
         const val KEY_VOICE_POLISH = "voice_polish"
         const val KEY_VOICE_POLISH_CONTEXT = "voice_polish_context"
         const val KEY_VOICE_ASR_CONTEXT = "voice_asr_context"

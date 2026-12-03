@@ -3,13 +3,12 @@ package com.sam.pidash.domain.model
 /** Text export only: no images/base64, UI requests, session metadata, or synthetic completion text. */
 internal fun wholeMessageText(item: LiveTimelineItem): String {
     val tool = item.toolName != null || item.role == "tool" || item.role == "toolResult"
-    if (!tool && item.thinking.isNullOrEmpty() && item.images.isEmpty() && !item.isError) return item.text
+    if (!tool && item.images.isEmpty() && !item.isError) return item.text
     return buildList {
         if (tool) {
             add("【工具：${item.toolName?.takeIf { it.isNotBlank() } ?: "未知工具"}】")
             add("状态：${if (item.isError) "失败" else item.status}")
         } else if (item.isError) add("【状态：失败】")
-        item.thinking?.takeIf { it.isNotEmpty() }?.let { add("【思考】\n$it") }
         item.toolArgs?.takeIf { tool && it.isNotEmpty() }?.let { add("【参数】\n$it") }
         if (item.text.isNotEmpty()) add("【${if (tool) "输出" else "正文"}】\n${item.text}")
         if (item.images.isNotEmpty()) add("[包含 ${item.images.size} 张图片，图片本体未复制]")

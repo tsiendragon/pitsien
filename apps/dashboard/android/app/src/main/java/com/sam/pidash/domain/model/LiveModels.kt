@@ -67,7 +67,7 @@ data class LiveDetail(
     val entries: List<JsonElement> = emptyList(),
     val pendingUi: List<LiveUiRequest> = emptyList(),
     val goal: JsonElement? = null,
-    /** Server sent the compact projection; full thinking/tool detail is optional. */
+    /** Server sent the compact projection; full tool detail is optional. */
     val compact: Boolean = false,
     val replayEpoch: String? = null,
 )
@@ -255,13 +255,8 @@ data class LiveTimelineItem(
     val role: String,
     val text: String,
     val timestamp: Long = 0,
-    val thinking: String? = null,
-    /**
-     * Every thinking block in record order, including empty blocks whose provider
-     * intentionally hides the reasoning (for example encrypted GPT reasoning).
-     * An empty block still means a thinking step happened; the UI shows an icon for it.
-     */
-    val thinkingBlocks: List<String> = emptyList(),
+    /** Thinking prose is never retained; empty and visible blocks both count. */
+    val thinkingCount: Int = 0,
     val toolName: String? = null,
     val isError: Boolean = false,
     val entryId: String? = null,
@@ -274,8 +269,6 @@ data class LiveTimelineItem(
     val toolCallId: String? = null,
     /** Raw arguments of that call; rendered as one collapsed line, never as prose. */
     val toolArgs: String? = null,
-    /** Compact sync omitted this message's thinking prose; load full record on demand. */
-    val thinkingOmitted: Boolean = false,
     /** Compact sync omitted tool arguments; load full record on demand. */
     val toolArgsOmitted: Boolean = false,
     /** Compact sync omitted tool output; load full record on demand. */

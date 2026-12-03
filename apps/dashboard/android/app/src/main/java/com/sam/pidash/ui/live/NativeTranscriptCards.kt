@@ -57,13 +57,13 @@ import androidx.compose.ui.unit.dp
 import com.sam.pidash.domain.model.wholeMessageText
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.TranscriptRow
+import com.sam.pidash.domain.model.thinkingBadge
 import com.sam.pidash.ui.common.CopyTextAction
 import com.sam.pidash.ui.common.rememberCopyText
 import com.sam.pidash.ui.common.InsetSeparator
 import com.sam.pidash.ui.common.rememberAttachmentBitmap
 import com.sam.pidash.ui.common.ImageViewerDialog
 import com.sam.pidash.ui.common.Collapsible
-import com.sam.pidash.ui.common.ExpandHint
 import com.sam.pidash.ui.common.MetaAction
 import com.sam.pidash.ui.common.StatusDot
 import com.sam.pidash.ui.common.PulsingDot
@@ -141,11 +141,9 @@ internal fun NativeStepCard(
     val arguments = item.toolArgs?.takeIf { showArguments && it.isNotBlank() }?.let {
         if (it.length > 65_536) it.take(65_536) + "\n（展示已截断；可复制原文，或在 WebUI 查看）" else it
     }
-    val toolThinking = item.thinking?.takeIf { showArguments && it.isNotBlank() }
-    val thinkingText = (precedingThinking.mapNotNull { it.thinking } + listOfNotNull(toolThinking)).joinToString("\n\n")
-    val thinkingCount = precedingThinking.size + if (toolThinking != null) 1 else 0
+    val thinkingCount = precedingThinking.sumOf { it.thinkingCount } + item.thinkingCount
     val hasCopyableArgs = !item.toolArgs.isNullOrBlank()
-    val expandable = detailMode || output.isNotEmpty() || hasCopyableArgs || thinkingCount > 0 || (showArguments && item.images.isNotEmpty())
+    val expandable = detailMode || output.isNotEmpty() || hasCopyableArgs || (showArguments && item.images.isNotEmpty())
     val active = item.isError || item.status == "error" || item.status == "running"
     Column(Modifier.fillMaxWidth().animateContentSize()) {
         Row(
@@ -197,7 +195,7 @@ internal fun NativeStepCard(
                 )
             }
             if (thinkingCount > 0) Text(
-                if (thinkingCount == 1) "思考" else "$thinkingCount 段思考",
+                thinkingBadge(thinkingCount),
                 style = PiType.caption, color = scheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = Spacing.sm),
             )
@@ -223,28 +221,16 @@ internal fun NativeStepCard(
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                        CopyTextAction(wholeMessageText(item.copy(thinking =
-                            (precedingThinking.mapNotNull { it.thinking } + listOfNotNull(item.thinking))
-                                .filter { it.isNotEmpty() }.joinToString("\n\n").ifEmpty { null })), "复制整条")
-                        if (thinkingText.isNotEmpty()) CopyTextAction(thinkingText, "复制思考")
+                        CopyTextAction(wholeMessageText(item), "复制整条")
                         if (hasCopyableArgs && !item.toolArgsOmitted) CopyTextAction(item.toolArgs.orEmpty(), "复制参数")
                         if (output.isNotEmpty() && !item.toolOutputOmitted) CopyTextAction(item.text, "复制输出")
-                    }
-                    precedingThinking.forEachIndexed { index, thought ->
-                        Text(if (precedingThinking.size == 1) "执行前思考" else "执行前思考 ${index + 1}",
-                            style = PiType.caption, color = scheme.onSurfaceVariant)
-                        Text(thought.thinking.orEmpty(), style = codeTextStyle(PiType.mono), color = scheme.onSurfaceVariant)
-                    }
-                    if (toolThinking != null) {
-                        Text("思考", style = PiType.caption, color = scheme.onSurfaceVariant)
-                        Text(toolThinking, style = codeTextStyle(PiType.mono), color = scheme.onSurface)
                     }
                     if (arguments != null) {
                         Text("参数", style = PiType.caption, color = scheme.onSurfaceVariant)
                         Text(arguments, style = codeTextStyle(PiType.mono), color = scheme.onSurface)
                     }
                     if (output.isNotEmpty()) {
-                        if (arguments != null || thinkingCount > 0) Text("输出", style = PiType.caption, color = scheme.onSurfaceVariant)
+                        if (arguments != null) Text("输出", style = PiType.caption, color = scheme.onSurfaceVariant)
                         MarkdownBody(output, onOpenPath = onOpenPath, onOpenUrl = onOpenUrl, style = codeTextStyle(PiType.mono))
                     }
                     if (showArguments) TimelineImages(item, onLoadImages)
@@ -272,7 +258,6 @@ internal fun NativeMessageCard(
     val copy = rememberCopyText()
     val whole = remember(item) { wholeMessageText(item) }
     var expanded by remember(item.id) { mutableStateOf(expandedByDefault) }
-    var showThinking by remember(item.id) { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     val preview = remember(item.text, expanded) { transcriptPreview(item.text, expanded) }
     val long = preview.long
@@ -371,8 +356,7 @@ internal fun NativeMessageCard(
     }
 
     if (compactAssistant) {
-        val hasThinking = item.thinkingOmitted || !item.thinking.isNullOrBlank()
-        val thinkingText = item.thinking ?: if (item.thinkingOmitted) "思考内容按需加载；点顶部「加载完整记录」" else null
+        val hasThinking = item.thinkingCount > 0
         val hasContent = item.text.isNotBlank() || item.images.isNotEmpty() || item.isError
         var menuOpen by remember(item.id) { mutableStateOf(false) }
         Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
@@ -388,7 +372,7 @@ internal fun NativeMessageCard(
                         )
                         if (item.isError && item.text.isBlank()) Text("出错了", style = PiType.meta, color = scheme.error)
                     }
-                    if (long || hasThinking || whole.isNotEmpty()) Box {
+                    if (long || whole.isNotEmpty()) Box {
                         IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Filled.MoreVert, contentDescription = if (long && !expanded) "回复操作，可展开全文" else "回复操作", tint = scheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                         }
@@ -398,16 +382,9 @@ internal fun NativeMessageCard(
                             if (item.text.isNotBlank()) DropdownMenuItem(
                                 text = { Text("复制正文") }, onClick = { menuOpen = false; copy(item.text) },
                             )
-                            if (hasThinking && !item.thinkingOmitted) DropdownMenuItem(
-                                text = { Text("复制思考") }, onClick = { menuOpen = false; copy(item.thinking.orEmpty()) },
-                            )
                             if (long) DropdownMenuItem(
                                 text = { Text(if (expanded) "收起" else "展开全部（${preview.lineCount} 行）") },
                                 onClick = { menuOpen = false; expanded = !expanded },
-                            )
-                            if (hasThinking) DropdownMenuItem(
-                                text = { Text(if (showThinking) "收起思考" else "查看思考") },
-                                onClick = { menuOpen = false; showThinking = !showThinking },
                             )
                             if (onQuote != null && item.text.isNotBlank()) DropdownMenuItem(
                                 text = { Text("引用") }, enabled = enabled,
@@ -421,33 +398,8 @@ internal fun NativeMessageCard(
                     }
                 }
             } else if (hasThinking) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(Radii.chip)
-                        .clickable { showThinking = !showThinking }.padding(horizontal = Spacing.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(if (showThinking) "收起思考" else "思考", style = PiType.caption, color = scheme.onSurfaceVariant)
-                    Text(
-                        (thinkingText ?: "").lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(160).orEmpty(),
-                        modifier = Modifier.weight(1f).padding(horizontal = Spacing.sm), style = PiType.footnote,
-                        color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(if (showThinking) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                        contentDescription = null, modifier = Modifier.size(16.dp), tint = scheme.onSurfaceVariant)
-                }
+                Text(thinkingBadge(item.thinkingCount), style = PiType.footnote, color = scheme.onSurfaceVariant)
             }
-            Collapsible(visible = showThinking && thinkingText != null) { thinkingText?.let {
-                SelectionContainer {
-                    Column {
-                        Text(it, style = PiType.monoMicro, color = scheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = Spacing.sm))
-                        if (!item.thinkingOmitted) FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                            if (!hasContent) CopyTextAction(whole, "复制整条消息")
-                            CopyTextAction(it, "复制思考")
-                        }
-                    }
-                }
-            } }
         }
         return
     }
@@ -466,25 +418,12 @@ internal fun NativeMessageCard(
         if (item.isError && item.text.isBlank()) Text("出错了", style = PiType.meta, color = scheme.error)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             if (whole.isNotEmpty()) CopyTextAction(whole, "复制整条消息")
-            if (item.thinkingOmitted || !item.thinking.isNullOrBlank()) {
-                MetaAction(if (showThinking) "收起思考" else "思考", { showThinking = !showThinking })
-            }
             if (item.text.isNotBlank()) {
                 CopyTextAction(item.text, "复制正文")
                 if (onQuote != null) MetaAction("引用", { onQuote(item) }, enabled)
                 if (onAnnotate != null) MetaAction("批注", { onAnnotate(item) }, enabled)
             }
         }
-        val thinkingText = item.thinking ?: if (item.thinkingOmitted) "思考内容按需加载；点顶部「加载完整记录」" else null
-        Collapsible(visible = showThinking && thinkingText != null) { thinkingText?.let {
-            SelectionContainer {
-                Column {
-                    Text(it, style = PiType.monoMicro, color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = Spacing.sm))
-                    if (!item.thinkingOmitted) CopyTextAction(it, "复制思考")
-                }
-            }
-        } }
     }
 }
 

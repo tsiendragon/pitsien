@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import com.sam.pidash.data.repo.PiDashRepository
 import com.sam.pidash.domain.model.ConnectionState
 import com.sam.pidash.domain.model.MachineLoadState
+import com.sam.pidash.domain.model.MachineNetState
 import com.sam.pidash.ui.common.CompactHeaderAction
 import com.sam.pidash.ui.common.CompactPageHeader
 import com.sam.pidash.ui.common.PrimaryCreateAction
@@ -42,6 +43,7 @@ fun MachinesScreen(repo: PiDashRepository, onOpen: (String) -> Unit, onSettings:
     val sessions by repo.live.sessions.collectAsState()
     val states by repo.live.backendStates.collectAsState()
     val loads by repo.live.machineLoads.collectAsState()
+    val nets by repo.live.machineNets.collectAsState()
     val chat by repo.connection.collectAsState()
     val scope = rememberCoroutineScope()
     // Keep the host metrics current while the list is on screen. One cheap sample
@@ -50,6 +52,13 @@ fun MachinesScreen(repo: PiDashRepository, onOpen: (String) -> Unit, onSettings:
         while (isActive) {
             repo.live.refreshMachineLoads()
             delay(20_000)
+        }
+    }
+    // NIC rates use a separate cheap endpoint and disappear with this screen.
+    LaunchedEffect(backends.map { it.id }) {
+        while (isActive) {
+            repo.live.refreshMachineNets()
+            delay(2_000)
         }
     }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -119,6 +128,7 @@ fun MachinesScreen(repo: PiDashRepository, onOpen: (String) -> Unit, onSettings:
                             maxLines = 2,
                         )
                         MachineLoadSummary(loads[backend.id])
+                        MachineNetSummary(nets[backend.id])
                         TextButton(
                             onClick = { restartTargetId = backend.id; restartError = null },
                             enabled = restartingBackendId == null,
@@ -133,7 +143,11 @@ fun MachinesScreen(repo: PiDashRepository, onOpen: (String) -> Unit, onSettings:
                                 "进入此 Dashboard 后用网页的一次性配对码配对。",
                                 maxLines = 2,
                             )
-                            state?.message != null -> MetaText(state.message!!, tint = MaterialTheme.colorScheme.error, maxLines = 2)
+                            state?.message != null -> MetaText(
+                                state.message + if (main.isNotEmpty()) "；会话列表为离线缓存" else "",
+                                tint = MaterialTheme.colorScheme.error,
+                                maxLines = 2,
+                            )
                             !live -> MetaText("尚未取得已授权 Live 列表，不等于没有会话。", maxLines = 2)
                         }
                     }
@@ -303,6 +317,41 @@ internal fun MachineLoadSummary(state: MachineLoadState?) {
     }
 }
 
+@Composable
+internal fun MachineNetSummary(state: MachineNetState?) {
+    val net = state?.net
+    if (net == null) {
+        if (state?.error != null) {
+            MetaText("网卡流量不可用", tint = MaterialTheme.colorScheme.error, maxLines = 1)
+        } else {
+            MetaText("正在读取网卡流量…", maxLines = 1)
+        }
+        return
+    }
+    val rx = net.rxBytesPerSec
+    val tx = net.txBytesPerSec
+    if (rx == null || tx == null || !rx.isFinite() || !tx.isFinite() || rx < 0.0 || tx < 0.0) {
+        MetaText("网卡流量不可用", tint = MaterialTheme.colorScheme.error, maxLines = 1)
+        return
+    }
+    val hot = MaterialTheme.colorScheme.error
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
+        if (rx == 0.0 && tx == 0.0) {
+            MetaText("静默", maxLines = 1)
+        } else {
+            val busy = rx >= NETWORK_HOT_BYTES_PER_SEC || tx >= NETWORK_HOT_BYTES_PER_SEC
+            MetaText(
+                "↓ ${formatNetworkRate(rx)} · ↑ ${formatNetworkRate(tx)}",
+                tint = if (busy) hot else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        if (state.error != null) {
+            MetaText("网卡刷新失败，仍是上次读数", tint = hot, maxLines = 1)
+        }
+    }
+}
+
 private data class LoadMetric(
     val label: String,
     val value: String,
@@ -358,6 +407,15 @@ private fun formatLoad(value: Double): String =
 
 private fun formatGb(bytes: Long): String =
     String.format(Locale.US, "%.1f", bytes / 1073741824.0)
+
+// Sustained 10 MB/s is abnormal for session traffic; normal steady state is KB/s.
+private const val NETWORK_HOT_BYTES_PER_SEC = 10.0 * 1024.0 * 1024.0
+
+private fun formatNetworkRate(bytesPerSec: Double): String = when {
+    bytesPerSec >= 1024.0 * 1024.0 -> String.format(Locale.US, "%.1f MB/s", bytesPerSec / (1024.0 * 1024.0))
+    bytesPerSec >= 1024.0 -> String.format(Locale.US, "%.1f KB/s", bytesPerSec / 1024.0)
+    else -> String.format(Locale.US, "%.0f B/s", bytesPerSec)
+}
 
 /** Keep the unit with the number when a large font wraps a narrow meter. */
 private fun formatCapacity(used: Long, total: Long): String =

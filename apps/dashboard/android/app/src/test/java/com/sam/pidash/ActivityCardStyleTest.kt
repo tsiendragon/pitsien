@@ -38,8 +38,8 @@ import org.robolectric.annotation.GraphicsMode
 class ActivityCardStyleTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun msg(id: String, text: String = "", role: String = "assistant", thinking: String? = null) =
-        LiveTimelineItem(id, role, text, thinking = thinking)
+    private fun msg(id: String, text: String = "", role: String = "assistant", thinkingCount: Int = 0) =
+        LiveTimelineItem(id, role, text, thinkingCount = thinkingCount)
     private fun step(id: String, tool: String, args: String, output: String, error: Boolean = false, status: String = "done") =
         LiveTimelineItem(id, "tool", output, toolName = tool, toolCallId = "call-$id", toolArgs = args,
             isError = error, status = status)
@@ -48,12 +48,12 @@ class ActivityCardStyleTest {
         "turn", "本轮", "done",
         listOf(
             msg("u", "继续", "user"),
-            msg("t1", thinking = "先读扩展源码，确认 sudo 参数结构。"),
+            msg("t1", thinkingCount = 1),
             step("s1", "read", """{"path":"/workspace/project/src/sudo.ts"}""", "读取完成。"),
             step("s2", "bash", """{"command":"rg -n sudo_exec src"}""", "src/sudo.ts:41"),
-            msg("t2", thinking = "再确认测试基线与失败原因。"),
+            msg("t2", thinkingCount = 1),
             step("s3", "bash", """{"command":"npm test"}""", "1 failed", error = true),
-            msg("a", "本轮在隔离副本中完成并验证了四组候选，主 frontend 750 项基线保持一致。", thinking = "汇总结果。"),
+            msg("a", "本轮在隔离副本中完成并验证了四组候选，主 frontend 750 项基线保持一致。", thinkingCount = 1),
         ),
     )
 
@@ -75,13 +75,13 @@ class ActivityCardStyleTest {
     @Test fun traceHeadersShareOneShapeAndFailureIsAPill() {
         fixture()
         compose.onNodeWithText("执行步骤").assertExists()
-        compose.onNodeWithText("思考过程").assertExists()
-        compose.onNodeWithText("3 步").assertExists()
+        compose.onNodeWithText("思考过程").assertDoesNotExist()
+        compose.onNodeWithText("3 步 · 🤔🤔🤔").assertExists()
         compose.onNodeWithText("1 步失败").assertExists()
         compose.onNodeWithText("全部完成").assertDoesNotExist()
         // Both headers start folded; the counts and failure pill still summarize the hidden steps.
         compose.onNodeWithText("收起").assertDoesNotExist()
-        compose.onAllNodesWithText("展开").assertCountEquals(2)
+        compose.onAllNodesWithText("展开").assertCountEquals(1)
     }
     @Test fun stepsStartCollapsedAndExpandOnDemand() {
         fixture()
@@ -136,12 +136,11 @@ class ActivityCardStyleTest {
         compose.onNodeWithTag("activity-steps-window").assertHeightIsEqualTo(480.dp)
     }
 
-    @Test fun aThinkingLineOpensFullThinkingDialog() {
+    @Test fun thinkingBadgeHasNoExpandableThinkingContent() {
         fixture()
-        compose.onNodeWithText("思考过程").performClick()
-        compose.onAllNodesWithText("先读扩展源码，确认 sudo 参数结构。")[0].performClick()
-        compose.onNodeWithText("思考详情").assertExists()
-        compose.onAllNodesWithText("先读扩展源码，确认 sudo 参数结构。").assertCountEquals(2)
+        compose.onNodeWithText("🤔🤔🤔", substring = true).assertExists()
+        compose.onNodeWithText("思考过程").assertDoesNotExist()
+        compose.onNodeWithText("复制思考").assertDoesNotExist()
     }
 
     @Test fun hiddenThinkingRendersOneEmojiPerBlock() {
@@ -149,13 +148,14 @@ class ActivityCardStyleTest {
             "hidden", "本轮", "done",
             listOf(
                 msg("u", "继续", "user"),
-                msg("t", "").copy(thinkingBlocks = listOf("", "")),
+                msg("t", "", thinkingCount = 2),
+                step("s", "bash", "{}", "done"),
                 msg("a", "完成"),
             ),
         )
         fixture(activity = hidden)
-        compose.onNodeWithText("思考过程").performClick()
-        compose.onAllNodesWithText("🤔").assertCountEquals(2)
+        compose.onNodeWithText("🤔🤔", substring = true).assertExists()
+        compose.onNodeWithText("思考过程").assertDoesNotExist()
     }
     @Test fun expandedStepsScreenshot() {
         fixture()
@@ -175,9 +175,8 @@ class ActivityCardStyleTest {
         compose.onRoot().captureRoboImage("src/test/screenshots/activity-card-long-steps.png")
     }
 
-    @Test fun thinkingWindowScreenshot() {
+    @Test fun thinkingBadgeScreenshot() {
         fixture()
-        compose.onNodeWithText("思考过程").performClick()
         compose.onRoot().captureRoboImage("src/test/screenshots/activity-card-thinking.png")
     }
 
@@ -186,12 +185,12 @@ class ActivityCardStyleTest {
             "hidden", "本轮", "done",
             listOf(
                 msg("u", "继续", "user"),
-                msg("t", "").copy(thinkingBlocks = listOf("", "")),
+                msg("t", "", thinkingCount = 2),
+                step("s", "bash", "{}", "done"),
                 msg("a", "完成"),
             ),
         )
         fixture(activity = hidden)
-        compose.onNodeWithText("思考过程").performClick()
         compose.onRoot().captureRoboImage("src/test/screenshots/activity-card-hidden-thinking.png")
     }
 

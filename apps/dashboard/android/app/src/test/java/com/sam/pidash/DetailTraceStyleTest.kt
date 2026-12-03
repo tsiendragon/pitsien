@@ -29,18 +29,16 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], qualifiers = "w360dp-h720dp-xhdpi")
 class DetailTraceStyleTest {
     @get:Rule val compose = createComposeRule()
-    private val firstThought = "读取扩展源码，确认现有 sudo 参数结构。"
-    private val tail = "接下来核对测试和发布产物。\n独立思考的第二段仍完整保留。"
-    private fun thought(id: String, text: String) = LiveTimelineItem(id, "assistant", "", thinking = text)
+    private fun thought(id: String) = LiveTimelineItem(id, "assistant", "", thinkingCount = 1)
     private fun tool(id: String, name: String, arg: String, error: Boolean = false) = LiveTimelineItem(
         id, "tool", if (error) "测试尚未通过，需要检查错误。" else "读取完成。", toolName = name,
         toolCallId = id, toolArgs = arg, status = if (error) "error" else "done", isError = error)
     private fun items() = listOf(
-        thought("t1", firstThought), tool("c1", "read", """{"path":"/workspace/project/src/sudo.ts"}"""),
-        thought("t2", "检索注册入口，核对参数定义。"), tool("c2", "bash", """{"command":"rg -n sudo_exec src"}"""),
-        thought("t3", "参数校验应发生在授权请求之前。"), tool("c3", "edit", """{"path":"/workspace/project/src/index.ts"}"""),
-        thought("t4", "确认测试错误后再决定如何修复。"), tool("c4", "bash", """{"command":"npm test"}""", error = true),
-        thought("tail", tail),
+        thought("t1"), tool("c1", "read", """{"path":"/workspace/project/src/sudo.ts"}"""),
+        thought("t2"), tool("c2", "bash", """{"command":"rg -n sudo_exec src"}"""),
+        thought("t3"), tool("c3", "edit", """{"path":"/workspace/project/src/index.ts"}"""),
+        thought("t4"), tool("c4", "bash", """{"command":"npm test"}""", error = true),
+        thought("tail"),
     )
     private fun fixture(dark: Boolean = false, scale: Float = 1f) {
         compose.setContent {
@@ -71,26 +69,23 @@ class DetailTraceStyleTest {
     @Test fun expandedRecord() {
         fixture()
         compose.onAllNodesWithContentDescription("展开记录")[0].performClick()
-        compose.onNodeWithText(firstThought).assertIsDisplayed()
-        compose.onNodeWithText("执行前思考").assertIsDisplayed()
         compose.onNodeWithText("参数").assertIsDisplayed()
         compose.onNodeWithText("输出").assertIsDisplayed()
         capture("detail-trace-expanded")
     }
     @Test fun rowCountsAndTouchTargetsStayHonest() {
         fixture()
-        compose.onNodeWithText("4 步 · 5 段思考").assertExists()
+        compose.onNodeWithText("4 步 · 🤔🤔🤔🤔🤔").assertExists()
         compose.onNodeWithText("1 失败").assertExists()
         compose.onAllNodesWithContentDescription("展开记录").assertCountEquals(4)
         compose.onAllNodesWithContentDescription("展开记录").fetchSemanticsNodes().indices.forEach {
             compose.onAllNodesWithContentDescription("展开记录")[it].assertHeightIsAtLeast(48.dp)
         }
-        compose.onNodeWithText(firstThought).assertDoesNotExist()
+        compose.onAllNodesWithText("🤔").assertCountEquals(5)
     }
-    @Test fun standaloneThinkingKeepsItsPreviewAndFullOriginalText() {
+    @Test fun standaloneThinkingRendersOnlyItsBadge() {
         fixture()
-        compose.onNodeWithText(tail.lineSequence().first()).performClick()
-        compose.onNodeWithText(tail).assertIsDisplayed()
+        compose.onAllNodesWithText("🤔").assertCountEquals(5)
     }
     @Test fun closingAndReopeningTraceKeepsRecordsAvailable() {
         fixture()

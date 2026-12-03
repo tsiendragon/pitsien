@@ -1,7 +1,7 @@
 /**
  * Compact projection for the Android client's initial sync.
  *
- * Thinking prose and full tool arguments/results dominate long transcripts but
+ * Thinking blocks and full tool arguments/results dominate long transcripts but
  * are only needed when the user opens the full record. The registry keeps the
  * authoritative full entries; this projection keeps final prose, tool identity,
  * status and a marker telling the client that detail can be loaded on demand.
@@ -12,7 +12,7 @@ function object(value: unknown): JsonRecord | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : undefined
 }
 
-function omit(entry: JsonRecord, key: 'thinking' | 'args' | 'output' | 'images'): void {
+function omit(entry: JsonRecord, key: 'args' | 'output' | 'images'): void {
   const current = object(entry.piOmitted) ?? {}
   entry.piOmitted = { ...current, [key]: true }
 }
@@ -43,11 +43,6 @@ function compactMessage(message: JsonRecord): void {
     if (record.type === 'image') {
       return { type: 'image', mimeType: record.mimeType, piImageOmitted: true }
     }
-    if (record.type === 'thinking') {
-      // Keep the slot so the activity view still knows a reasoning block existed;
-      // blank text plus piOmitted.thinking means "load on demand", not "hidden model".
-      return { ...record, thinking: '' }
-    }
     if (record.type === 'toolCall') {
       const next = { ...record }
       if (next.arguments !== undefined) {
@@ -58,8 +53,10 @@ function compactMessage(message: JsonRecord): void {
     }
     return record
   })
-  message.content = nextContent
-  if (nextContent.some(part => object(part)?.type === 'thinking')) omit(message, 'thinking')
+  const withoutThinking = nextContent.filter(part => object(part)?.type !== 'thinking')
+  message.content = withoutThinking
+  const thinkingCount = nextContent.length - withoutThinking.length
+  if (thinkingCount > 0) message.piThinkingCount = thinkingCount
   if (nextContent.some(part => object(part)?.piArgsOmitted === true)) omit(message, 'args')
   if (nextContent.some(part => object(part)?.piImageOmitted === true)) omit(message, 'images')
 }
@@ -99,7 +96,6 @@ export function compactEntry(raw: unknown): unknown {
       : undefined
   if (message) {
     compactMessage(message)
-    if (object(message.piOmitted)?.thinking) omit(entry, 'thinking')
     if (object(message.piOmitted)?.args) omit(entry, 'args')
     if (object(message.piOmitted)?.output) omit(entry, 'output')
     if (object(message.piOmitted)?.images) omit(entry, 'images')
@@ -118,7 +114,6 @@ export function compactEvent(raw: unknown): unknown {
     const message = object(data?.message)
     if (message) {
       compactMessage(message)
-      if (object(message.piOmitted)?.thinking) omit(event, 'thinking')
       if (object(message.piOmitted)?.args) omit(event, 'args')
       if (object(message.piOmitted)?.images) omit(event, 'images')
     }

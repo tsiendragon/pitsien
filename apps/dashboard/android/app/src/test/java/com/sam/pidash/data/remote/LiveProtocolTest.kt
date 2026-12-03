@@ -28,12 +28,12 @@ class LiveProtocolTest {
         val live = reduce(detail(), 1, "message_end", """{"message":{"role":"user","content":"live"}}""")
         assertFalse(projectLiveTimeline(live).single().forkable)
     }
-    @Test fun thinkingAndImagesAreNotLost() {
+    @Test fun thinkingCountsAndImagesAreNotLost() {
         val items = projectLiveTimeline(detail(
             """{"type":"message","id":"a","message":{"role":"assistant","content":[{"type":"thinking","thinking":"reasoning"},{"type":"text","text":"answer"}]}}""",
             """{"type":"message","id":"u","message":{"role":"user","content":[{"type":"image","mimeType":"image/png","data":"synthetic"}]}}""",
         ))
-        assertEquals("reasoning", items[0].thinking)
+        assertEquals(1, items[0].thinkingCount)
         assertEquals("answer", items[0].text)
         // Images are real inline parts now, not placeholder prose.
         assertEquals(1, items[1].images.size)
@@ -55,8 +55,7 @@ class LiveProtocolTest {
                  {"type":"toolCall","id":"t","name":"bash","arguments":{"command":"pwd"}}]}}""",
         ))
         assertEquals(2, items.size)
-        assertEquals(listOf(""), items[0].thinkingBlocks)
-        assertNull(items[0].thinking)
+        assertEquals(1, items[0].thinkingCount)
         assertEquals("bash", items[1].toolName)
     }
     @Test fun streamAccumulatesIndexedBlocksUntilAuthoritativeEnd() {
@@ -70,7 +69,7 @@ class LiveProtocolTest {
         assertEquals(1, state.entries.size)
         val items = projectLiveTimeline(state)
         assertEquals("preab", items.first().text)
-        assertEquals("why", items.first().thinking)
+        assertEquals(1, items.first().thinkingCount)
         assertEquals("t", items.last().toolCallId)
         assertEquals("read", items.last().toolName)
         assertEquals("{}", items.last().toolArgs)
@@ -133,14 +132,14 @@ class LiveProtocolTest {
         val detail = LiveDetail(
             LiveSummary("p", "s", cwd = "/allowed"),
             listOf(
-                obj("""{"type":"message","id":"m1","piOmitted":{"thinking":true,"args":true},"message":{"role":"assistant","content":[{"type":"thinking","thinking":""},{"type":"toolCall","id":"c1","name":"bash","piArgsOmitted":true},{"type":"text","text":"final"}]}}"""),
+                obj("""{"type":"message","id":"m1","piOmitted":{"args":true},"message":{"role":"assistant","piThinkingCount":2,"content":[{"type":"toolCall","id":"c1","name":"bash","piArgsOmitted":true},{"type":"text","text":"final"}]}}"""),
                 obj("""{"type":"message","id":"r1","piOmitted":{"output":true},"message":{"role":"toolResult","toolCallId":"c1","toolName":"bash","content":[]}}"""),
                 obj("""{"type":"tool_execution_end","piOmitted":{"args":true,"output":true},"data":{"toolCallId":"c1","toolName":"bash","isError":false}}"""),
             ),
         )
         val items = projectLiveTimeline(detail)
         val message = items.first { it.id == "m1" }
-        assertTrue(message.thinkingOmitted)
+        assertEquals(2, message.thinkingCount)
         assertTrue(message.toolArgsOmitted)
         assertEquals("final", message.text)
         assertTrue(items.any { it.toolCallId == "c1" && it.toolOutputOmitted })

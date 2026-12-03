@@ -66,7 +66,7 @@ class EncryptedLiveDetailCache(
 
     constructor(context: Context) : this(
         root = File(context.noBackupFilesDir, ROOT_DIRECTORY),
-        cipher = AesGcmLiveDetailCipher(::androidKeyStoreKey),
+        cipher = AesGcmLiveDetailCipher(::androidLiveDetailKey),
     )
 
     private val lock = Any()
@@ -182,7 +182,7 @@ class EncryptedLiveDetailCache(
     override suspend fun stats(): LiveDetailCacheStats = withContext(Dispatchers.IO) {
         synchronized(lock) {
             if (!root.isDirectory) return@synchronized LiveDetailCacheStats()
-            val files = root.walkTopDown().filter { it.isFile && it.name.endsWith(".bin") }.toList()
+            val files = snapshotFiles().filter { it.name.endsWith(".bin") }.toList()
             LiveDetailCacheStats(
                 bytes = files.sumOf { it.length() },
                 entries = files.size,
@@ -193,7 +193,7 @@ class EncryptedLiveDetailCache(
 
     override suspend fun clearAll() = withContext(Dispatchers.IO) {
         synchronized(lock) {
-            root.listFiles()?.forEach { it.deleteRecursively() }
+            root.listFiles()?.filter { it.name != SESSION_LIST_DIRECTORY }?.forEach { it.deleteRecursively() }
             Unit
         }
     }
@@ -208,8 +208,8 @@ class EncryptedLiveDetailCache(
      */
     private fun pruneLocked(now: Long, incomingBytes: Long, replace: File, limits: LiveDetailCacheLimits) {
         if (!root.isDirectory) return
-        val live = root.walkTopDown()
-            .filter { it.isFile && it.name.endsWith(".bin") }
+        val live = snapshotFiles()
+            .filter { it.name.endsWith(".bin") }
             .filter { it.absolutePath != replace.absolutePath }
             .sortedBy { it.lastModified() }
             .toMutableList()
@@ -221,31 +221,39 @@ class EncryptedLiveDetailCache(
             total -= oldest.length()
             oldest.delete()
         }
-        root.walkTopDown().filter { it.isFile && it.name.endsWith(".tmp") && now - it.lastModified() > 60_000 }
+        snapshotFiles().filter { it.name.endsWith(".tmp") && now - it.lastModified() > 60_000 }
             .forEach { it.delete() }
     }
 
+    private fun snapshotFiles(): Sequence<File> = root.listFiles().orEmpty().asSequence()
+        .filter { it.isDirectory && it.name != SESSION_LIST_DIRECTORY }
+        .flatMap { it.walkTopDown() }
+        .filter { it.isFile }
+
     private companion object {
         const val ROOT_DIRECTORY = "live-detail-cache-v1"
-        const val KEY_ALIAS = "pidash-live-detail-v1"
-
-        @Synchronized
-        fun androidKeyStoreKey(): SecretKey {
-            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            return (store.getKey(KEY_ALIAS, null) as? SecretKey) ?: KeyGenerator
-                .getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-                .apply {
-                    init(
-                        KeyGenParameterSpec.Builder(
-                            KEY_ALIAS,
-                            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                        )
-                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                            .setRandomizedEncryptionRequired(true)
-                            .build(),
-                    )
-                }.generateKey()
-        }
+        const val SESSION_LIST_DIRECTORY = "session-lists"
     }
+}
+
+private const val LIVE_DETAIL_KEY_ALIAS = "pidash-live-detail-v1"
+
+/** Shared AndroidKeyStore key for encrypted Live snapshots and summary lists. */
+@Synchronized
+internal fun androidLiveDetailKey(): SecretKey {
+    val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    return (store.getKey(LIVE_DETAIL_KEY_ALIAS, null) as? SecretKey) ?: KeyGenerator
+        .getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        .apply {
+            init(
+                KeyGenParameterSpec.Builder(
+                    LIVE_DETAIL_KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setRandomizedEncryptionRequired(true)
+                    .build(),
+            )
+        }.generateKey()
 }
