@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { LiveSessionGroup, LiveSessionMeta, LiveSessionReloadResult, LiveSessionSummary, RepoCandidate } from '@shared/live-sessions'
+import type { LiveSessionActivity, LiveSessionGroup, LiveSessionMeta, LiveSessionReloadResult, LiveSessionSummary, RepoCandidate } from '@shared/live-sessions'
 import SessionAppearanceDialog, { type SessionAppearance } from './SessionAppearanceDialog'
 import { displayWorktreePath } from '../../utils/displayPath'
 import { api } from '../../api/client'
@@ -19,6 +19,8 @@ import { START_PATH_HISTORY_KEEP, isPathLikeQuery, matchStartPaths, mergeStartPa
 import { useLiveSessionMeta } from './useLiveSessionMeta'
 import { useLiveSessionOrder } from './useLiveSessionOrder'
 import { useLiveSessionCacheHit } from './useLiveSessionCacheHit'
+import { useLiveSessionActivity } from './useLiveSessionActivity'
+import { formatLiveSessionActivity } from './liveSessionActivity'
 import type { CacheHitRatio, SessionCacheHit } from '@shared/usage'
 import { useArmedConfirm } from '../../hooks/useArmedConfirm'
 
@@ -156,6 +158,7 @@ interface RowProps {
   pinned: boolean
   pendingUiCount?: number
   cacheHit?: SessionCacheHit
+  activity?: LiveSessionActivity
   tagFilter: string | null
   allTags: string[]
   groups: LiveSessionGroup[]
@@ -260,6 +263,7 @@ function SessionRow(p: RowProps) {
   }
 
   const tone = statusTone(p.session)
+  const activityText = formatLiveSessionActivity(p.activity, p.session.status)
   // dot colour comes only from data the row already has: a pending question
   // (clarify), a running turn (accent), a completed goal (ok); otherwise hollow.
   const goalDone = !!p.session.goal && (p.session.goal.total > 0 ? p.session.goal.done === p.session.goal.total && !p.session.goal.stale : p.session.goal.status === 'complete')
@@ -551,6 +555,11 @@ function SessionRow(p: RowProps) {
             {extra > 0 && <span className="shrink-0 rounded-full bg-bg-hover px-1 text-2xs font-semibold leading-[14px] text-muted-strong" title={p.tags.join(', ')}>+{extra}</span>}
             {p.groupName && <span className="shrink-0 truncate rounded-full bg-ok-subtle px-1.5 text-2xs leading-[14px] text-ok" title={`任务分组：${p.groupName}`}>{p.groupName}</span>}
           </div>
+          <div
+            data-live-session-activity
+            className={`mt-0.5 truncate text-2xs leading-[14px] ${activityText.endsWith('可能卡住') ? 'text-warn' : 'text-muted'}`}
+            title={p.activity ? `最近活动发生于：${new Date(p.activity.at).toLocaleString()}` : '尚未观测到活动'}
+          >{activityText}</div>
           {remoteUrl && (
             <div className="mt-0.5 flex min-w-0 items-center gap-1 text-2xs leading-[14px] text-muted-strong" title={`仓库远程：${remoteUrl}`}>
               <LineIcon name="globe" className="h-3 w-3 shrink-0" />
@@ -693,7 +702,9 @@ export default function LiveSessionsList({ sessions, sessionTitles = {}, subagen
   const [groupDraft, setGroupDraft] = useState('')
   const [armedGroup, setArmedGroup] = useState<string | null>(null)
   const { meta, allTags, tagCounts, patch, refresh: refreshMeta, error: metaError } = useLiveSessionMeta()
-  const cacheHitStats = useLiveSessionCacheHit(useMemo(() => sessions.map(item => item.sessionId).filter(Boolean), [sessions]))
+  const sessionIds = useMemo(() => sessions.map(item => item.sessionId).filter(Boolean), [sessions])
+  const cacheHitStats = useLiveSessionCacheHit(sessionIds)
+  const activities = useLiveSessionActivity(sessionIds)
   const { order, sectionOrder, savingSections, saveSections, save: saveOrder, reset: resetOrder, refresh: refreshOrder, error: orderError } = useLiveSessionOrder()
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({})
   useEffect(() => { setCollapsedSections({}) }, [filter, tagFilter])
@@ -1207,6 +1218,7 @@ export default function LiveSessionsList({ sessions, sessionTitles = {}, subagen
           appearance={meta[session.sessionId]}
           pendingUiCount={pendingUiCounts[session.processInstanceId]}
           cacheHit={cacheHitStats?.sessions[session.sessionId]}
+          activity={activities?.[session.sessionId]}
           tagFilter={tagFilter}
           allTags={allTags}
           groups={groups}
