@@ -15,11 +15,18 @@
 
 ```bash
 git clone https://github.com/tsiendragon/pitsien.git && cd pitsien
-node scripts/bootstrap.mjs                 # 装依赖 + 生成模型数据 + 构建前端与 bundle
-npm run build                              # 构建 packages/* 的 dist
+npm run build                              # 先构建 packages/* 的 dist（bootstrap 的自足 bundle 依赖它）
+node scripts/bootstrap.mjs                 # 装依赖 + 生成模型数据 + 构建前端与自足 bundle
 node scripts/release/manifest.mjs          # 生成本 checkout 的版本清单
 node scripts/release/install.mjs           # 装到 ~/pi-stack/pitsien 并切换 current
 ```
+
+> **顺序不能颠倒**：`bootstrap.mjs` 的 dashboard-selfhost 步骤要读
+> `packages/coding-agent/dist/bundle/index.js`；先跑 bootstrap 会报
+> `缺少 SDK 自足产物`，先 `npm run build` 才行。
+>
+> `manifest.mjs` 在 `official_pi` 上没有可用的 upstream tag 时会以 `--upstream-tag` 报错退出；
+> 本地装上用 `node scripts/release/manifest.mjs --force --upstream-tag v1.7.0`。
 
 装完：`~/pi-stack/pitsien/current/bin/pi` 可执行。
 
@@ -73,7 +80,19 @@ git clone https://github.com/tsiendragon/pitsien.git
 cd pitsien
 ```
 
-### 3.1 装依赖并生成构建输入
+### 3.1 构建运行时（先做这一步）
+
+```bash
+npm run build
+```
+
+产出 `packages/coding-agent/dist/bundle/{cli.js,index.js}` 等，安装脚本要拷的就是这些。
+`bootstrap.mjs` 之后的 dashboard-selfhost 步骤需要 `dist/bundle/index.js`，所以这一步排在前面。
+
+> Node 22 无法直接执行 `.ts`，`packages/ai` 的脚本统一走 `tsx`（已写在它的 `package.json` 里）。
+> 如果自己调用这些脚本，也用 `npx tsx`，不要用 `node xxx.ts`。
+
+### 3.2 装依赖并生成构建输入
 
 ```bash
 node scripts/bootstrap.mjs
@@ -88,14 +107,6 @@ node scripts/bootstrap.mjs
 
 > **不要跑 `npm run generate:models`**。它会从 `models.dev` 现拉数据，与仓库提交的 `*.models.ts`
 > 分片漂移（例如 `glm-5.2` → `glm-5.3`），会让类型检查失败。`bootstrap.mjs` 用的是钉住快照，这是对的。
-
-### 3.2 构建运行时
-
-```bash
-npm run build
-```
-
-产出 `packages/coding-agent/dist/bundle/{cli.js,index.js}` 等，安装脚本要拷的就是这些。
 
 ### 3.3 生成版本清单
 
