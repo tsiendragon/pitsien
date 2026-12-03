@@ -2,9 +2,34 @@
 
 `node catalog/generate.ts` (`npm run generate-models`) fetches upstream catalogs and writes the built-in model catalog:
 
-- `src/providers/data/<provider>.json`: model values, grouped by API (gitignored)
+- `src/providers/data/<provider>.json`: model values, grouped by API (committed)
 - `src/providers/<provider>.models.ts` and `src/models.generated.ts`: typed wrappers (committed)
 - with `--json-output <dir>`: the public catalog JSON served by pi.dev
+
+## Committed model data
+
+`src/providers/data/` is committed in this fork and `build` no longer fetches upstream
+catalogs (`build` is just `build:offline`). The build therefore depends only on the checkout:
+the same commit produces the same package, and a build cannot be broken by a model that
+upstream renamed or dropped between two runs.
+
+`check:model-data` guards this. It compares the data directory against the type signatures in
+the committed `*.models.ts` wrappers and against the recorded generation stamp, and fails when
+the two disagree. That is what makes the committed data a real source file rather than a stale
+copy: change or delete an entry by hand and the build fails until you either restore it or run
+the generator.
+
+To update the catalog:
+
+```bash
+npm --prefix packages/ai run generate-models   # fetches upstream, rewrites data/ and the wrappers
+npm --prefix packages/ai run check:model-data
+npm run check
+```
+
+Review the rewritten `*.models.ts` and `models.generated.ts` together with the data diff. Upstream
+drops models over time; when a removed id is still referenced by a test or a provider definition,
+the build fails until that reference is updated, which is the intended signal.
 
 ## Layout
 

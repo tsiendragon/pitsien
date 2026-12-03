@@ -359,8 +359,8 @@ function directoryDigest(directory) {
 /**
  * Mirror the pinned `src/providers/data` into `dist/providers/data` when the package has been built.
  *
- * `packages/ai`'s `build` runs `generate-models` (live catalog) before `build:offline` copies
- * `src/providers/data` into `dist/providers`, and `files: ["dist"]` means that copy is what gets
+ * `packages/ai`'s `build` copies the committed `src/providers/data` into `dist/providers` (it no
+ * longer regenerates the data from the live catalog; `files: ["dist"]` means that copy is what gets
  * packed. CI's order is `build` and then `bootstrap:model-data`, so re-pinning only `src` used to
  * leave a drifted `dist` inside the same job. Copying here makes the packed data pinned again.
  *
