@@ -41,7 +41,7 @@
   "protocol": "1.8.0",
   "node": "22.22.1",
   "packageManager": "npm@9.2.0",
-  "lockfileSha256": "03caa05bd98499cf93e434df3a515cf83d5af33458a3277f6192a51883130e38",
+  "lockfileSha256": "030b92b74b4c7941f794bf51eead7ec76ea6637f26d5096f495a6782d28fdfbb",
   "platforms": [
     "linux-x64"
   ]
