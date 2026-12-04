@@ -414,7 +414,7 @@ describe("Pi extension", () => {
         customType: "subagent-workbench-completion",
         content: expect.stringContaining("Result is ready"),
       }),
-      { triggerTurn: false, deliverAs: "steer" },
+      { triggerTurn: true, deliverAs: "followUp" },
     );
 
     for (const handler of handlers.get("session_shutdown") ?? []) {

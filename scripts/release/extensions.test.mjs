@@ -17,11 +17,13 @@
  *
  * 约束
  *   - 前缀取自 `PI_STACK_ROOT`，默认 `/home/tsien/pi-stack/pitsien`（secret-guard:allow 本机默认安装前缀，不是凭据）；`current` 不存在时整组 skip（不是失败）。
- *   - 端口固定 7794，拒绝 7777（真实 Dashboard）以及 7788-7793 之间的既有用途。
+ *   - 端口默认 7794（可用 `PITSEN_EXTENSION_TEST_PORT` 覆盖），拒绝 7777（真实 Dashboard）
+ *     以及 7788-7793 之间的既有用途。端口被占用时直接失败，不杀服务。
  *   - 所有临时目录都在 /var/tmp 下 mkdtemp，子进程退出后清理；端口必须确认释放。
  *
  * 用法
  *   node --test --test-reporter=tap scripts/release/extensions.test.mjs
+ *   PITSEN_EXTENSION_TEST_PORT=7894 node --test --test-reporter=tap scripts/release/extensions.test.mjs
  */
 import assert from "node:assert/strict";
 import { execSync, spawn } from "node:child_process";
@@ -40,8 +42,9 @@ const CURRENT = join(PREFIX, "current");
 const EXTENSION_ROOT = join(CURRENT, "extensions");
 
 const TMP_BASE = "/var/tmp";
-const PORT = 7794;
-const FORBIDDEN_PORTS = new Set([7777, 7788, 7789, 7790, 7791, 7792, 7793]);
+const PORT = Number(process.env.PITSEN_EXTENSION_TEST_PORT ?? 7794);
+const REAL_DASH_PORT = 7777;
+const FORBIDDEN_PORTS = new Set([REAL_DASH_PORT, 7788, 7789, 7790, 7791, 7792, 7793]);
 const EXT_LIST_PATH = "/api/pi/ext/list";
 const MIN_PACKAGES = 25;
 const REQUIRED_PACKAGES = ["pi-tsien-goal", "pi-tsien-live-session", "pi-tsien-subagent-workbench"];
@@ -143,12 +146,16 @@ test("默认 prefix 的安装布局", { timeout: 60_000 }, async (t) => {
 
 test("已安装的 Dashboard 用 standalone 配置能列出全部扩展", { timeout: TEST_TIMEOUT_MS }, async (t) => {
 	t.diagnostic(`PREFIX=${PREFIX} PORT=${String(PORT)}`);
+	assert.equal(Number.isInteger(PORT) && PORT > 0 && PORT < 65_536, true, `端口 ${String(PORT)} 不是合法端口`);
 	assert.equal(FORBIDDEN_PORTS.has(PORT), false, `端口 ${String(PORT)} 属于保留端口`);
 	if (!existsSync(CURRENT)) {
 		t.skip(`没有已安装的 prefix（${CURRENT} 不存在）`);
 		return;
 	}
-	assert.ok(await isPortFree(PORT), `端口 ${String(PORT)} 已被占用，测试无法安全启动`);
+	assert.ok(
+		await isPortFree(PORT),
+		`端口 ${String(PORT)} 已被占用，测试无法安全启动（换端口：PITSEN_EXTENSION_TEST_PORT=<port>）`,
+	);
 
 	const tmp = mkdtempSync(join(TMP_BASE, "pi-ext-e2e-"));
 	const agentDir = join(tmp, "agent");

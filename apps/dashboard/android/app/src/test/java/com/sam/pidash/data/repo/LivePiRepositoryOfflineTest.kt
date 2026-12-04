@@ -5,11 +5,14 @@ import com.sam.pidash.data.local.EncryptedLiveDetailCache
 import com.sam.pidash.data.local.LastSession
 import com.sam.pidash.data.local.LastSessionStore
 import com.sam.pidash.data.local.LiveCookieStore
+import com.sam.pidash.data.local.LiveDetailCache
+import com.sam.pidash.data.local.LiveDetailCacheKey
 import com.sam.pidash.data.local.SessionListCache
 import com.sam.pidash.data.local.liveCookieBinding
 import com.sam.pidash.data.local.liveDetailCacheKey
 import com.sam.pidash.data.remote.LiveSessionClient
 import com.sam.pidash.data.remote.LoopbackHttpServer
+import com.sam.pidash.data.remote.pidashJson
 import com.sam.pidash.domain.model.Backend
 import com.sam.pidash.domain.model.LiveDetail
 import com.sam.pidash.domain.model.LiveSummary
@@ -118,6 +121,7 @@ class LivePiRepositoryOfflineTest {
             assertTrue(repo.refreshMachine(backend.id).isFailure)
             withTimeout(5000) { while (backend.id !in lists.cleared) delay(10) }
             assertEquals(listOf(backend.id), lists.cleared)
+            withTimeout(5000) { while (last.last.first() != null) delay(10) }
             assertEquals(1, last.clearCalls)
             assertNull(last.last.first())
         } finally { repo.close() }
@@ -152,6 +156,90 @@ class LivePiRepositoryOfflineTest {
             assertTrue(repo.fullyListedBackends.contains(backend.id))
             assertNull(last.last.first())
         } finally { repo.close() }
+    }
+
+    @Test fun queuedServerDetailSurvivesBackgroundLeaveAndRestart() = runBlocking {
+        val disk = EncryptedLiveDetailCache(directory.toFile(), AesGcmLiveDetailCipher { aesKey })
+        val client = LiveSessionClient(backend, cookies)
+        val latest = detail.copy(
+            summary = detail.summary.copy(revision = 2),
+            entries = listOf(buildJsonObject { put("text", "latest from server") }),
+        )
+        val latestOnLeave = latest.copy(
+            summary = latest.summary.copy(revision = 3),
+            entries = listOf(buildJsonObject { put("text", "latest before leave") }),
+        )
+        val repo = LivePiRepository(MutableStateFlow(listOf(backend)), scope, cookies, disk, clientFactory = { _, _ -> client })
+        try {
+            assertTrue(repo.awaitBackend(backend.id))
+            repo.focus(key)
+            repo.handleFrame(backend.id, buildJsonObject {
+                put("type", "live_session_snapshot")
+                put("data", pidashJson.encodeToJsonElement(LiveDetail.serializer(), latest).jsonObject)
+            })
+            assertEquals(latest, repo.details.value[key])
+            assertFalse(repo.cachedSnapshots.value.containsKey(key))
+            // Background before the debounce expires: process reclamation must not lose it.
+            repo.setForeground(false)
+            withTimeout(5000) {
+                while (disk.load(liveDetailCacheKey(backend, cookie, key.slotKey)!!, 1000)?.detail != latest) delay(10)
+            }
+            assertFalse(repo.cachedSnapshots.value.containsKey(key))
+
+            repo.focus(key)
+            repo.handleFrame(backend.id, buildJsonObject {
+                put("type", "live_session_snapshot")
+                put("data", pidashJson.encodeToJsonElement(LiveDetail.serializer(), latestOnLeave).jsonObject)
+            })
+            assertFalse(repo.cachedSnapshots.value.containsKey(key))
+            repo.unfocus(key)
+            withTimeout(5000) {
+                while (disk.load(liveDetailCacheKey(backend, cookie, key.slotKey)!!, 1000)?.detail != latestOnLeave) delay(10)
+            }
+        } finally { repo.close(); client.close() }
+
+        val restartedClient = LiveSessionClient(backend, cookies)
+        val restarted = LivePiRepository(
+            MutableStateFlow(listOf(backend)), scope, cookies, disk,
+            clientFactory = { _, _ -> restartedClient },
+        )
+        try {
+            restarted.focus(key)
+            withTimeout(5000) { while (restarted.details.value[key] == null) delay(10) }
+            assertEquals(latestOnLeave, restarted.details.value[key])
+            assertTrue(restarted.cachedSnapshots.value.containsKey(key))
+        } finally { restarted.close(); restartedClient.close() }
+    }
+
+    @Test fun failedFlushKeepsOldDiskDetailAndSuccessfulRefreshDoesNotRestoreDiskMarker() = runBlocking {
+        val cacheKey = liveDetailCacheKey(backend, cookie, key.slotKey)!!
+        val disk = EncryptedLiveDetailCache(directory.toFile(), AesGcmLiveDetailCipher { aesKey })
+        assertTrue(disk.save(cacheKey, detail, 1000))
+        val client = LiveSessionClient(backend, cookies)
+        val attempts = CopyOnWriteArrayList<LiveDetail>()
+        val failingDisk = object : LiveDetailCache by disk {
+            override suspend fun save(key: LiveDetailCacheKey, detail: LiveDetail, now: Long): Boolean {
+                attempts += detail
+                return false
+            }
+        }
+        val repo = LivePiRepository(MutableStateFlow(listOf(backend)), scope, cookies, failingDisk, clientFactory = { _, _ -> client })
+        try {
+            repo.focus(key)
+            withTimeout(5000) { while (repo.details.value[key] == null) delay(10) }
+            assertTrue(repo.cachedSnapshots.value.containsKey(key))
+            val latest = detail.copy(entries = listOf(buildJsonObject { put("text", "unsaved server") }))
+            repo.handleFrame(backend.id, buildJsonObject {
+                put("type", "live_session_snapshot")
+                put("data", pidashJson.encodeToJsonElement(LiveDetail.serializer(), latest).jsonObject)
+            })
+            assertFalse(repo.cachedSnapshots.value.containsKey(key))
+            repo.unfocus(key)
+            withTimeout(5000) { while (attempts.isEmpty()) delay(10) }
+            assertEquals(latest, attempts.single())
+            assertFalse(repo.cachedSnapshots.value.containsKey(key))
+            assertEquals(detail, disk.load(cacheKey, 1000)?.detail)
+        } finally { repo.close(); client.close() }
     }
 
     private class MemoryCookies : LiveCookieStore {

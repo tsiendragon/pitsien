@@ -66,6 +66,37 @@ class FileAttachmentsTest {
         assertEquals("文件：a.txt\n\nhi", com.sam.pidash.domain.model.composeOutgoing("hi", filePrefix = "文件：a.txt"))
     }
 
+    @Test fun pdfPagesStayUnderTheLongestEdgeAndInsideTheMessageBudget() {
+        // A4 at 72 dpi: at the old fixed 1240 width this rendered 1240x1755, and a strip page was unbounded.
+        val a4 = FileAttachments.pdfRenderSteps(pageWidth = 595, pageHeight = 842)
+        assertEquals(1240, a4.first().width)
+        assertEquals(1755, a4.first().height)
+        a4.forEach { step ->
+            assertTrue("${step.width}x${step.height}", maxOf(step.width, step.height) <= 2000)
+        }
+        // Tall pages used to overflow 2000: the longest edge now caps them instead.
+        val tall = FileAttachments.pdfRenderSteps(pageWidth = 595, pageHeight = 3000)
+        assertTrue("${tall.first().height}", tall.first().height in 1990..2000)
+        assertTrue(tall.first().width < tall.first().height)
+        // Later steps never grow and never sharpen.
+        assertEquals(a4.map { it.width to it.height }.sortedByDescending { it.first }, a4.map { it.width to it.height })
+        assertEquals(a4.map { it.quality }.sortedDescending(), a4.map { it.quality })
+        assertTrue(a4.last().width < a4.first().width)
+        assertTrue(a4.last().quality < a4.first().quality)
+        // Degenerate page boxes must still produce a renderable bitmap.
+        FileAttachments.pdfRenderSteps(pageWidth = 0, pageHeight = 0).forEach { step ->
+            assertTrue(step.width >= 1 && step.height >= 1)
+            assertTrue(step.width <= 2000 && step.height <= 2000)
+        }
+    }
+
+    @Test fun eachPdfPageLeavesRoomForTheWholeImageSet() {
+        // 4 pages + base64 + prompt text have to fit the 6 MiB message total, not just 3 MiB each.
+        assertTrue(FileAttachments.PDF_PAGE_BYTES * FileAttachments.MAX_PDF_PAGES <= ImageAttachments.MAX_TOTAL_BYTES)
+        assertTrue(FileAttachments.PDF_PAGE_BYTES <= ImageAttachments.MAX_IMAGE_BYTES)
+        assertTrue(FileAttachments.PDF_PAGE_BYTES >= 1024 * 1024)
+    }
+
     @Test fun theFilePickerTreatsPhotosAsImagesNotUnsupportedFiles() {
         assertTrue(FileAttachments.isImage("IMG_0001.jpg"))
         assertTrue(FileAttachments.isImage("a.PNG"))

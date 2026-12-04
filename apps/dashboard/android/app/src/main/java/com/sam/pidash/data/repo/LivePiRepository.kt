@@ -337,7 +337,11 @@ class LivePiRepository(
         return true
     }
 
-    /** Debounced so a burst of live deltas produces at most one encrypted file write. */
+    /**
+     * Debounced so a burst of live deltas produces at most one encrypted file write.
+     * Cache I/O never changes `_cacheSources`: only [loadCachedDetail] sets that marker,
+     * and an accepted server detail clears it before scheduling its write.
+     */
     private fun scheduleCacheWrite(key: SessionKey, detail: LiveDetail, delayMillis: Long = CACHE_WRITE_DEBOUNCE_MILLIS) {
         if (detailCache === NoLiveDetailCache || !cacheEnabled()) return
         synchronized(lock) {
@@ -413,6 +417,9 @@ class LivePiRepository(
                 backgroundStopJob?.cancel(); backgroundStopJob = null
                 clients.keys.forEach(::startLoop)
             } else {
+                // Do not leave the focused server snapshot behind the debounce when the
+                // process can be reclaimed. Disk-only snapshots must not be written back.
+                focused?.let(::flushCachedDetail)
                 releaseOwned()
                 // A backgrounded app must still be able to notice that its current turn
                 // finished; otherwise the completion notification can never be posted.

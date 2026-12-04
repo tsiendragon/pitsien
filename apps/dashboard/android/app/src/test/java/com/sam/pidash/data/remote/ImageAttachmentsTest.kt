@@ -1,15 +1,20 @@
 package com.sam.pidash.data.remote
 
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.sam.pidash.domain.model.LiveImage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 
 /** Limits must match shared/src/live-sessions.ts so the bridge never refuses a UI-allowed send. */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [34])
 class ImageAttachmentsTest {
     private fun image(bytes: Int, mime: String = "image/png") =
-        LiveImage(mime, "A".repeat((bytes / 3) * 4)) // base64 length -> bytes on validate()
+        LiveImage(mime, android.util.Base64.encodeToString(ByteArray(bytes), android.util.Base64.NO_WRAP))
 
     @Test fun limitsMatchTheSharedProtocol() {
         assertEquals(3 * 1024 * 1024, ImageAttachments.MAX_IMAGE_BYTES)
@@ -27,6 +32,12 @@ class ImageAttachmentsTest {
 
     @Test fun oversizedSingleImageIsRejected() {
         assertNotNull(ImageAttachments.validate(listOf(image(3 * 1024 * 1024 + 1024))))
+    }
+
+    @Test fun validationUsesDecodedRawBytes() {
+        val image = LiveImage("image/png", "AAAA")
+        assertNull(ImageAttachments.validate(listOf(image)))
+        assertNotNull(ImageAttachments.validate(listOf(LiveImage("image/png", "A"))))
     }
 
     @Test fun totalOverSixMegabytesIsRejectedEvenWhenEachFits() {
@@ -53,6 +64,27 @@ class ImageAttachmentsTest {
         assertEquals("image/webp", ImageAttachments.normalizeMime(null, "a.webp"))
         assertEquals(null, ImageAttachments.normalizeMime("application/pdf", "a.pdf"))
         assertEquals(null, ImageAttachments.normalizeMime(null, null))
+    }
+
+    @Test fun samplingUsesEitherLongEdgeAndPixelBudget() {
+        assertEquals(1, ImageAttachments.decodeSampleSize(2000, 2000))
+        assertEquals(2, ImageAttachments.decodeSampleSize(1000, 4000))
+        assertEquals(4, ImageAttachments.decodeSampleSize(1000, 8000))
+        assertEquals(4, ImageAttachments.decodeSampleSize(8000, 8000))
+    }
+
+    @Test fun targetDimensionsFitWithoutUpscalingOrLosingAnEdge() {
+        assertEquals(40 to 2000, ImageAttachments.fitDimensions(100, 5000))
+        assertEquals(2000 to 400, ImageAttachments.fitDimensions(5000, 1000))
+        assertEquals(1200 to 800, ImageAttachments.fitDimensions(1200, 800))
+        assertEquals(1 to 2000, ImageAttachments.fitDimensions(1, 10000))
+    }
+
+    @Test fun jpegQualityStopsAtTheLowerBound() {
+        assertEquals(76, ImageAttachments.nextJpegQuality(88))
+        assertEquals(52, ImageAttachments.nextJpegQuality(64))
+        assertEquals(40, ImageAttachments.nextJpegQuality(52))
+        assertNull(ImageAttachments.nextJpegQuality(40))
     }
 
     @Test fun fileSignaturesDecideWhenTheProviderLies() {

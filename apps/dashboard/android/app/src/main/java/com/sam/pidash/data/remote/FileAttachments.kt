@@ -10,6 +10,7 @@ import android.provider.OpenableColumns
 import com.sam.pidash.domain.model.LiveImage
 import java.io.ByteArrayOutputStream
 import java.util.Base64
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -30,8 +31,21 @@ object FileAttachments {
     const val MAX_PDF_PAGES = 4
     /** Word files are uploaded whole to the Dashboard host instead of inlined. */
     const val MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+    /** Readable page width; a page wider than this is wasted on a phone-sized image. */
     private const val PDF_RENDER_WIDTH = 1240
-    private const val PDF_JPEG_QUALITY = 80
+    /** Pi resizes images to 2000x2000 before sending, so a longer page is never seen. */
+    private const val PDF_MAX_EDGE = 2000
+    /**
+     * Per-page byte budget. One PDF is at most [MAX_PDF_PAGES] pages, and those plus base64
+     * padding have to fit the shared 6 MiB message total. Without the headroom a full PDF
+     * passes the per-image check and then fails the whole set in `ImageAttachments.validate`.
+     */
+    val PDF_PAGE_BYTES: Int = minOf(
+        ImageAttachments.MAX_IMAGE_BYTES,
+        ImageAttachments.MAX_TOTAL_BYTES / MAX_PDF_PAGES - 16 * 1024,
+    )
+    /** (percent, JPEG quality) per attempt, sharpest first; later steps shrink the raster. */
+    private val PDF_JPEG_STEPS = listOf(100 to 80, 100 to 62, 75 to 62, 55 to 56, 40 to 50)
 
     /** Text types worth inlining; anything else is refused rather than guessed. */
     val WORD_EXTENSIONS = setOf("doc", "docx", "docm", "dotx")
@@ -166,6 +180,50 @@ object FileAttachments {
         }
     }
 
+    /** One raster size and JPEG quality tried for a PDF page. */
+    data class PdfRenderStep(val width: Int, val height: Int, val quality: Int)
+
+    /**
+     * Render attempts for one page, sharpest first. The first keeps [PDF_RENDER_WIDTH] and only
+     * narrows when the page is tall enough for [PDF_MAX_EDGE] to bind, so an A4 page still
+     * renders 1240x1755 instead of overflowing the longest edge. Later steps shrink the raster,
+     * because a dense scan can stay over [PDF_PAGE_BYTES] even at a low JPEG quality.
+     */
+    fun pdfRenderSteps(pageWidth: Int, pageHeight: Int): List<PdfRenderStep> {
+        val sourceWidth = pageWidth.coerceAtLeast(1)
+        val sourceHeight = pageHeight.coerceAtLeast(1)
+        val width = minOf(
+            PDF_RENDER_WIDTH,
+            (PDF_MAX_EDGE.toLong() * sourceWidth / sourceHeight).toInt().coerceAtLeast(1),
+        )
+        val height = (width.toDouble() * sourceHeight / sourceWidth).roundToInt().coerceIn(1, PDF_MAX_EDGE)
+        return PDF_JPEG_STEPS.map { (percent, quality) ->
+            PdfRenderStep(
+                width = (width.toLong() * percent / 100).toInt().coerceAtLeast(1),
+                height = (height.toLong() * percent / 100).toInt().coerceAtLeast(1),
+                quality = quality,
+            )
+        }
+    }
+
+    /**
+     * Render one page at [step]'s size; null when the JPEG still exceeds [PDF_PAGE_BYTES].
+     * Rendering straight into the target bitmap avoids a second, blurrier rescale.
+     */
+    private fun renderPdfPage(page: PdfRenderer.Page, step: PdfRenderStep): ByteArray? {
+        val bitmap = Bitmap.createBitmap(step.width, step.height, Bitmap.Config.ARGB_8888)
+        try {
+            // PDF pages are transparent by default; white avoids black backgrounds.
+            bitmap.eraseColor(Color.WHITE)
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, step.quality, out)
+            return out.toByteArray().takeIf { it.size <= PDF_PAGE_BYTES }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
     /** PDF pages become normal image parts: readable, and within the protocol limits. */
     suspend fun pdfPages(context: Context, uri: Uri): Result<List<LiveImage>> = withContext(Dispatchers.IO) {
         runCatching {
@@ -179,19 +237,11 @@ object FileAttachments {
                     if (pages == 0) throw IllegalArgumentException("$name 没有页面")
                     (0 until pages).map { index ->
                         renderer.openPage(index).use { page ->
-                            val width = PDF_RENDER_WIDTH
-                            val height = (width.toFloat() * page.height / page.width).toInt().coerceAtLeast(1)
-                            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                            // PDF pages are transparent by default; white avoids black backgrounds.
-                            bitmap.eraseColor(Color.WHITE)
-                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            val out = ByteArrayOutputStream()
-                            bitmap.compress(Bitmap.CompressFormat.JPEG, PDF_JPEG_QUALITY, out)
-                            bitmap.recycle()
-                            val data = out.toByteArray()
-                            if (data.size > ImageAttachments.MAX_IMAGE_BYTES) {
-                                throw IllegalArgumentException("$name 第 ${index + 1} 页过大，无法发送")
-                            }
+                            val data = pdfRenderSteps(page.width, page.height)
+                                .firstNotNullOfOrNull { step -> renderPdfPage(page, step) }
+                                ?: throw IllegalArgumentException(
+                                    "$name 第 ${index + 1} 页压缩后仍超过 ${PDF_PAGE_BYTES / 1024} KB，无法发送"
+                                )
                             LiveImage("image/jpeg", Base64.getEncoder().encodeToString(data))
                         }
                     }
