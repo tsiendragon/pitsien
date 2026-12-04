@@ -1,36 +1,28 @@
 /**
  * Photon image processing wrapper.
  *
- * This module provides a unified interface to @silvia-odwyer/photon-node that works in:
- * 1. Node.js (development, npm run build)
- * 2. Bun compiled binaries (standalone distribution)
- *
- * The challenge: photon-node's CJS entry uses fs.readFileSync(__dirname + '/photon_rs_bg.wasm')
- * which bakes the build machine's absolute path into Bun compiled binaries.
- *
- * Solution:
- * 1. Patch fs.readFileSync to redirect missing photon_rs_bg.wasm reads
- * 2. Copy photon_rs_bg.wasm next to the executable in build:binary
+ * Node release bundles load the pinned CommonJS entry and WASM copied into dist/photon.
+ * Source, regular npm installs, and Bun binaries load the installed package; the read hook
+ * handles Bun's baked-in WASM path without affecting other filesystem reads.
  */
-
 import type { PathOrFileDescriptor } from "fs";
 import { createRequire } from "module";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { getBundledPhotonModulePath, isBundledNode } from "../config.ts";
 
 const require = createRequire(import.meta.url);
 const fs = require("fs") as typeof import("fs");
 
-// Re-export types from the main package
 export type { PhotonImage as PhotonImageType } from "@silvia-odwyer/photon-node";
 
+type Photon = typeof import("@silvia-odwyer/photon-node");
 type ReadFileSync = typeof fs.readFileSync;
 
 const WASM_FILENAME = "photon_rs_bg.wasm";
 
-// Lazy-loaded photon module
-let photonModule: typeof import("@silvia-odwyer/photon-node") | null = null;
-let loadPromise: Promise<typeof import("@silvia-odwyer/photon-node") | null> | null = null;
+let photonModule: Photon | null = null;
+let loadPromise: Promise<Photon> | null = null;
 
 function pathOrNull(file: PathOrFileDescriptor): string | null {
 	if (typeof file === "string") {
@@ -109,31 +101,31 @@ function patchPhotonWasmRead(): () => void {
 	};
 }
 
-/**
- * Load the photon module asynchronously.
- * Returns cached module on subsequent calls.
- */
-export async function loadPhoton(): Promise<typeof import("@silvia-odwyer/photon-node") | null> {
-	if (photonModule) {
+function importPhoton(): Promise<Photon> {
+	return import("@silvia-odwyer/photon-node");
+}
+
+/** Load Photon once, or reject with the module/WASM loading failure. */
+export async function loadPhoton(): Promise<Photon> {
+	if (photonModule) return photonModule;
+	const pendingLoad =
+		loadPromise ??
+		(async () => {
+			if (isBundledNode) return require(getBundledPhotonModulePath()) as Photon;
+			const restoreReadFileSync = patchPhotonWasmRead();
+			try {
+				return await importPhoton();
+			} finally {
+				restoreReadFileSync();
+			}
+		})();
+	loadPromise = pendingLoad;
+
+	try {
+		photonModule = await pendingLoad;
 		return photonModule;
+	} catch (error) {
+		if (loadPromise === pendingLoad) loadPromise = null;
+		throw new Error("Could not load the Photon image processor", { cause: error });
 	}
-
-	if (loadPromise) {
-		return loadPromise;
-	}
-
-	loadPromise = (async () => {
-		const restoreReadFileSync = patchPhotonWasmRead();
-		try {
-			photonModule = await import("@silvia-odwyer/photon-node");
-			return photonModule;
-		} catch {
-			photonModule = null;
-			return photonModule;
-		} finally {
-			restoreReadFileSync();
-		}
-	})();
-
-	return loadPromise;
 }

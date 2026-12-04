@@ -429,6 +429,11 @@ export function getPackageDir(): string {
 	return findNodePackageDir(__dirname);
 }
 
+/** Get the Photon CommonJS entry shipped for the self-contained Node release bundle. */
+export function getBundledPhotonModulePath(): string {
+	return join(getPackageDir(), "dist", "photon", "photon_rs.js");
+}
+
 /**
  * Get path to built-in themes directory (shipped with package)
  * - For Bun binary: theme/ next to executable

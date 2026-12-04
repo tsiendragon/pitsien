@@ -36,6 +36,7 @@ port.once("message", (message: unknown) => {
 			const response: ResizeImageWorkerResponse = {
 				type: IMAGE_RESIZE_WORKER_RESPONSE_TYPE,
 				error: error instanceof Error ? error.message : String(error),
+				errorName: error instanceof Error ? error.name : "Error",
 			};
 			port.postMessage(response);
 		}

@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import { isBundledNode } from "../config.ts";
 import {
 	IMAGE_RESIZE_WORKER_RESPONSE_TYPE,
 	type ImageResizeOptions,
@@ -100,11 +101,19 @@ export async function resizeImage(
 	if (typeof process.versions.bun === "string") {
 		try {
 			return await resizeImageInWorker("./src/utils/image-resize-worker.ts", inputBytes, mimeType, options);
-		} catch {}
+		} catch {
+			return resizeImageInProcess(inputBytes, mimeType, options);
+		}
 	}
 
+	// A data URL has no file base for createRequire(import.meta.url). Bootstrap the real worker
+	// from the data URL so both the shared bundle banner and Photon resolve against its file URL.
+	const workerBootstrap = `import(${JSON.stringify(workerUrl.href)});`;
+	const workerSpecifier = isBundledNode
+		? new URL(`data:text/javascript;base64,${Buffer.from(workerBootstrap).toString("base64")}`)
+		: workerUrl;
 	try {
-		return await resizeImageInWorker(workerUrl, inputBytes, mimeType, options);
+		return await resizeImageInWorker(workerSpecifier, inputBytes, mimeType, options);
 	} catch {
 		return resizeImageInProcess(inputBytes, mimeType, options);
 	}

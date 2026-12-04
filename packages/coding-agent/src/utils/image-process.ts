@@ -64,6 +64,10 @@ async function normalizeImage(bytes: Uint8Array, mimeType: string): Promise<Norm
 	};
 }
 
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
 function conversionHint(from: string | undefined, to: string): string | undefined {
 	if (!from || from === to) return undefined;
 	return `[Image converted from ${from} to ${to}.]`;
@@ -75,35 +79,45 @@ export async function processImage(
 	options?: ProcessImageOptions,
 ): Promise<ProcessImageResult> {
 	const autoResizeImages = options?.autoResizeImages ?? true;
-	const normalized = await normalizeImage(bytes, mimeType);
-	if (!normalized) {
-		return {
-			ok: false,
-			message: "[Image omitted: could not be converted to a supported inline image format.]",
-		};
+	let normalized: NormalizedImage | null;
+	try {
+		normalized = await normalizeImage(bytes, mimeType);
+		if (!normalized) {
+			throw new Error("Could not convert the image to PNG");
+		}
+	} catch (error) {
+		return { ok: false, message: `[Image omitted: image conversion failed: ${errorMessage(error)}.]` };
 	}
 
 	if (autoResizeImages) {
-		const resized = await resizeImage(normalized.bytes, normalized.mimeType, options?.resizeOptions);
-		if (!resized) {
+		try {
+			const resized = await resizeImage(normalized.bytes, normalized.mimeType, options?.resizeOptions);
+			if (!resized) {
+				return {
+					ok: false,
+					message: "[Image omitted: could not be resized below the inline image size limit.]",
+				};
+			}
+
+			const hints: string[] = [];
+			const convertedHint = conversionHint(normalized.convertedFrom, resized.mimeType);
+			if (convertedHint) hints.push(convertedHint);
+			const dimensionNote = formatDimensionNote(resized);
+			if (dimensionNote) hints.push(dimensionNote);
+
+			return {
+				ok: true,
+				data: resized.data,
+				mimeType: resized.mimeType,
+				hints,
+			};
+		} catch (error) {
+			const message = errorMessage(error);
 			return {
 				ok: false,
-				message: "[Image omitted: could not be resized below the inline image size limit.]",
+				message: `[Image omitted: ${message.startsWith("Could not ") ? message : `image resize failed: ${message}`}.]`,
 			};
 		}
-
-		const hints: string[] = [];
-		const convertedHint = conversionHint(normalized.convertedFrom, resized.mimeType);
-		if (convertedHint) hints.push(convertedHint);
-		const dimensionNote = formatDimensionNote(resized);
-		if (dimensionNote) hints.push(dimensionNote);
-
-		return {
-			ok: true,
-			data: resized.data,
-			mimeType: resized.mimeType,
-			hints,
-		};
 	}
 
 	const hints: string[] = [];

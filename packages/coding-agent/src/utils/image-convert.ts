@@ -22,10 +22,6 @@ function encodePng(photon: Photon, bytes: Uint8Array): Uint8Array | null {
 
 export async function convertImageBytesToPng(bytes: Uint8Array): Promise<Uint8Array | null> {
 	const photon = await loadPhoton();
-	if (!photon) {
-		// Photon not available, can't convert
-		return null;
-	}
 	return encodePng(photon, bytes);
 }
 
@@ -43,7 +39,12 @@ export async function convertToPng(
 	}
 
 	const bytes = new Uint8Array(Buffer.from(base64Data, "base64"));
-	const pngBytes = await convertImageBytesToPng(bytes);
+	let pngBytes: Uint8Array | null;
+	try {
+		pngBytes = await convertImageBytesToPng(bytes);
+	} catch {
+		return null;
+	}
 	if (!pngBytes) {
 		return null;
 	}
@@ -59,8 +60,12 @@ export async function convertToPng(
  * Returns undefined if photon cannot be loaded.
  */
 export async function loadPngTranscoder(): Promise<ImageTranscoder | undefined> {
-	const photon = await loadPhoton();
-	if (!photon) return undefined;
+	let photon: Photon;
+	try {
+		photon = await loadPhoton();
+	} catch {
+		return undefined;
+	}
 	return (base64Data) => {
 		const pngBytes = encodePng(photon, new Uint8Array(Buffer.from(base64Data, "base64")));
 		return pngBytes ? Buffer.from(pngBytes).toString("base64") : null;
@@ -77,12 +82,14 @@ let pngTranscoderRegistered = false;
  */
 export function ensurePngTranscoder(onRegistered: () => void): void {
 	if (pngTranscoderRegistered || getCapabilities().images !== "kitty") return;
-	pngTranscoderLoad ??= loadPngTranscoder().then((transcoder) => {
-		if (!transcoder) return false;
-		setImageTranscoder(transcoder);
-		pngTranscoderRegistered = true;
-		return true;
-	});
+	pngTranscoderLoad ??= loadPngTranscoder()
+		.then((transcoder) => {
+			if (!transcoder) return false;
+			setImageTranscoder(transcoder);
+			pngTranscoderRegistered = true;
+			return true;
+		})
+		.catch(() => false);
 	void pngTranscoderLoad.then((registered) => {
 		if (registered) onRegistered();
 	});

@@ -118,6 +118,11 @@ it("loadPngTranscoder converts synchronously to oriented PNG data", async () => 
 });
 
 describe("resizeImage", () => {
+	it("rejects malformed input with a decode error", async () => {
+		await expect(resizeImageInProcess(Buffer.from("not a PNG"), "image/png")).rejects.toMatchObject({
+			name: "ImageDecodeError",
+		});
+	});
 	it("should keep caller input bytes intact", async () => {
 		const input = new Uint8Array(imageBytes(TINY_PNG));
 		const originalByteLength = input.byteLength;

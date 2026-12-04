@@ -229,11 +229,15 @@ export async function readClipboardImage(options?: {
 
 	// Convert unsupported formats (e.g., Windows DIB data wrapped as BMP) to PNG
 	if (!isSupportedImageMimeType(image.mimeType)) {
-		const pngBytes = await convertToPng(image.bytes);
-		if (!pngBytes) {
+		try {
+			const pngBytes = await convertToPng(image.bytes);
+			if (!pngBytes) {
+				return null;
+			}
+			return { bytes: pngBytes, mimeType: "image/png" };
+		} catch {
 			return null;
 		}
-		return { bytes: pngBytes, mimeType: "image/png" };
 	}
 
 	return image;
