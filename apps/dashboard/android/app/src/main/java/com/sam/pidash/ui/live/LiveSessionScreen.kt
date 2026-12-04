@@ -54,6 +54,7 @@ import com.sam.pidash.ui.theme.Tints
 import com.sam.pidash.ui.theme.ProseMaxWidth
 import com.sam.pidash.ui.theme.Motion
 import com.sam.pidash.ui.theme.Spacing
+import com.sam.pidash.data.local.DiagnosticsConnectionState
 import com.sam.pidash.data.remote.FileAttachments
 import com.sam.pidash.data.remote.ImageAttachments
 import com.sam.pidash.data.voice.VoiceInputController
@@ -108,8 +109,11 @@ import com.sam.pidash.domain.model.appendVoiceTranscript
 import com.sam.pidash.domain.model.voiceAsrContext
 import com.sam.pidash.domain.model.voicePolishContext
 import com.sam.pidash.ui.theme.Radii
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
+import java.io.IOException
 
 private data class LiveScrollObservation(
     val scrolling: Boolean,
@@ -200,6 +204,7 @@ fun LiveSessionScreen(
     val context = LocalContext.current
     val notifier = remember { (context.applicationContext as PiDashApp).notifier }
     val settingsPrefs = remember { (context.applicationContext as PiDashApp).settingsPrefs }
+    val diagnostics = remember { (context.applicationContext as PiDashApp).diagnostics }
     val keyboard = LocalSoftwareKeyboardController.current
     val voicePolish by settingsPrefs.voicePolish.collectAsState()
     val voicePolishUseContext by settingsPrefs.voicePolishContext.collectAsState()
@@ -468,6 +473,36 @@ fun LiveSessionScreen(
     // The complete view and the detail page share one grouping: consecutive thinking and
     // tool calls fold into a single trace block instead of alternating cards and bare rows.
     val rows = remember(timeline) { groupActivityDetail(timeline) }
+    val backendState = backendStates[sessionKey.backendId]
+    val connectionState = when {
+        summary?.status == "reconnecting" -> DiagnosticsConnectionState.RECONNECTING
+        backendState?.connected == true -> DiagnosticsConnectionState.CONNECTED
+        backendState?.needsToken == true -> DiagnosticsConnectionState.NEEDS_AUTH
+        backendState != null -> DiagnosticsConnectionState.DISCONNECTED
+        else -> DiagnosticsConnectionState.UNKNOWN
+    }
+    // The trail is written with fsync, so it runs off the main thread; a full or unwritable
+    // disk keeps the app running and is reported once through the snackbar instead.
+    LaunchedEffect(sessionKey, detail != null, timeline.size, rows.size, cachedSnapshot != null, connectionState) {
+        val recorded = withContext(Dispatchers.IO) {
+            try {
+                diagnostics.recordLiveBreadcrumb(
+                    backendId = sessionKey.backendId,
+                    slotKey = sessionKey.slotKey,
+                    detailPresent = detail != null,
+                    timelineCount = timeline.size,
+                    rowCount = rows.size,
+                    cachedSnapshot = cachedSnapshot != null,
+                    connectionState = connectionState,
+                )
+            } catch (_: IOException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+        }
+        if (!recorded) notice = "无法保存诊断记录（存储空间不足或不可写）"
+    }
     // Expansion lives above the list so scrolling a folded trace off screen does not forget it.
     val traceExpansion = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
     val showingActivities = viewMode == "activity" && activities.isNotEmpty()
@@ -790,6 +825,22 @@ fun LiveSessionScreen(
                                 text = { Text("复制会话路径") },
                                 enabled = sessionPath.isNotBlank(),
                                 onClick = { menu = false; copyText(sessionPath) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("复制诊断信息") },
+                                // Reading crash logs is disk work; only the finished text returns
+                                // to the main thread, because the clipboard belongs to it.
+                                onClick = {
+                                    menu = false
+                                    scope.launch {
+                                        val text = withContext(Dispatchers.IO) { diagnostics.exportText() }
+                                            .getOrElse { error ->
+                                                notice = "无法读取诊断信息：${error.javaClass.simpleName}"
+                                                return@launch
+                                            }
+                                        copyText(text)
+                                    }
+                                },
                             )
                             listOf("meta" to "改名 / 表情 / 颜色 / 标签", "model" to "选择模型", "thinking" to "思考强度",
                                 "tree" to "会话树（只读）").forEach { (id, label) ->

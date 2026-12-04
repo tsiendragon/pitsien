@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.sam.pidash.data.local.BackendStore
 import com.sam.pidash.data.local.DisplayPrefs
+import com.sam.pidash.data.local.DiagnosticsStore
 import com.sam.pidash.data.local.DataStoreLastSessionStore
 import com.sam.pidash.data.local.EncryptedLiveCookieStore
 import com.sam.pidash.data.local.EncryptedSessionListCache
@@ -38,6 +39,9 @@ class PiDashApp : Application() {
     lateinit var settingsPrefs: SettingsPrefs
         private set
 
+    lateinit var diagnostics: DiagnosticsStore
+        private set
+
     lateinit var sessionListCache: EncryptedSessionListCache
         private set
 
@@ -53,6 +57,8 @@ class PiDashApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        diagnostics = DiagnosticsStore(this)
+        diagnostics.installUncaughtExceptionHandler()
         settingsPrefs = SettingsPrefs(this)
         liveDetailCache = EncryptedLiveDetailCache(
             root = java.io.File(noBackupFilesDir, "live-detail-cache-v1"),
