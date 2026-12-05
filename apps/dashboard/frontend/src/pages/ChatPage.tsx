@@ -334,7 +334,15 @@ export default function ChatPage() {
     if (panel.dirty && !panelCloseConfirm.confirm()) return
     panel.closePanel()
   }, [panel.dirty, panel.closePanel, panelCloseConfirm.confirm])
-  /** 「Clear」abandons the running session: arm it instead of using window.confirm. */
+  /** 「Clear」abandons the running turn, so while a turn is running the press is
+   *  armed in-page (first press) and only executes on the second. Idle Clear
+   *  stays one tap, and the final behaviour (`/clear` → new empty session with
+   *  the old conversation kept in the file) is unchanged. */
+  const clearConfirm = useArmedConfirm()
+  // Running + armed = the button shows the confirming label.
+  const clearArmed = slotRunning && clearConfirm.armed
+  // A turn that ended or a slot switch invalidates a pending arming.
+  useEffect(() => { clearConfirm.disarm() }, [slotRunning, activeSlot, clearConfirm.disarm])
   const [documentPreview, setDocumentPreview] = useState<{ filePath: string; content: string; loading: boolean; error: string | null } | null>(null)
   // Comments on the full-screen preview live in the same sidecar as the side panel.
   const previewComments = useDocumentComments(documentPreview?.filePath ?? null)
@@ -1007,13 +1015,14 @@ export default function ChatPage() {
   const runQuickCommand = useCallback(async (kind: 'compact' | 'clear', command: string): Promise<void> => {
     if (quickAction) return
     // Compact can't run mid-generation; clear may — it abandons the current turn.
-    // Clear is ONE click: the old two-step arm only existed because browsers answer
-    // `window.confirm` with a silent `false`, and it made the button look broken
-    // whenever the arm window had quietly expired.
+    // That is exactly why a running clear is armed: one stray tap mid-turn must not
+    // throw the turn away. The arm lives in-page (no `window.confirm`, which
+    // browsers answer with a silent `false`), so the button always reacts.
     if (kind === 'compact' && slotRunning) return
+    if (kind === 'clear' && slotRunning && !clearConfirm.confirm()) return
     setQuickAction(kind)
     try { await send(command) } finally { setQuickAction(undefined) }
-  }, [quickAction, send, slotRunning])
+  }, [quickAction, send, slotRunning, clearConfirm.confirm])
 
   /** One-tap quick prompt from the right rail (handoff, wrap-up, …). */
   const sendQuickPrompt = useCallback(async (text: string): Promise<void> => {
@@ -1807,7 +1816,7 @@ export default function ChatPage() {
                 onInput={e => { const t = e.target as HTMLTextAreaElement; const cap = prefillHint ? 320 : 140; t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, cap) + 'px' }} />
               </div>
               <button type="button" onClick={() => { void runQuickCommand('compact', '/compact') }} disabled={!activeSlot || slotRunning || !!quickAction || slotStopping} className="hidden md:inline-flex h-[44px] items-center rounded-lg border border-border bg-bg-elevated px-2.5 text-2xs text-muted hover:border-accent hover:text-accent disabled:opacity-40" title="压缩当前 session context">{quickAction === 'compact' ? '压缩中…' : 'Compact'}</button>
-              <button type="button" onClick={() => { void runQuickCommand('clear', '/clear') }} disabled={!!quickAction || slotStopping} className="hidden md:inline-flex h-[44px] items-center rounded-lg border border-danger bg-danger-subtle px-2.5 text-2xs text-danger hover:border-danger disabled:opacity-40" title="点击即开始新的空 session（当前回合会被放弃，旧对话保留在文件中）">{quickAction === 'clear' ? '清理中…' : 'Clear'}</button>
+              <button type="button" onClick={() => { void runQuickCommand('clear', '/clear') }} disabled={!!quickAction || slotStopping} aria-label={clearArmed ? '确认 Clear' : 'Clear'} className={`hidden md:inline-flex h-[44px] items-center rounded-lg border border-danger bg-danger-subtle px-2.5 text-2xs text-danger hover:border-danger disabled:opacity-40${clearArmed ? ' ring-1 ring-danger font-semibold' : ''}`} title={!slotRunning ? '点击即开始新的空 session（旧对话保留在文件中）' : clearArmed ? '再点一次即放弃当前回合并开始新的空 session' : '当前回合正在运行：点击需二次确认才会放弃，第一次点击只是进入确认态'}>{quickAction === 'clear' ? '清理中…' : clearArmed ? '确认 Clear' : 'Clear'}</button>
               <div className="relative hidden md:block">
                 <button type="button" onClick={() => setShowQuickModelMenu(value => !value)} disabled={!!quickAction || slotStopping} className="h-[44px] max-w-[180px] truncate rounded-lg border border-border bg-bg-elevated px-2.5 text-2xs text-muted hover:border-accent hover:text-accent disabled:opacity-40" title="切换当前模型">{currentSlot?.model ? `模型 · ${modelDisplay}` : '模型'}</button>
                 {showQuickModelMenu && <div className="absolute bottom-full right-0 z-50 mb-2 max-h-72 w-[min(360px,calc(100vw-2rem))] overflow-auto rounded-lg border border-border bg-card p-2 shadow-xl">

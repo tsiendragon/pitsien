@@ -217,6 +217,11 @@ export interface WorkbenchSubmission<T> {
   readonly completion: Promise<T>;
 }
 
+export interface WorkbenchShutdownPreparation {
+  readonly interrupted: readonly WorkbenchJobSnapshot[];
+  readonly message: string;
+}
+
 export interface WorkbenchJobQuery {
   readonly completed: readonly WorkbenchJobSnapshot[];
   readonly pending: readonly WorkbenchJobSnapshot[];
@@ -955,6 +960,8 @@ export class WorkbenchController {
     string,
     { readonly role?: string; readonly tier?: string }
   >();
+  /** Prevent the asynchronous submission rejection from duplicating a shutdown row. */
+  private readonly shutdownSettlements = new Set<string>();
   /** Heartbeat sink installed for this controller's ledger, if any. */
   private activitySink:
     | ((entry: JobActivityRawEntry, settled: boolean) => void)
@@ -2738,6 +2745,48 @@ export class WorkbenchController {
     }
   }
 
+  /** Snapshot and persist active jobs before dispose; the caller still owns termination. */
+  prepareShutdown(reason: string): WorkbenchShutdownPreparation {
+    const interrupted = this.jobs
+      .list()
+      .filter(
+        (job) =>
+          job.status === "queued" ||
+          job.status === "running" ||
+          job.status === "paused",
+      );
+    if (interrupted.length === 0) {
+      return Object.freeze({
+        interrupted: Object.freeze([]),
+        message: "No background subagent tasks were interrupted.",
+      });
+    }
+    const error = `Interrupted by session shutdown (reason: ${reason}).`;
+    for (const job of interrupted) {
+      this.shutdownSettlements.add(job.workId);
+      this.recordSettlement(
+        Object.freeze({
+          ...job,
+          status: "interrupted",
+          completedAt: Date.now(),
+          error,
+        }),
+        undefined,
+      );
+    }
+    const tasks = interrupted
+      .slice(0, 10)
+      .map((job) => `- ${job.workId}: ${job.label}`)
+      .join("\n");
+    const omitted = interrupted.length > 10
+      ? `\n...and ${interrupted.length - 10} more (${interrupted.length} total).`
+      : "";
+    return Object.freeze({
+      interrupted: Object.freeze(interrupted),
+      message: `有 ${interrupted.length} 个后台子代理任务因会话结束被中断（reason: ${reason}）。\n${tasks}${omitted}`,
+    });
+  }
+
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
@@ -2820,10 +2869,18 @@ export class WorkbenchController {
       } catch (error) {
         return { ok: false, error: errorMessage(error) };
       }
-      void this.runWorkflow(request).catch((error: unknown) =>
-        this.runtime.reportCommandError(errorMessage(error)),
-      );
-      return { ok: true, accepted: "volatile", workflowId };
+      try {
+        const submission = this.submitWorkflow(request, true);
+        void submission.completion.catch(() => undefined);
+        return {
+          ok: true,
+          accepted: "volatile",
+          workId: submission.handle.workId,
+          workflowId,
+        };
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) };
+      }
     }
     if (command.type === "pause-workflow") {
       if (!command.workflowId?.trim()) {
@@ -2908,23 +2965,25 @@ export class WorkbenchController {
     const invalidTask = this.invalidTask(command.task);
     if (invalidTask) return { ok: false, error: invalidTask };
     if (!command.cwd?.trim()) return { ok: false, error: "invalid_cwd" };
-    this.launch(
-      {
+    try {
+      const submission = this.submitAgent({
         task: command.task,
         label: command.label,
-        isolation: "process",
-        foreground: true,
         cwd: command.cwd,
+        model: command.model,
+        thinking: command.thinking,
         signal: this.lifetimeAbort.signal,
-      },
-      {
-        task: command.task,
-        cwd: command.cwd,
-        ...(command.model ? { model: command.model } : {}),
-        ...(command.thinking ? { thinking: command.thinking } : {}),
-      },
-    );
-    return { ok: true, accepted: "volatile" };
+        retainSession: true,
+      }, true);
+      void submission.completion.catch(() => undefined);
+      return {
+        ok: true,
+        accepted: "volatile",
+        workId: submission.handle.workId,
+      };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
   }
 
   private settleJob(
@@ -2937,7 +2996,9 @@ export class WorkbenchController {
       queueCompletion: before?.background ?? false,
     });
     const job = this.jobs.get(workId);
-    if (job) this.recordSettlement(job, options.result);
+    if (job && !this.shutdownSettlements.delete(workId)) {
+      this.recordSettlement(job, options.result);
+    }
     if (job?.background) this.onJobSettled?.(job);
   }
 
@@ -3235,6 +3296,16 @@ export class WorkbenchController {
     if (!conversation) return;
     conversation.status = event.run.status;
     conversation.latestRunStatus = event.run.status;
+    // Retain the failed Run's transcript, but never offer a follow-up to a
+    // child whose process has already been removed by the provider.
+    if (
+      event.run.status === "failed" &&
+      conversation.availability === "ready" &&
+      !this.provider.hasSession(conversation.id)
+    ) {
+      conversation.availability = "unavailable";
+      conversation.pendingMessages.length = 0;
+    }
     conversation.activeRunId = undefined;
     conversation.updatedAt = event.session.updatedAt;
     conversation.error = event.error;

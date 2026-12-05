@@ -235,6 +235,227 @@ describe('useVoiceInput realtime streaming', () => {
     const { result } = renderHook(() => useVoiceInput())
     return expect(result.current.stopAndFlush()).resolves.toBe('')
   })
+
+  it('keeps the visible provisional tail when the socket really disconnects mid-sentence', async () => {
+    stubBrowserEnvironment()
+    const onTranscript = vi.fn()
+    const { result } = renderHook(() => useVoiceInput({ onTranscript }))
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.listening).toBe(true))
+
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.text',
+      text: '这是还没说',
+      stash: '完的一句',
+    }))
+    expect(result.current.interimTranscript).toBe('这是还没说完的一句')
+
+    act(() => latestSocket().close())
+
+    expect(onTranscript).toHaveBeenCalledTimes(1)
+    expect(onTranscript).toHaveBeenCalledWith('这是还没说完的一句')
+    expect(result.current.interimTranscript).toBe('')
+    expect(result.current.listening).toBe(false)
+    expect(result.current.transcribing).toBe(false)
+    expect(result.current.error).toContain('中断')
+    // A disconnect must not silently start a fresh recording.
+    expect(FakeWebSocket.instances).toHaveLength(1)
+  })
+
+  it('keeps a repeated provisional after its text was already finalized in an earlier segment', async () => {
+    stubBrowserEnvironment()
+    const onTranscript = vi.fn()
+    const { result } = renderHook(() => useVoiceInput({ onTranscript }))
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.listening).toBe(true))
+
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.completed',
+      transcript: '重复的一句',
+    }))
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.text',
+      text: '重复的一句',
+      stash: '',
+    }))
+    expect(result.current.interimTranscript).toBe('重复的一句')
+
+    act(() => latestSocket().close())
+
+    expect(onTranscript.mock.calls.map(call => call[0])).toEqual(['重复的一句', '重复的一句'])
+    expect(result.current.interimTranscript).toBe('')
+  })
+
+  it('keeps the visible provisional when a completion arrives without text', async () => {
+    stubBrowserEnvironment()
+    const onTranscript = vi.fn()
+    const { result } = renderHook(() => useVoiceInput({ onTranscript }))
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.listening).toBe(true))
+
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.text',
+      text: '还在说',
+      stash: '的话',
+    }))
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.completed',
+      transcript: '   ',
+    }))
+
+    expect(onTranscript).not.toHaveBeenCalled()
+    expect(result.current.interimTranscript).toBe('还在说的话')
+
+    act(() => latestSocket().close())
+
+    expect(onTranscript.mock.calls.map(call => call[0])).toEqual(['还在说的话'])
+    expect(result.current.interimTranscript).toBe('')
+  })
+
+  it('keeps confirmed segments and then the tail when the service reports an error', async () => {
+    stubBrowserEnvironment()
+    const onTranscript = vi.fn()
+    const { result } = renderHook(() => useVoiceInput({ onTranscript }))
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.listening).toBe(true))
+
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.completed',
+      transcript: '第一段已确认',
+    }))
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.text',
+      text: '第二段',
+      stash: '预览',
+    }))
+    act(() => latestSocket().receive({ type: 'error', message: '识别失败' }))
+
+    expect(onTranscript.mock.calls.map(call => call[0])).toEqual(['第一段已确认', '第二段预览'])
+    expect(result.current.error).toBe('识别失败')
+    expect(result.current.listening).toBe(false)
+  })
+
+  it('replaces the preview with the completed segment instead of appending both', async () => {
+    stubBrowserEnvironment()
+    const onTranscript = vi.fn()
+    const { result } = renderHook(() => useVoiceInput({ onTranscript }))
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.listening).toBe(true))
+
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.text',
+      text: '今天天气',
+      stash: '不错',
+    }))
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.completed',
+      transcript: '今天天气不错。',
+    }))
+    act(() => result.current.stop())
+    act(() => latestSocket().receive({ type: 'finished' }))
+
+    expect(onTranscript).toHaveBeenCalledTimes(1)
+    expect(onTranscript).toHaveBeenCalledWith('今天天气不错。')
+    expect(result.current.error).toBeUndefined()
+  })
+
+  it('keeps the visible tail when the service finishes without a final segment', async () => {
+    stubBrowserEnvironment()
+    const onTranscript = vi.fn()
+    const { result } = renderHook(() => useVoiceInput({ onTranscript }))
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.listening).toBe(true))
+
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.text',
+      text: '收尾',
+      stash: '这句没定稿',
+    }))
+    act(() => result.current.stop())
+    act(() => latestSocket().receive({ type: 'finished' }))
+
+    expect(onTranscript.mock.calls.map(call => call[0])).toEqual(['收尾这句没定稿'])
+    expect(result.current.listening).toBe(false)
+    expect(result.current.transcribing).toBe(false)
+    // Words were recovered, so it is not an empty-recognition failure.
+    expect(result.current.error).toBeUndefined()
+    expect(stopTrack).toHaveBeenCalled()
+  })
+
+  it('ignores stale events from a capture that already ended', async () => {
+    stubBrowserEnvironment()
+    const onTranscript = vi.fn()
+    const { result } = renderHook(() => useVoiceInput({ onTranscript }))
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.listening).toBe(true))
+
+    const socket = latestSocket()
+    act(() => socket.receive({ type: 'conversation.item.input_audio_transcription.completed', transcript: '唯一一句' }))
+    act(() => result.current.stop())
+    act(() => socket.receive({ type: 'finished' }))
+
+    act(() => {
+      socket.receive({ type: 'conversation.item.input_audio_transcription.text', text: '迟到', stash: '预览' })
+      socket.receive({ type: 'conversation.item.input_audio_transcription.completed', transcript: '迟到的一句' })
+      socket.receive({ type: 'finished' })
+      socket.close()
+    })
+
+    expect(onTranscript).toHaveBeenCalledTimes(1)
+    expect(result.current.interimTranscript).toBe('')
+    expect(result.current.error).toBeUndefined()
+  })
+
+  it('bounds a manual finish and keeps the last preview when no confirmation arrives', async () => {
+    stubBrowserEnvironment()
+    const onTranscript = vi.fn()
+    const { result } = renderHook(() => useVoiceInput({ onTranscript }))
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.listening).toBe(true))
+
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.text',
+      text: '停',
+      stash: '在这里',
+    }))
+    vi.useFakeTimers()
+    try {
+      act(() => result.current.stop())
+      expect(result.current.transcribing).toBe(true)
+      act(() => { vi.advanceTimersByTime(10_001) })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    expect(result.current.transcribing).toBe(false)
+    expect(result.current.listening).toBe(false)
+    expect(onTranscript.mock.calls.map(call => call[0])).toEqual(['停在这里'])
+    expect(result.current.error).toContain('最后一段文字')
+  })
+
+  it('bounds a send flush and hands back the visible tail', async () => {
+    stubBrowserEnvironment()
+    const { result } = renderHook(() => useVoiceInput())
+    act(() => result.current.toggle())
+    await waitFor(() => expect(result.current.listening).toBe(true))
+
+    act(() => latestSocket().receive({
+      type: 'conversation.item.input_audio_transcription.text',
+      text: '发送',
+      stash: '时收尾',
+    }))
+    let flushed: Promise<string> = Promise.resolve('')
+    vi.useFakeTimers()
+    try {
+      act(() => { flushed = result.current.stopAndFlush() })
+      act(() => { vi.advanceTimersByTime(4_001) })
+    } finally {
+      vi.useRealTimers()
+    }
+
+    await expect(flushed).resolves.toBe('发送时收尾')
+    expect(result.current.transcribing).toBe(false)
+  })
 })
 
 describe('LiveSessionComposer realtime voice input', () => {
@@ -275,6 +496,128 @@ describe('LiveSessionComposer realtime voice input', () => {
       stash: '话',
     }))
     expect(screen.getByRole('status')).toHaveTextContent('正在识别：正在说话')
+  })
+
+  it('keeps the visible words in the draft when the socket really disconnects mid-sentence', async () => {
+    stubBrowserEnvironment()
+    const user = userEvent.setup()
+    const onSubmit = vi.fn(async () => {})
+    render(<LiveSessionComposer status="idle" onSubmit={onSubmit} />)
+    const input = screen.getByRole('textbox')
+    await user.type(input, '已有草稿')
+    await user.click(screen.getByRole('button', { name: '开始语音输入' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '停止录音并识别' })).toHaveAttribute('aria-pressed', 'true'))
+    const socket = latestSocket()
+
+    act(() => socket.receive({
+      type: 'conversation.item.input_audio_transcription.text',
+      text: '说到一半',
+      stash: '就断了',
+    }))
+    act(() => socket.close())
+
+    await waitFor(() => expect(input).toHaveValue('已有草稿 说到一半就断了'))
+    expect(screen.getByRole('alert')).toHaveTextContent('中断')
+    // A disconnect is not a send and must not restart recording on its own.
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(FakeWebSocket.instances).toHaveLength(1)
+
+    await user.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('已有草稿 说到一半就断了', undefined))
+  })
+
+  it('keeps dictated words when the send is rejected and sends them once on retry', async () => {
+    stubBrowserEnvironment()
+    const user = userEvent.setup()
+    const onSubmit = vi.fn(async () => {})
+    onSubmit.mockRejectedValueOnce(new Error('send failed')).mockResolvedValue(undefined)
+    render(<LiveSessionComposer status="idle" onSubmit={onSubmit} />)
+    const input = screen.getByRole('textbox')
+    await user.type(input, '草稿')
+
+    await user.click(screen.getByRole('button', { name: '开始语音输入' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '停止录音并识别' })).toHaveAttribute('aria-pressed', 'true'))
+    const socket = latestSocket()
+    await user.click(screen.getByRole('button', { name: '发送' }))
+    await act(async () => {
+      socket.receive({ type: 'conversation.item.input_audio_transcription.completed', transcript: '最后一句' })
+      socket.receive({ type: 'finished' })
+    })
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit).toHaveBeenCalledWith('草稿 最后一句', undefined)
+    // The rejected send put the dictated words back instead of swallowing them.
+    await waitFor(() => expect(input).toHaveValue('草稿 最后一句'))
+
+    await user.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2))
+    expect(onSubmit).toHaveBeenLastCalledWith('草稿 最后一句', undefined)
+    await waitFor(() => expect(input).toHaveValue(''))
+    expect(FakeWebSocket.instances).toHaveLength(1)
+  })
+
+  it('does not overwrite text typed while the last words are still being confirmed', async () => {
+    stubBrowserEnvironment()
+    const user = userEvent.setup()
+    const onSubmit = vi.fn(async () => {})
+    render(<LiveSessionComposer status="idle" onSubmit={onSubmit} />)
+    const input = screen.getByRole('textbox')
+    await user.type(input, '草稿')
+
+    await user.click(screen.getByRole('button', { name: '开始语音输入' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '停止录音并识别' })).toHaveAttribute('aria-pressed', 'true'))
+    const socket = latestSocket()
+    await user.click(screen.getByRole('button', { name: '发送' }))
+
+    act(() => socket.receive({
+      type: 'conversation.item.input_audio_transcription.text',
+      text: '最后',
+      stash: '一句',
+    }))
+    await user.type(input, ' 补充')
+    expect(input).toHaveValue('草稿 补充')
+
+    await act(async () => {
+      socket.receive({ type: 'conversation.item.input_audio_transcription.completed', transcript: '最后一句' })
+      socket.receive({ type: 'finished' })
+    })
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('草稿 最后一句', undefined))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends the visible words when confirming the last segment times out', async () => {
+    stubBrowserEnvironment()
+    const user = userEvent.setup()
+    const onSubmit = vi.fn(async () => {})
+    render(<LiveSessionComposer status="idle" onSubmit={onSubmit} />)
+    const input = screen.getByRole('textbox')
+    await user.type(input, '草稿')
+
+    await user.click(screen.getByRole('button', { name: '开始语音输入' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '停止录音并识别' })).toHaveAttribute('aria-pressed', 'true'))
+    const socket = latestSocket()
+    act(() => socket.receive({
+      type: 'conversation.item.input_audio_transcription.text',
+      text: '来不及',
+      stash: '确认',
+    }))
+    const sendButton = screen.getByRole('button', { name: '发送' })
+
+    // The service never confirms the last segment: sending must not hang on it.
+    await act(async () => {
+      vi.useFakeTimers()
+      try {
+        fireEvent.click(sendButton)
+        await vi.advanceTimersByTimeAsync(4_100)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('草稿 来不及确认', undefined))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(socket.sent.map(raw => JSON.parse(raw).type)).toContain('finish')
   })
 
   it('stops recording and sends the last dictated words when the user hits send', async () => {

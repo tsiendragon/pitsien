@@ -6,6 +6,7 @@ import { createInMemoryModelRegistry } from "./model-runtime-test-utils.ts";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../src/core/auth-storage.ts";
 import { createEventBus } from "../src/core/event-bus.ts";
@@ -16,18 +17,23 @@ import {
 	loadExtensions,
 } from "../src/core/extensions/loader.ts";
 import { ExtensionRunner, emitProjectTrustEvent } from "../src/core/extensions/runner.ts";
+import { isExtensionToolExecution } from "../src/core/extensions/tool-execution-context.ts";
 import type {
 	ExtensionActions,
 	ExtensionContextActions,
 	ExtensionFactory,
+	ExtensionToolContext,
 	ExtensionUIContext,
 	MarkdownMessageType,
 	ProviderConfig,
+	ToolDefinition,
 } from "../src/core/extensions/types.ts";
+import { wrapRegisteredTool } from "../src/core/extensions/wrapper.ts";
 import { KeybindingsManager, type KeyId } from "../src/core/keybindings.ts";
 import type { ModelRegistry } from "../src/core/model-registry.ts";
 import type { ScopedModel } from "../src/core/model-resolver.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
+import { createSyntheticSourceInfo } from "../src/core/source-info.ts";
 import { buildSystemPrompt } from "../src/core/system-prompt.ts";
 
 describe("ExtensionRunner", () => {
@@ -81,7 +87,7 @@ describe("ExtensionRunner", () => {
 	};
 
 	const extensionActions: ExtensionActions = {
-		sendMessage: () => {},
+		sendMessage: async () => {},
 		sendUserMessage: () => {},
 		appendEntry: () => {},
 		setSessionName: () => {},
@@ -461,6 +467,47 @@ describe("ExtensionRunner", () => {
 
 			expect(tools).toHaveLength(1);
 			expect(tools[0]?.definition.description).toBe("first");
+		});
+	});
+
+	describe("tool execution contracts", () => {
+		it("uses the four-argument AgentTool contract and supplies the extension context separately", async () => {
+			const result = await discoverAndLoadExtensions([], tempDir, tempDir);
+			const runner = new ExtensionRunner(result.extensions, result.runtime, tempDir, sessionManager, modelRegistry);
+			runner.bindCore(extensionActions, extensionContextActions);
+			const contexts: ExtensionToolContext[] = [];
+			const parameters = Type.Object({ value: Type.String() });
+			const execute: ToolDefinition<typeof parameters>["execute"] = async (
+				toolCallId,
+				params,
+				_signal,
+				_onUpdate,
+				ctx,
+			) => {
+				contexts.push(ctx);
+				expect(isExtensionToolExecution()).toBe(true);
+				return { content: [{ type: "text", text: `${toolCallId}:${params.value}` }], details: {} };
+			};
+			const tool = wrapRegisteredTool(
+				{
+					definition: {
+						name: "contextual",
+						label: "Contextual",
+						description: "Context test",
+						parameters,
+						execute,
+					},
+					sourceInfo: createSyntheticSourceInfo("<test:contextual>", { source: "local" }),
+				},
+				runner,
+			);
+
+			await expect(tool.execute("call-1", { value: "four-args" })).resolves.toMatchObject({
+				content: [{ text: "call-1:four-args" }],
+			});
+			expect(contexts).toHaveLength(1);
+			expect(contexts[0]?.cwd).toBe(tempDir);
+			expect(isExtensionToolExecution()).toBe(false);
 		});
 	});
 

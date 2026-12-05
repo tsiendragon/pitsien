@@ -330,12 +330,12 @@ describe("AgentSession queue characterization", () => {
 		]);
 
 		await waitForToolStart;
-		await harness.session.sendCustomMessage(
+		const delivery = harness.session.sendCustomMessage(
 			{ customType: "queue-test", content: "steer custom", display: true, details: { value: 1 } },
 			{ deliverAs: "steer" },
 		);
 		releaseToolExecution();
-		await promptPromise;
+		await Promise.all([promptPromise, delivery]);
 
 		expect(sawCustomMessage).toBe(true);
 		expect(
@@ -364,12 +364,12 @@ describe("AgentSession queue characterization", () => {
 		]);
 
 		await waitForToolStart;
-		await harness.session.sendCustomMessage(
+		const delivery = harness.session.sendCustomMessage(
 			{ customType: "queue-test", content: "follow-up custom", display: true, details: { value: 1 } },
 			{ deliverAs: "followUp" },
 		);
 		releaseToolExecution();
-		await promptPromise;
+		await Promise.all([promptPromise, delivery]);
 
 		expect(sawCustomMessage).toBe(true);
 		expect(

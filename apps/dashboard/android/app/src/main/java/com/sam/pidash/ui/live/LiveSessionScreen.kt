@@ -470,6 +470,9 @@ fun LiveSessionScreen(
         summary?.canonicalCwd?.takeIf { it.isNotBlank() } ?: summary?.cwd.orEmpty()
     }
     val copyText = rememberCopyText()
+    // The default activity view is one continuous conversation in projection order: user
+    // bubbles, card-less replies and one grey summary line per run of tool calls.
+    val conversationRows = remember(timeline) { groupConversation(timeline) }
     // The complete view and the detail page share one grouping: consecutive thinking and
     // tool calls fold into a single trace block instead of alternating cards and bare rows.
     val rows = remember(timeline) { groupActivityDetail(timeline) }
@@ -506,8 +509,18 @@ fun LiveSessionScreen(
     // Expansion lives above the list so scrolling a folded trace off screen does not forget it.
     val traceExpansion = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
     val showingActivities = viewMode == "activity" && activities.isNotEmpty()
-    val visibleCount = if (showingActivities) activities.size else rows.size
-    val visibleTail = if (showingActivities) activities.lastOrNull() else rows.lastOrNull()
+    // The activity view now reads the timeline, so its item count follows the conversation rows;
+    // it only falls back to the timeline list when the projection has no turns at all.
+    val visibleCount = when {
+        viewMode == "activity" && conversationRows.isNotEmpty() -> conversationRows.size
+        showingActivities -> activities.size
+        else -> rows.size
+    }
+    val visibleTail: Any? = when {
+        viewMode == "activity" && conversationRows.isNotEmpty() -> conversationRows.lastOrNull()
+        showingActivities -> activities.lastOrNull()
+        else -> rows.lastOrNull()
+    }
 
     // Opening/subscribing is strictly read-only. Repository owns foreground handling
     // and releasing our lease when the focused screen is disposed.
@@ -1437,7 +1450,33 @@ fun LiveSessionScreen(
                 // instead of stretching a 900 dp line of prose across the screen.
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                 val side = if (maxWidth > ProseMaxWidth) (maxWidth - ProseMaxWidth) / 2 else Spacing.md
-                if (viewMode == "activity" && activities.isNotEmpty()) LazyColumn(
+                if (viewMode == "activity" && conversationRows.isNotEmpty()) ConversationTimeline(
+                    rows = conversationRows,
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    // Extra bottom space keeps the "最新" pill off the last line when pinned.
+                    contentPadding = PaddingValues(
+                        start = side, end = side, top = Spacing.xs, bottom = 40.dp,
+                    ),
+                    onOpenPath = ::openPathPreview,
+                    onOpenUrl = ::openExternalUrl,
+                    onFork = { entryId -> notice = null; forkEntry = entryId; dialog = "fork" },
+                    enabled = !busy && !heldElsewhere && cachedSnapshot == null,
+                    onQuote = { item ->
+                        normalizeQuote(item.text)?.let { quoted ->
+                            if (quotes.size >= 4) notice = "一次最多引用 4 段"
+                            else quotes = quotes + AppQuote("q${item.id}", quoted, item.role, item.entryId)
+                        }
+                    },
+                    onAnnotate = { item ->
+                        val quoted = normalizeQuote(item.text).orEmpty()
+                        annotating = AppReviewItem("c${item.id}", selectionLabel(item.role), quoted.ifBlank { null }, "")
+                    },
+                    onLoadImages = ::loadFullDetail,
+                    fullDetailLoading = fullDetailLoading,
+                    fullDetailError = fullDetailError,
+                    onLoadFullDetail = ::loadFullDetail,
+                ) else if (viewMode == "activity" && activities.isNotEmpty()) LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     // Extra bottom space keeps the "最新" pill off the last line when pinned.

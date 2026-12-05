@@ -8,6 +8,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { wrapToolDefinition } from "../tools/tool-definition-wrapper.ts";
 import type { ExtensionRunner } from "./runner.ts";
+import { runInExtensionToolContext } from "./tool-execution-context.ts";
 import type { RegisteredTool } from "./types.ts";
 
 /**
@@ -15,9 +16,21 @@ import type { RegisteredTool } from "./types.ts";
  * Uses the runner's createToolContext() for consistent context across tools and event handlers.
  */
 export function wrapRegisteredTool(registeredTool: RegisteredTool, runner: ExtensionRunner): AgentTool {
-	return wrapToolDefinition(registeredTool.definition, (toolCallId, signal) =>
-		runner.createToolContext(toolCallId, signal),
-	);
+	const tool = wrapToolDefinition(registeredTool.definition);
+	return {
+		...tool,
+		// The core AgentTool contract has four arguments; ToolDefinition.execute has five.
+		execute: (toolCallId, params, signal, onUpdate) =>
+			runInExtensionToolContext(() =>
+				registeredTool.definition.execute(
+					toolCallId,
+					params,
+					signal,
+					onUpdate,
+					runner.createToolContext(toolCallId, signal),
+				),
+			),
+	};
 }
 
 /**

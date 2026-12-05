@@ -1,4 +1,5 @@
 import type { LiveSessionDetail, LiveSessionSummary } from '@shared/live-sessions'
+import { streamMessageOf } from './streamMessage'
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -21,11 +22,13 @@ function messageEntries(detail: LiveSessionDetail | undefined): Record<string, u
 }
 
 function messageOf(entry: Record<string, unknown>): Record<string, unknown> | undefined {
-  if (entry.type === 'message' && record(entry.message)) return record(entry.message)
-  if ((entry.type === 'message_end' || entry.type === 'message_update') && record(entry.data)) {
-    return record((entry.data as Record<string, unknown>).message)
+  if (entry.type === 'message') return record(entry.message)
+  if (entry.type !== 'message_start' && entry.type !== 'message_end' && entry.type !== 'message_update') return undefined
+  if (entry.type === 'message_update') {
+    const streamed = streamMessageOf(entry)
+    if (streamed) return streamed
   }
-  return undefined
+  return record(record(entry.data)?.message) ?? record(entry.message)
 }
 
 /** Normalize an explicit session name (agent `set_session_title` or web
@@ -104,13 +107,33 @@ function subagentStatusesOf(detail: LiveSessionDetail): Record<string, SubagentT
     const normalized = normalizeTaskStatus(status)
     if (normalized) statuses[workId] = normalized
   }
+  const toolCalls = new Map<string, string>()
   for (const entry of messageEntries(detail)) {
+    if (entry.type === 'custom_message' && entry.customType === 'subagent-workbench-completion') {
+      const details = record(entry.details)
+      set(details?.workId, details?.status || 'completed')
+      continue
+    }
     const message = messageOf(entry)
-    if (!message || typeof message.toolName !== 'string' || !message.toolName.startsWith('subagent_')) continue
+    if (!message) continue
+    if (message.role === 'assistant' && Array.isArray(message.content)) {
+      for (const part of message.content) {
+        const call = record(part)
+        if (call?.type === 'toolCall' && typeof call.id === 'string' && typeof call.name === 'string') toolCalls.set(call.id, call.name)
+      }
+    }
+    if (message.role !== 'toolResult') continue
+    const toolName = typeof message.toolName === 'string'
+      ? message.toolName
+      : typeof message.toolCallId === 'string' ? toolCalls.get(message.toolCallId) : undefined
+    if (!toolName?.startsWith('subagent_')) continue
     const toolDetails = record(message.details)
     if (!toolDetails) continue
     set(toolDetails.workId, toolDetails.status)
-    if (message.toolName === 'subagent_start') set(toolDetails.workId, 'queued')
+    // Only a receipt without a usable status falls back to `queued`: the Workbench
+    // also streams `subagent_start` updates that report `running`/`completed`
+    // (onUpdate in the tool), and a forced `queued` here would erase that evidence.
+    if (toolName === 'subagent_start' && !normalizeTaskStatus(toolDetails.status)) set(toolDetails.workId, 'queued')
     if (Array.isArray(toolDetails.completed)) for (const item of toolDetails.completed) {
       const result = record(item)
       set(result?.workId, result?.status || 'completed')

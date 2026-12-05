@@ -17,7 +17,17 @@
 
 ## 事件钩子
 
-`session_shutdown`、`session_start`
+`session_shutdown`、`session_start`。
+
+`session_shutdown` 时若仍有 `queued` / `running` / `paused` 的后台任务，会在 dispose 之前先 `ctx.ui.notify(message, "warning")` 提示「有 N 个后台子代理任务因会话结束被中断」并列出 workId 与 label，再 `pi.appendEntry("subagent-workbench-interrupted", { reason, message, jobs })` 留痕；这些任务同时以 `status: "interrupted"` 写进 job ledger（`<agent dir>/subagent-jobs.jsonl`），`subagent_results` 与 dashboard 事后可查。终止行为不变：会话仍然 dispose，不留孤儿进程。
+
+## 完成通知
+
+- 后台任务（`subagent_start`、`subagent_workflow`、`subagent_workflow_control action=retry_task`，以及 Workbench 面板 / bridge 的 `start-agent` / `start-workflow`）结束时会向主会话投递一条 `subagent-workbench-completion` 消息，带 `workId` / `kind` / `status`。面板命令的返回值也带 `workId`（`WorkbenchCommandResult.workId`），可直接拿去 `subagent_results`。
+- 结果正文**内联**在这条消息里，由 `boundedCompletionOutput` 截断到 `COMPLETION_OUTPUT_CHARS`（4000 字符），主 Agent 不需要再调一次 `subagent_results` 才能读到结果；超过 4000 字符时附 `… output truncated for this notification (N chars); read the full result with subagent_results workId=<id>.`，全文仍从 `subagent_results` 取。
+- 未被 goal 调度器认领的通知用 `{ triggerTurn: true, deliverAs: "followUp" }`：空闲的主会话会被自动唤醒开一个新回合。被 goal 认领的（`pi:workbench-job` 事件里的 `claim()`）用 `{ triggerTurn: false, deliverAs: "steer" }`，并额外发一条 `display: false` 的 `subagent-workbench-goal-claimed`（`deliverAs: "nextTurn"`）说明该结果由 goal 调度器接管、主 Agent 不会因此起新回合。
+- 投递要 `await pi.sendMessage(...)` 成功后才 `markJobCompletionDelivered` / `markRunWarningDelivered`；失败则保持 pending，等下一轮 flush（job settle、`session_start`、`subagent_results`）重试，除 stderr 诊断外还会 `pi.appendEntry("subagent-workbench-delivery-failed", { workId, kind, status, error })`（run warning 用 `subagent-workbench-run-warning-undelivered`），因此事后能在会话记录里查到。
+- 同一 `workId` / warning id 的并发 flush 由 in-flight 集合 `deliveringCompletions` / `deliveringRunWarnings` 互斥，job settle、`session_start`、`subagent_results` 同时触发也不会重复通知；goal 认领只在一次投递里生效一次。
 
 ## 配置
 
@@ -68,7 +78,8 @@
 - 第一期只在“启动失败 / 尚未执行工具”时自动换模型；运行中途换模型、跨会话记住限流状态在后续阶段。模型调用次数达到上限时任务直接结束并报错，而不是暂停。
 - 输入预算包含 task、context 和工作流输入，默认硬限 9 MiB；结果默认硬限 8 MiB，超限会明确失败，不截断关键输入或原始结果。
 - `read_only`、`research`、`code` 角色在工具事件入口拦截不允许的工具；底层 Pi 的扩展和项目规则仍会加载，不使用 `--no-extensions`。如果底层运行时已经执行了不可逆外部副作用，工作台不能撤销它。
-- `resultPreview` 只是有限预览，原始结果仍保存在工作台，可再次 collect；重复完成不会重复通知。对于背景命令或交接状态不明的外部清理，本包目前不提供自动判断，调用方必须自行确认后清理，不能把它当作已完成。
+- 完成通知已内联结果（见「完成通知」），`resultPreview` 只是运行记录里的有限预览；原始结果仍保存在工作台，可用 `subagent_results` 再次 collect。同一 workId 的并发投递有 in-flight 互斥，不会重复通知。投递边界按内核当前语义（`AgentSession.sendCustomMessage`）：`steer` / `followUp` 队列项各带一个 `deferred`，`message_end`（这条消息真正落盘）才 resolve，落盘失败 reject；drain 之前被 `session.clearQueue()` 清掉的项立即 reject（`Custom message cleared before delivery`）并转入会话自己的待投递列表，run settle（含被 abort）时由 `_emitAgentSettled` → `_rescueUnconsumedAgentCustomMessages` / `_deliverPendingCustomMessages` 补投。例外是**重入路径**：从扩展工具内部发出的消息（例如 `subagent_results` 执行期间的 flush）走 non-blocking handoff（`isExtensionToolExecution()` → `PendingCustomMessage.nonBlocking`），`sendMessage` 立即返回、不返回可等待落盘的 Promise（否则工具会等自己结束而死锁），失败只经 `runner.emitError`（`event: "send_message"`）成为诊断；因此此时 `await pi.sendMessage(...)` 成功只代表交接成功、不保证已落盘，扩展会就此 `markJobCompletionDelivered`，之后的落盘失败既不重投也不写 `appendEntry` 留痕（已知边界）。会话在 settle 之前 dispose 时，`dispose()` 会 reject 未投递项（`Session disposed before custom message delivery completed`）并丢弃队列，不补投。对于背景命令或交接状态不明的外部清理，本包目前不提供自动判断，调用方必须自行确认后清理，不能把它当作已完成。
+- 流式期间排队的完成通知仍按 `deliverAs` 语义投递（`steer` 在下一次 LLM 请求前注入，`followUp` 在同一个 run 内继续），但 `session.clearQueue()`（Esc、扩展 `abortHandler`、`ctx.abort()` 都会走）清队列时会把尚未被消费的 custom message 救回会话自己的待投递列表，run settle 后（含被 abort）按原 `triggerTurn` 语义补投，不会随用户文本一起丢掉；已被消费（`message_start` 已发出）的通知按对象身份去重，不会二次投递。
 - 一次性任务默认关闭子会话；只有显式 `retainSession` 才保留。当前实现不承诺跨进程恢复未持久化的实时流。
 - `subagent_results` 可用 `mode: "status"`、明确的 `workIds` 和 `includePartial: true` 查看运行中或未正常完成的任务最近的回复文本，不必等待。`partialMaxChars` 默认每个任务 2000 字符，最多 8000；不包含思考、提示或工具数据。这只是当前会话内的未验证输出，不保证重启后可查，也不能替代落盘检查点或最终结果。
 - pending 任务会附带活跃度后缀：`busy`（有工具调用或模型请求在飞）、`active (idle Ns)`、`stalled?`（无活动超过阈值）。阈值可用 `PI_SUBAGENT_IDLE_MS` 覆盖，默认 300000 ms。**stalled 的 pending 任务会自动附带一段受限的部分产物摘要**（约 600 字符，保留最新尾部文本，标注 `unverified`），因此一次 `subagent_results` 调用就足以判断是否取消，不必再多查一轮；若该 workId 已通过 `includePartial` 完整渲染，则不重复附。

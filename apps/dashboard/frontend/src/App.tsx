@@ -36,6 +36,7 @@ import ReposPage from './features/repos/ReposPage'
 import RepoGraphPage from './features/repos/RepoGraphPage'
 import CommandPalette from './components/CommandPalette'
 import SessionPicker from './components/SessionPicker'
+import MobileTabBar from './components/MobileTabBar'
 import { PluginContextProvider, CommandRouteSlot, SidebarPanelSlot } from './plugins'
 import { createSlotRegistry } from './plugins/slot-registry'
 import { PLUGIN_REGISTRY } from './generated/plugin-registry'
@@ -396,25 +397,18 @@ export default function App() {
         </ErrorBoundary>
       </main>
 
-      {/* Mobile bottom tab bar — hidden when virtual keyboard is open */}
-      <nav className={`md:hidden flex justify-around items-center bg-bg border-t border-border px-1 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0.5rem))] ${keyboardOpen || isNativeApp ? 'hidden' : ''}`}>
+      {/* Mobile bottom tab bar — core destinations plus a "更多" sheet for the rest.
+          Hidden when the virtual keyboard is open or inside the native shells. */}
+      <MobileTabBar
+        items={visibleNav}
+        isActive={isNavActive}
+        onNavigate={navigate}
+        hidden={keyboardOpen || isNativeApp}
+      >
         {/* Narrow screens have no sidebar, so the badge rides the bottom bar instead. */}
         <PendingConfirmationBadge collapsed />
         <SupervisorAgentSidebarButton className="px-2 py-1 text-2xs text-accent" />
-        {visibleNav.map(n => (
-          <button
-            key={n.id}
-            className={`flex flex-col items-center justify-center gap-0.5 flex-1 h-full min-h-[44px] bg-transparent border-none cursor-pointer transition-colors ${isNavActive(n.path) ? 'text-accent' : 'text-muted'}`}
-            onClick={() => navigate(n.path)}
-          >
-            <span className="relative">
-              <svg viewBox="0 0 24 24" className="w-5 h-5 stroke-current fill-none" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round">{n.icon}</svg>
-
-            </span>
-            <span className="text-2xs font-medium">{n.label}</span>
-          </button>
-        ))}
-      </nav>
+      </MobileTabBar>
       {/* Mounted app-wide: an unanswered extension dialog (e.g. from /goal) must
           be answerable from any page, and must survive leaving Live Pi. */}
       <LiveSessionExtensionUiModal />

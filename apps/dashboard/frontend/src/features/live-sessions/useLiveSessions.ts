@@ -19,6 +19,9 @@ import {
 } from '../../store/liveSessionsSlice'
 import { liveSessionApi, LiveSessionApiError } from './api'
 import { cancelDetach, DETACH_FLUSH_MS, expireDetaches, isTransientDetach, pendingSummaries, scheduleDetach, type PendingDetach } from './detachGrace'
+import { createLiveSessionOfflineCache } from './liveSessionOfflineCache'
+
+const OFFLINE_CACHE_WRITE_DEBOUNCE_MS = 300
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -39,7 +42,33 @@ export function useLiveSessionsRuntime(): { refresh: () => Promise<void> } {
   const stopped = useRef(false)
   // Detached sessions keep their row for a grace window instead of blinking out
   // and back while their Pi reconnects (see detachGrace.ts).
+  const offlineCacheRef = useRef<ReturnType<typeof createLiveSessionOfflineCache>>()
+  offlineCacheRef.current ??= createLiveSessionOfflineCache()
+  const restoring = useRef(new Map<string, Promise<void>>())
   const pendingDetach = useRef(new Map<string, PendingDetach>())
+
+  const restoreSession = useCallback(async (processInstanceId: string | undefined): Promise<void> => {
+    if (!processInstanceId || store.getState().liveSessions.details[processInstanceId]) return
+    const pending = restoring.current.get(processInstanceId)
+    if (pending) return pending
+    const sessionId = store.getState().liveSessions.sessions[processInstanceId]?.sessionId
+    const task = offlineCacheRef.current!.load(processInstanceId, sessionId).then(snapshot => {
+      if (!snapshot || currentSessionRef.current !== processInstanceId
+        || store.getState().liveSessions.details[processInstanceId]) return
+      const listed = store.getState().liveSessions.sessions[processInstanceId]
+      if (listed) {
+        // A cached row may only speak for the session identity the server lists.
+        if (listed.sessionId !== snapshot.sessionId) return
+      } else if (sessionId !== undefined) {
+        // The sessionId above was the server's confirmation; it is gone now, so a
+        // re-keyed snapshot has no remaining authority. Wait for the network.
+        return
+      }
+      dispatch(liveSessionSnapshot(snapshot))
+    }).finally(() => { restoring.current.delete(processInstanceId) })
+    restoring.current.set(processInstanceId, task)
+    return task
+  }, [dispatch, store])
 
   const refresh = useCallback(async () => {
     try {
@@ -126,6 +155,9 @@ export function useLiveSessionsRuntime(): { refresh: () => Promise<void> } {
 
     const connect = async (): Promise<void> => {
       if (stopped.current || socket) return
+      // Populate the last readable route before waiting for the network.
+      await restoreSession(currentSessionRef.current)
+      if (stopped.current || socket) return
       let ticket: string
       try {
         ticket = (await liveSessionApi.websocketTicket()).ticket
@@ -142,6 +174,8 @@ export function useLiveSessionsRuntime(): { refresh: () => Promise<void> } {
       if (stopped.current) return
       const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
       const session = currentSessionRef.current
+      await restoreSession(session)
+      if (stopped.current || socket) return
       const detail = session ? store.getState().liveSessions.details[session] : undefined
       const query = new URLSearchParams(session ? { session } : { list: '1' })
       if (detail && !detail.needsResync) {
@@ -156,9 +190,14 @@ export function useLiveSessionsRuntime(): { refresh: () => Promise<void> } {
         dispatch(setLiveWebSocketConnected(true))
         const processInstanceId = currentSessionRef.current
         if (session === processInstanceId) return
-        socket?.send(JSON.stringify(processInstanceId
-          ? { type: 'subscribe_session', processInstanceId }
-          : { type: 'unsubscribe_session' }))
+        const expected = socket
+        void restoreSession(processInstanceId).then(() => {
+          if (stopped.current || socket !== expected || expected?.readyState !== WebSocket.OPEN
+            || currentSessionRef.current !== processInstanceId) return
+          expected.send(JSON.stringify(processInstanceId
+            ? { type: 'subscribe_session', processInstanceId }
+            : { type: 'unsubscribe_session' }))
+        })
       }
       socket.onmessage = event => {
         try { applyFrame(JSON.parse(String(event.data)) as LiveSessionBrowserEvent) }
@@ -186,15 +225,45 @@ export function useLiveSessionsRuntime(): { refresh: () => Promise<void> } {
       socket?.close()
       dispatch(setLiveWebSocketConnected(false))
     }
-  }, [auth, dispatch, refresh, store])
+  }, [auth, dispatch, refresh, restoreSession, store])
 
   useEffect(() => {
     const socket = socketRef.current
     if (auth !== 'authenticated' || socket?.readyState !== WebSocket.OPEN) return
-    socket.send(JSON.stringify(currentSessionId
-      ? { type: 'subscribe_session', processInstanceId: currentSessionId }
-      : { type: 'unsubscribe_session' }))
-  }, [auth, currentSessionId])
+    void restoreSession(currentSessionId).then(() => {
+      if (socketRef.current !== socket || socket.readyState !== WebSocket.OPEN
+        || currentSessionRef.current !== currentSessionId) return
+      socket.send(JSON.stringify(currentSessionId
+        ? { type: 'subscribe_session', processInstanceId: currentSessionId }
+        : { type: 'unsubscribe_session' }))
+    })
+  }, [auth, currentSessionId, restoreSession])
+
+  useEffect(() => {
+    if (auth !== 'authenticated') return
+    const cache = offlineCacheRef.current!
+    let previous = store.getState().liveSessions.details
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const changed = new Map<string, RootState['liveSessions']['details'][string]>()
+    const unsubscribe = store.subscribe(() => {
+      const next = store.getState().liveSessions.details
+      if (next === previous) return
+      for (const [id, detail] of Object.entries(next)) {
+        if (detail !== previous[id]) changed.set(id, detail)
+      }
+      previous = next
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = undefined
+        for (const detail of changed.values()) void cache.save(detail)
+        changed.clear()
+      }, OFFLINE_CACHE_WRITE_DEBOUNCE_MS)
+    })
+    return () => {
+      unsubscribe()
+      if (timer) clearTimeout(timer)
+    }
+  }, [auth, store])
 
   useEffect(() => {
     if (auth !== 'authenticated') return

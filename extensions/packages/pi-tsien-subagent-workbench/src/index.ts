@@ -91,6 +91,12 @@ import { parseTraceContext } from "pi-tsien-trajectory-recorder/src/index.ts";
 const WORKBENCH_API_VERSION = 1 as const;
 const VIEW_ROWS = 18;
 const TOOL_OUTPUT_CHARS = 64 * 1024;
+/**
+ * Much smaller than `TOOL_OUTPUT_CHARS` on purpose: a completion notification goes
+ * straight into the main Agent context and fires once per task, so a large result
+ * must stay behind `subagent_results` instead of inflating every wakeup.
+ */
+const COMPLETION_OUTPUT_CHARS = 4_000;
 /** 省略 timeoutMs 时的等待时长。完成通知会唤醒主 agent，长等没有收益。 */
 export const RESULT_WAIT_DEFAULT_MS = 30_000;
 /** 显式请求时的上限，保留给真正的前置依赖；默认短等、完成通知和超时话术必须配套。 */
@@ -967,6 +973,11 @@ function boundedToolOutput(text: string): string {
   return `${text.slice(0, TOOL_OUTPUT_CHARS)}\n… output truncated; open /subagent-workbench for the retained transcript.`;
 }
 
+function boundedCompletionOutput(text: string, workId: string): string {
+  if (text.length <= COMPLETION_OUTPUT_CHARS) return text;
+  return `${text.slice(0, COMPLETION_OUTPUT_CHARS)}\n… output truncated for this notification (${text.length} chars); read the full result with subagent_results workId=${workId}.`;
+}
+
 function workflowPreflightOutput(
   preflight: WorkbenchWorkflowPreflight,
 ): string {
@@ -1349,7 +1360,33 @@ function runWarningSummary(warning: WorkbenchRunWarning): string {
   return `Long-running ${target}: ${warning.label}. Runtime ${formatDuration(warning.elapsedMs)}.${idle} The task is still running; this is a warning, not a failure. ${action}`;
 }
 
-function completionSummary(job: WorkbenchJobSnapshot): string {
+export type CompletionDeliveryOptions = {
+  triggerTurn?: boolean;
+  deliverAs?: "steer" | "followUp" | "nextTurn";
+};
+
+/**
+ * Delivery options for a settled background job.
+ *
+ * A goal that claimed the job drives its own continuation, so it must not add a
+ * turn. Every other completion has to wake the parent: `followUp` queues while
+ * the parent is streaming and starts a fresh run when it is idle. A `steer` with
+ * `triggerTurn:false` is only flushed at turn end, which left the parent asleep
+ * until the user typed again.
+ */
+export function completionDeliveryOptions(handledByGoal: boolean): CompletionDeliveryOptions {
+  return handledByGoal
+    ? { triggerTurn: false, deliverAs: "steer" }
+    : { triggerTurn: true, deliverAs: "followUp" };
+}
+
+/**
+ * Completion notification body. When the job produced output, the result text is
+ * carried inline (bounded by `boundedCompletionOutput`) so the main Agent never
+ * needs an extra `subagent_results` call just to read it. Only oversized results
+ * point back at `subagent_results`, which stays the way to read them in full.
+ */
+export function completionSummary(job: WorkbenchJobSnapshot): string {
   const failedTask = failedWorkflowTask(job);
   if (failedTask) {
     const diagnostic = jobFailureDiagnostic(job);
@@ -1357,13 +1394,15 @@ function completionSummary(job: WorkbenchJobSnapshot): string {
     return `Workflow failed at ${failedTask.stage} / ${failedTask.key} (${job.workId}).${failedTask.error ? ` Error: ${failedTask.error}.` : ""} ${recovery}`;
   }
   const result = jobOutput(job);
-  const detail = job.error
-    ? ` Error: ${job.error}`
-    : result
-      ? ` Result is ready; collect it with subagent_results.`
-      : "";
+  if (job.error) {
+    const diagnostic = jobFailureDiagnostic(job);
+    return `Subagent ${job.kind} ${job.status}: ${job.label} (${job.workId}). Error: ${job.error}${diagnostic ? ` Recovery (${diagnostic.code}): ${diagnostic.advice}` : ""}`;
+  }
+  if (result) {
+    return `Subagent ${job.kind} ${job.status}: ${job.label} (${job.workId}). Result is ready and included below; no further call is needed to read it.\n${boundedCompletionOutput(result, job.workId)}`;
+  }
   const diagnostic = jobFailureDiagnostic(job);
-  return `Subagent ${job.kind} ${job.status}: ${job.label} (${job.workId}).${detail}${diagnostic ? ` Recovery (${diagnostic.code}): ${diagnostic.advice}` : ""}`;
+  return `Subagent ${job.kind} ${job.status}: ${job.label} (${job.workId}).${diagnostic ? ` Recovery (${diagnostic.code}): ${diagnostic.advice}` : ""}`;
 }
 
 export default function subagentWorkbench(pi: ExtensionAPI): void {
@@ -1387,16 +1426,21 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
   let controller: WorkbenchController | undefined;
   let activeContext: ExtensionContext | undefined;
   const modelRouter = new ModelRouter({ catalog: () => modelCatalog(activeContext) });
-  const deliverPendingRunWarnings = (): void => {
+  const deliveringRunWarnings = new Set<string>();
+  const deliveringCompletions = new Set<string>();
+  const deliverPendingRunWarnings = async (): Promise<void> => {
     const current = controller;
     if (!activeContext || !current || typeof pi.sendMessage !== "function") return;
     for (const warning of current.pendingRunWarnings()) {
+      if (deliveringRunWarnings.has(warning.id)) continue;
+      deliveringRunWarnings.add(warning.id);
+      try {
       const soft = warning.warning === "soft-deadline";
       if (warning.warning === "budget") {
         // Budget notices are informational: the child keeps running and the
         // notice already told it to hand off. Never interrupt the main turn.
         try {
-          pi.sendMessage(
+          await pi.sendMessage(
             {
               customType: "subagent-workbench-run-warning",
               content: runWarningSummary(warning),
@@ -1406,7 +1450,20 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
             { triggerTurn: false, deliverAs: "nextTurn" },
           );
           current.markRunWarningDelivered(warning.id);
-        } catch {
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          console.error(
+            `[subagent-workbench] run warning ${warning.id} was not delivered; keeping it pending for the next flush: ${message}`,
+          );
+          try {
+            pi.appendEntry("subagent-workbench-run-warning-undelivered", {
+              id: warning.id,
+              warning,
+              error: message,
+            });
+          } catch {
+            // Delivery diagnostics must not affect warning delivery or retry.
+          }
           // Delivery is best effort; the hard budget stop still reports itself.
         }
         continue;
@@ -1420,7 +1477,7 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
         ? `Soft deadline for ${warning.kind} ${warning.workId ?? warning.runId}: ${warning.label}. The child is still running; hard deadline: ${warning.deadlineAt === undefined ? "unchanged" : new Date(warning.deadlineAt).toISOString()}. Let the same run continue, or cancel with subagent_cancel using its workId if no longer useful. ${warning.workId && warning.maxExtensionMs ? `If the evidence justifies more time, call subagent_extend with workId=${warning.workId}, runId=${warning.runId}, extendMs (up to ${warning.maxExtensionMs}), and a reason before the deadline.` : "No extension available for this run."} No automatic extension or retry. Verify any saved artifact before relying on it.\n${partial?.sources.some(source => source.text) ? boundedToolOutput(formatPartialOutputs([partial])) : "No assistant progress text captured yet; this does not establish whether artifacts exist."}`
         : runWarningSummary(warning);
       try {
-        pi.sendMessage(
+        await pi.sendMessage(
           {
             customType: "subagent-workbench-run-warning",
             content,
@@ -1436,8 +1493,25 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
           activeContext.ui.notify(content, "warning");
         }
         current.markRunWarningDelivered(warning.id);
-      } catch {
+      } catch (error) {
+        // Run warnings remain pending when either synchronous or asynchronous delivery fails.
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(
+          `[subagent-workbench] run warning ${warning.id} was not delivered; keeping it pending for the next flush: ${message}`,
+        );
+        try {
+          pi.appendEntry("subagent-workbench-run-warning-undelivered", {
+            id: warning.id,
+            warning,
+            error: message,
+          });
+        } catch {
+          // Delivery diagnostics must not affect warning delivery or retry.
+        }
         // Retain the warning for the next delivery opportunity.
+      }
+      } finally {
+        deliveringRunWarnings.delete(warning.id);
       }
     }
   };
@@ -1453,20 +1527,22 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
     goalJobs.set(id, owner);
     emitGoalJob(id, owner, "pending");
   };
-  const deliverPendingCompletions = (): void => {
+  const deliverPendingCompletions = async (): Promise<void> => {
     const current = controller;
     if (!activeContext || !current || typeof pi.sendMessage !== "function") return;
     for (const job of current.pendingJobCompletions()) {
+      if (deliveringCompletions.has(job.workId)) continue;
+      deliveringCompletions.add(job.workId);
+      try {
       const owner = goalJobs.get(job.workId);
       let handledByGoal = false;
       if (owner) {
-        goalJobs.delete(job.workId);
         const state = job.status === "completed" ? "finished" : job.status === "cancelled" || job.status === "interrupted" ? "cancelled" : "failed";
         try { pi.events?.emit("pi:workbench-job", { id: job.workId, ...owner, state, claim: () => { handledByGoal = true; } }); }
         catch { /* Goal observers must not affect workflow execution. */ }
       }
       try {
-        pi.sendMessage(
+        await pi.sendMessage(
           {
             customType: "subagent-workbench-completion",
             content: completionSummary(job),
@@ -1480,20 +1556,54 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
               ...(job.workflowId ? { workflowId: job.workflowId } : {}),
             },
           },
-          !handledByGoal && activeContext.isIdle()
-            ? { triggerTurn: true, deliverAs: "followUp" }
-            : { triggerTurn: false, deliverAs: "steer" },
+          completionDeliveryOptions(handledByGoal),
         );
         current.markJobCompletionDelivered(job.workId);
-      } catch {
-        // Keep it queued: delivery can retry on the next tool call or session start.
+        if (owner) goalJobs.delete(job.workId);
+      } catch (error) {
+        // Mark only after sendMessage resolves so a later flush can retry.
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(
+          `[subagent-workbench] completion notification for ${job.workId} was not delivered; keeping it pending for the next flush: ${message}`,
+        );
+        try {
+          pi.appendEntry("subagent-workbench-delivery-failed", {
+            workId: job.workId,
+            kind: job.kind,
+            status: job.status,
+            error: message,
+          });
+        } catch {
+          // Delivery diagnostics must not affect completion delivery or retry.
+        }
+        continue;
+      }
+      if (handledByGoal) {
+        try {
+          await pi.sendMessage(
+            {
+              customType: "subagent-workbench-goal-claimed",
+              content: `Subagent result ${job.workId} was claimed by the goal scheduler; the main agent will not start a new turn for it.`,
+              display: false,
+              details: { workId: job.workId, kind: job.kind, status: job.status },
+            },
+            { triggerTurn: false, deliverAs: "nextTurn" },
+          );
+        } catch (error) {
+          console.error(
+            `[subagent-workbench] goal-claimed notification for ${job.workId} was not delivered: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+      } finally {
+        deliveringCompletions.delete(job.workId);
       }
     }
   };
   const ensureController = (): WorkbenchController => {
     controller ??= new WorkbenchController(installedRuntime, {
-      onJobSettled: () => deliverPendingCompletions(),
-      onRunWarning: () => deliverPendingRunWarnings(),
+      onJobSettled: () => { void deliverPendingCompletions(); },
+      onRunWarning: () => { void deliverPendingRunWarnings(); },
       router: modelRouter,
     });
     return controller;
@@ -1567,8 +1677,8 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
         publishLiveFeature("subagent-workflow", projectLiveFeatureSnapshot(snapshot));
       liveFeatureCleanup = installedRuntime.subscribe(publishSnapshot);
       publishSnapshot(installedRuntime.getSnapshot());
-      deliverPendingRunWarnings();
-      deliverPendingCompletions();
+      await deliverPendingRunWarnings();
+      await deliverPendingCompletions();
       if (isDashboard) {
         dashboardBridgeCleanup?.();
         dashboardBridgeCleanup = registerWorkbenchDashboardBridge(
@@ -1629,7 +1739,7 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
               content: [
                 {
                   type: "text",
-                  text: `Subagent accepted in background (${submission.handle.workId}). Track or collect it with subagent_results.`,
+                  text: `Subagent accepted in background (${submission.handle.workId}). Completion will wake you automatically and carry the result text; no subagent_results call is needed to collect it.`,
                 },
               ],
               details: {
@@ -1788,7 +1898,7 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
               content: [
                 {
                   type: "text",
-                  text: `Workflow accepted in background (${submission.handle.workId}).${savedPath ? ` Saved definition: ${savedPath}.` : ""}${runRecordPath ? ` Run record will be written to ${runRecordPath}.` : ""} Track or collect it with subagent_results.`,
+                  text: `Workflow accepted in background (${submission.handle.workId}).${savedPath ? ` Saved definition: ${savedPath}.` : ""}${runRecordPath ? ` Run record will be written to ${runRecordPath}.` : ""} Completion will wake you automatically and carry the result text; no subagent_results call is needed to collect it.`,
                 },
               ],
               details: {
@@ -2118,8 +2228,9 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
       parameters: WorkbenchResultsParams,
       async execute(_toolCallId, params, signal, onUpdate, ctx) {
         activeContext = ctx;
-        deliverPendingRunWarnings();
-        deliverPendingCompletions();
+        // An idle completion send can last for a whole new run; do not delay the query or wait.
+        void deliverPendingRunWarnings();
+        void deliverPendingCompletions();
         const current = ensureController();
         const mode = params.mode ?? "collect";
         const workIds = params.workIds;
@@ -2337,7 +2448,27 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
     });
   }
 
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (event, ctx) => {
+    const current = controller;
+    if (current) {
+      const prepared = current.prepareShutdown(event.reason);
+      if (prepared.interrupted.length > 0) {
+        try {
+          if (ctx.hasUI) ctx.ui.notify(prepared.message, "warning");
+        } catch {
+          // Notification failures must not prevent child-process disposal.
+        }
+        try {
+          pi.appendEntry("subagent-workbench-interrupted", {
+            reason: event.reason,
+            message: prepared.message,
+            jobs: prepared.interrupted,
+          });
+        } catch {
+          // Ledger entries are already written by prepareShutdown; disposal still proceeds.
+        }
+      }
+    }
     goalJobs.clear();
     activeContext = undefined;
     if (extensionHost[extensionMarker]) delete extensionHost[extensionMarker];
@@ -2350,7 +2481,6 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
     activeWorkbench = undefined;
     taskNavigation?.dispose();
     taskNavigation = undefined;
-    const current = controller;
     controller = undefined;
     await current?.dispose();
     if (isDashboard) installedRuntime.dispose();

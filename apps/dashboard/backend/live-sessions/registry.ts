@@ -113,6 +113,17 @@ type Entry = {
    * is what keeps a file-scanned goal from flipping back on a stale snapshot.
    */
   goalUpdatedAt?: number
+  /**
+   * The busy/idle status this session itself reports.
+   *
+   * Kept apart from `summary.status` because the published status is an
+   * aggregate: a main session that settled while a subagent child is still
+   * working has to stay `running` in the sidebar, yet must go back to `idle` the
+   * moment that child finishes — without inventing a status the bridge never
+   * sent. `undefined` until the first snapshot / status event; a snapshot
+   * re-anchors it, so it never outlives the connection that reported it.
+   */
+  ownStatus?: 'idle' | 'running'
 }
 
 export interface LiveSessionRegistryOptions {
@@ -312,6 +323,12 @@ export class LiveSessionRegistry extends EventEmitter {
     entry.replayEpoch = randomUUID()
     entry.awaitingResync = false
     entry.cursorStale = false
+    // A snapshot re-anchors the row, so the status it carries is this session's
+    // own state again. Without the reset a `reconnecting` entry kept the old
+    // `ownStatus` and a stale field would survive a reconnect that reported a
+    // different state. Cleared here (not kept across the gap) so `absorbOwnStatus`
+    // below has the last word.
+    entry.ownStatus = undefined
     entry.entries = snapshot.entries.slice(-this.maxTimelineEntries)
     // A session switch (`/clear`, `/ls-fork`) starts a new goal, or none at all.
     if (sessionChanged) {
@@ -343,6 +360,11 @@ export class LiveSessionRegistry extends EventEmitter {
     if (orphanedLeaseId) entry.summary.claim = { state: 'unclaimed' }
     const wasAttached = entry.attached
     entry.attached = true
+    this.absorbOwnStatus(entry, snapshot.summary.status)
+    this.reconcileStatus(entry)
+    // An attached child changes what its ancestors may show, even when they
+    // received no event of their own.
+    this.republishAncestorSummaries(entry, new Set([entry.hello.processInstanceId]))
     this.emit(wasAttached ? 'snapshot' : 'attached', this.detailOf(entry))
     if (sessionChanged || orphanedLeaseId) this.emit('claim_changed', entry.summary)
     if (orphanedLeaseId) {
@@ -382,6 +404,9 @@ export class LiveSessionRegistry extends EventEmitter {
     }
     this.emit('event', frame)
     if (summaryChanged) this.emit('summary_changed', { ...entry.summary, claim: { ...entry.summary.claim } })
+    // A child that just started/stopped working changes what its ancestors may
+    // show, even when the ancestor itself saw no event at all.
+    this.republishAncestorSummaries(entry, new Set([entry.hello.processInstanceId]))
     return true
   }
 
@@ -420,8 +445,14 @@ export class LiveSessionRegistry extends EventEmitter {
       return
     }
     entry.awaitingResync = true
-    entry.summary.status = 'reconnecting'
+    // `ownStatus` is deliberately kept: a child that was working when its socket
+    // blipped is most likely still working, and clearing it here made its parent
+    // flap to `idle` for the whole reconnect grace period. The row itself still
+    // reads `reconnecting` (its own socket is gone), and the next snapshot
+    // re-anchors the field, so a stale status cannot outlive the connection.
+    this.publishStatus(entry, 'reconnecting')
     this.emit('reconnecting', entry.summary)
+    this.republishAncestorSummaries(entry, new Set([processInstanceId]))
     if (entry.reconnectTimer) clearTimeout(entry.reconnectTimer)
     entry.reconnectTimer = setTimeout(() => this.detach(processInstanceId, reason, transport), this.disconnectGraceMs)
     entry.reconnectTimer.unref?.()
@@ -436,12 +467,16 @@ export class LiveSessionRegistry extends EventEmitter {
     this.clearLease(entry)
     this.rejectPending(entry, 'live_session_detached', 'live session detached')
     if (entry.attached && entry.summary) this.emit('detached', { summary: entry.summary, reason })
+    // The lineage snapshot is taken after the removal, so a parent sees the
+    // child's disappearance in the same update.
+    this.republishAncestorSummaries(entry, new Set([processInstanceId]))
   }
 
   list(): LiveSessionSummary[] {
     return [...this.entries.values()]
       .filter(entry => entry.attached && !!entry.summary)
-      .map(entry => ({ ...entry.summary!, claim: { ...entry.summary!.claim } }))
+      .map(entry => entry.summary!)
+      .map(summary => this.publishableSummary(summary))
       .sort((left, right) => left.startedAt - right.startedAt || left.processInstanceId.localeCompare(right.processInstanceId))
   }
 
@@ -889,13 +924,132 @@ export class LiveSessionRegistry extends EventEmitter {
     entry.entries.push(event)
   }
 
+  /**
+   * Record the status the bridge itself reported.
+   *
+   * Taken from the wire payload (snapshot / patch), never from `summary.status`:
+   * that field holds the aggregate, so reading it back after a child started
+   * would launder the child's activity into this session's own state.
+   */
+  private absorbOwnStatus(entry: Entry, status: LiveSessionSummary['status'] | undefined): void {
+    if (status === 'idle' || status === 'running') entry.ownStatus = status
+  }
+
+  /**
+   * Write a status, announcing it when it changed.
+   *
+   * The aggregate lives on `entry.summary`, so every write has to go through the
+   * same `summary_changed` broadcast the browser and `list()` read — an
+   * aggregate kept in a side table would drift from what the sidebar shows.
+   */
+  private publishStatus(entry: Entry, status: LiveSessionSummary['status'], announce = true): boolean {
+    const summary = entry.summary
+    if (!summary || summary.status === status) return false
+    // `reconnecting` describes the entry, not the workload, so it is never masked
+    // by an aggregate while the entry is waiting for its own resync.
+    if (entry.awaitingResync && status !== 'reconnecting') return false
+    summary.status = status
+    if (announce) this.emit('summary_changed', { ...summary, claim: { ...summary.claim } })
+    return true
+  }
+
+  /**
+   * Activity lives on the subagent's own row, so its ancestors have to be
+   * re-derived whenever a lineage link changes.
+   *
+   * This is an identity/state fold over the current entries — never a counter
+   * carried between events, which cannot be made correct across a reconnect,
+   * a missed event, or a child that dies without one.
+   */
+  private reconcileStatus(entry: Entry, announce = true): boolean {
+    const summary = entry.summary
+    if (!summary || entry.awaitingResync || !entry.ownStatus) return false
+    const want: LiveSessionSummary['status'] = entry.ownStatus === 'running' || this.lineageBusy(summary.sessionId)
+      ? 'running'
+      : 'idle'
+    return this.publishStatus(entry, want, announce)
+  }
+
+  /** True when any attached descendant of this session is working, at any depth. */
+  private lineageBusy(rootSessionId: string): boolean {
+    if (!rootSessionId) return false
+    const children = new Map<string, Entry[]>()
+    for (const candidate of this.entries.values()) {
+      const parentSessionId = candidate.summary?.parentSessionId
+      if (!parentSessionId) continue
+      const bucket = children.get(parentSessionId)
+      if (bucket) bucket.push(candidate)
+      else children.set(parentSessionId, [candidate])
+    }
+    const seen = new Set([rootSessionId])
+    const queue = [rootSessionId]
+    while (queue.length) {
+      for (const child of children.get(queue.shift()!) ?? []) {
+        const sessionId = child.summary?.sessionId
+        if (!child.attached || !sessionId || seen.has(sessionId)) continue
+        if (this.effectiveStatus(child) === 'running') return true
+        seen.add(sessionId)
+        queue.push(sessionId)
+      }
+    }
+    return false
+  }
+
+  /** A child that is mid-reconnect keeps the status it last reported, so its ancestors do not read a blip as "finished". */
+  private effectiveStatus(entry: Entry): LiveSessionSummary['status'] | undefined {
+    return entry.ownStatus ?? entry.summary?.status
+  }
+
+  /**
+   * Re-derive the published status of every ancestor of `entry` (nearest first),
+   * broadcasting each change once.
+   */
+  private republishAncestorSummaries(entry: Entry, visited: Set<string>): void {
+    if (!entry.summary) return
+    for (const ancestor of this.ancestorEntries(entry)) {
+      if (!ancestor.attached || !ancestor.summary || visited.has(ancestor.summary.sessionId)) continue
+      visited.add(ancestor.summary.sessionId)
+      this.reconcileStatus(ancestor)
+      this.republishAncestorSummaries(ancestor, visited)
+    }
+  }
+
+  /** Walk `parentSessionId` links upward through the attached entries (nested lineage included). */
+  private ancestorEntries(entry: Entry): Entry[] {
+    const bySessionId = new Map<string, Entry>()
+    for (const candidate of this.entries.values()) {
+      const sessionId = candidate.summary?.sessionId
+      if (candidate.attached && sessionId) bySessionId.set(sessionId, candidate)
+    }
+    const ancestors: Entry[] = []
+    const seen = new Set<string>()
+    let current: Entry | undefined = entry
+    for (;;) {
+      const parentSessionId: string | undefined = current?.summary?.parentSessionId
+      if (!parentSessionId || seen.has(parentSessionId)) return ancestors
+      seen.add(parentSessionId)
+      const parent = bySessionId.get(parentSessionId)
+      if (!parent || parent === entry) return ancestors
+      ancestors.push(parent)
+      current = parent
+    }
+  }
+
+  /** Apply the lineage aggregate to a copy of a stored summary, on every read path. */
+  private publishableSummary(summary: LiveSessionSummary): LiveSessionSummary {
+    const copy = { ...summary, claim: { ...summary.claim } }
+    if (copy.status !== 'reconnecting' && this.lineageBusy(copy.sessionId)) copy.status = 'running'
+    return copy
+  }
+
   private projectEvent(entry: Entry, message: LiveSessionEventMessage): boolean {
     const summary = entry.summary
     if (!summary) return false
-    const { status, sessionName, model, thinkingLevel, contextUsage, compact, compacting } = summary
+    const { sessionName, model, thinkingLevel, contextUsage, compact, compacting } = summary
+    const statusBefore = this.effectiveStatus(entry)
     const data = resultRecord(message.event.data)
-    if (message.event.type === 'agent_start') summary.status = 'running'
-    if (message.event.type === 'agent_settled') summary.status = 'idle'
+    if (message.event.type === 'agent_start') entry.ownStatus = 'running'
+    if (message.event.type === 'agent_settled') entry.ownStatus = 'idle'
     if (message.event.type === 'session_info_changed' && (typeof data?.name === 'string' || data?.name === null)) {
       summary.sessionName = typeof data.name === 'string' ? data.name : undefined
     }
@@ -912,8 +1066,15 @@ export class LiveSessionRegistry extends EventEmitter {
     // mid-work) left the dashboard claiming “工作中”.
     if (message.event.type === 'summary_update') {
       const patch = parseLiveSessionSummaryPatch(data)
-      if (patch) applyLiveSessionSummaryPatch(summary, patch)
+      if (patch) {
+        applyLiveSessionSummaryPatch(summary, patch)
+        this.absorbOwnStatus(entry, patch.status)
+      }
     }
+    // Re-derive what this row displays: its own status, unless a descendant is
+    // still working. Announcing is left to `applyEvent`, so one event still
+    // produces exactly one `summary_changed` frame.
+    const aggregateChanged = this.reconcileStatus(entry, false)
     if (message.event.type === 'extension_ui' || message.event.type === 'extension_ui_closed') {
       // Mirror the bridge's one-shot dialog events so a browser that reconnects
       // (or comes back to this page) can re-open an unanswered dialog instead of
@@ -935,7 +1096,8 @@ export class LiveSessionRegistry extends EventEmitter {
       this.emit('claim_changed', summary)
     }
     // Cursor/activity advance on every event; only projected display values warrant a list frame.
-    return summary.status !== status || summary.sessionName !== sessionName || summary.thinkingLevel !== thinkingLevel
+    return aggregateChanged || this.effectiveStatus(entry) !== statusBefore
+      || summary.sessionName !== sessionName || summary.thinkingLevel !== thinkingLevel
       || summary.model?.provider !== model?.provider || summary.model?.id !== model?.id
       || (message.event.type === 'summary_update' && (!isDeepStrictEqual(summary.contextUsage, contextUsage)
         || !isDeepStrictEqual(summary.compact, compact) || !isDeepStrictEqual(summary.compacting, compacting)))
@@ -1012,7 +1174,7 @@ export class LiveSessionRegistry extends EventEmitter {
   private detailOf(entry: Entry, tailEntries = DEFAULT_SNAPSHOT_TAIL_ENTRIES): WindowedLiveSessionDetail {
     const totalEntries = entry.entries.length
     return {
-      summary: { ...entry.summary!, claim: { ...entry.summary!.claim } },
+      summary: this.publishableSummary(entry.summary!),
       replayEpoch: entry.replayEpoch,
       entries: entry.entries.slice(Math.max(0, totalEntries - tailEntries)).map(replayableEntry),
       totalEntries,

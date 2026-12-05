@@ -603,6 +603,98 @@ class LiveSessionClientTest {
         assertTrue(calls.none { it.path.endsWith("/commands") })
     }
 
+    @Test fun sameSessionRefocusKeepsDetailWhenBackgroundListIsTransientlyEmpty() = runBlocking {
+        val repo = repository()
+        val key = SessionKey(backend.id, process)
+        fun lists(sessions: String) {
+            handler = { when (it.requestURI.path) {
+                "/api/live-sessions" -> reply(it, """{"sessions":$sessions}""")
+                "/api/live-session-meta" -> reply(it, """{"meta":{}}""")
+                "/api/live-session-groups" -> reply(it, """{"groups":[]}""")
+                "/api/live-session-order" -> reply(it, """{"order":[],"sectionOrder":[]}""")
+                else -> reply(it, detail)
+            } }
+        }
+        val listed = """[{"processInstanceId":"$process","sessionId":"session-fixture","cwd":"/allowed"}]"""
+        lists(listed)
+        repo.refreshMachine(backend.id).getOrThrow()
+        repo.focus(key)
+        repo.refresh(key).getOrThrow()
+        val original = repo.details.value.getValue(key)
+
+        // Compose may dispose the old entry before or after focusing the new entry.
+        repo.unfocus(key)
+        repo.focus(key)
+        assertEquals(original, repo.details.value[key])
+        lists("[]")
+        repo.refreshMachine(backend.id).getOrThrow()
+        assertTrue(repo.backendStates.value.getValue(backend.id).connected)
+        assertEquals(original, repo.details.value[key])
+        assertFalse(repo.cachedSnapshots.value.containsKey(key))
+        repo.unfocus(key)
+        repo.focus(key)
+        assertEquals(original, repo.details.value[key])
+
+        lists(listed)
+        handler = { if (it.requestURI.path == "/api/live-sessions/$process") {
+            reply(it, serverDetail(revision = 2, entry = "background-update"))
+        } else reply(it, "{}", 404) }
+        repo.refresh(key).getOrThrow()
+        assertEquals("background-update", repo.details.value.getValue(key).entries.single().text())
+        assertFalse(repo.cachedSnapshots.value.containsKey(key))
+
+        val replacement = detail.replace("session-fixture", "session-replacement")
+        handler = { reply(it, replacement) }
+        repo.refresh(key).getOrThrow()
+        assertEquals("session-replacement", repo.details.value.getValue(key).summary.sessionId)
+        lists("""[{"processInstanceId":"$process","sessionId":"session-next","cwd":"/allowed"}]""")
+        repo.refreshMachine(backend.id).getOrThrow()
+        assertNull(repo.details.value[key])
+    }
+
+    @Test fun oldSameKeyScreenCannotUnfocusItsReplacement() = runBlocking {
+        val repo = repository()
+        val key = SessionKey(backend.id, process)
+        repo.focus(key)
+        repo.refresh(key).getOrThrow()
+
+        repo.focus(key) // The replacement screen is composed first.
+        repo.unfocus(key) // Then the old entry is disposed.
+        handler = { reply(it, serverDetail(revision = 2, entry = "new-screen")) }
+        repo.refresh(key).getOrThrow()
+        assertEquals("new-screen", repo.details.value.getValue(key).entries.single().text())
+        assertEquals(setOf(key), repo.details.value.keys)
+
+        repo.unfocus(key)
+        repo.focus(key)
+        assertEquals("new-screen", repo.details.value.getValue(key).entries.single().text())
+    }
+
+    @Test fun switchingScreensDropsOnlyThePreviousSessionsDetail() = runBlocking {
+        val repo = repository()
+        val first = SessionKey(backend.id, process)
+        val second = SessionKey(backend.id, "process-second")
+        val secondDetail = detail.replace(process, second.slotKey).replace("session-fixture", "session-second")
+        repo.focus(first)
+        repo.refresh(first).getOrThrow()
+
+        repo.focus(second)
+        repo.unfocus(first)
+        assertNull(repo.details.value[first])
+        handler = { reply(it, secondDetail) }
+        repo.refresh(second).getOrThrow()
+        assertEquals(second.slotKey, repo.details.value.getValue(second).summary.processInstanceId)
+        assertEquals(setOf(second), repo.details.value.keys)
+
+        repo.focus(first)
+        repo.unfocus(second)
+        assertNull(repo.details.value[second])
+        handler = { reply(it, serverDetail(revision = 3, entry = "first-again")) }
+        repo.refresh(first).getOrThrow()
+        assertEquals(setOf(first), repo.details.value.keys)
+        assertEquals("first-again", repo.details.value.getValue(first).entries.single().text())
+    }
+
     @Test fun openingIsReadOnlyAndPublicLeaseIdDoesNotEstablishOwnership() = runBlocking {
         val repo = repository()
         val key = SessionKey(backend.id, process)

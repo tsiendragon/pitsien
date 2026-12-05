@@ -221,11 +221,11 @@ describe("subagent_results partial output", () => {
     expect((await invoke()).details).toMatchObject({ ok: true, deadlineAt: 70_000 });
     expect(extend).toHaveBeenCalledWith("work-1", "run-1", 60_000);
     expect(appendEntry).toHaveBeenCalledWith("subagent-deadline-extension", expect.objectContaining({ reason: params.reason, previousDeadlineAt: 10_000, deadlineAt: 70_000 }));
-    for (const handler of handlers.get("session_shutdown") ?? []) await handler();
+    for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: "test" }, ctx);
   });
 
   it("registers distinct, tool-named delegation and result guidelines", async () => {
-    const { tools, handlers } = install();
+    const { tools, handlers, ctx } = install();
     for (const name of ["subagent_start", "subagent_workflow", "subagent_results"]) {
       const guidelines: string[] = tools.get(name).promptGuidelines;
       expect(guidelines.length).toBeGreaterThan(0);
@@ -234,7 +234,7 @@ describe("subagent_results partial output", () => {
     expect(tools.get("subagent_start").promptGuidelines.join(" ")).toContain("one independent, verifiable task");
     expect(tools.get("subagent_workflow").promptGuidelines.join(" ")).toContain("reuse finished siblings");
     expect(tools.get("subagent_results").promptGuidelines.join(" ")).toContain("partial text as unverified");
-    for (const handler of handlers.get("session_shutdown") ?? []) await handler();
+    for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: "test" }, ctx);
   });
 
   it("distinguishes timeout recovery from quota failures without retrying", async () => {
@@ -251,7 +251,7 @@ describe("subagent_results partial output", () => {
     expect(response.content[0].text).toContain("Retry only audit with retry_task");
     expect(response.details.completed[1].failure).toMatchObject({ code: "quota_exhausted" });
     expect(response.content[0].text).toContain("Do not retry immediately against the same exhausted quota");
-    for (const handler of handlers.get("session_shutdown") ?? []) await handler();
+    for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: "test" }, ctx);
   });
 
   it("is opt-in, requires explicit workIds, and stays bounded", async () => {
@@ -325,7 +325,7 @@ describe("subagent_results partial output", () => {
     ]);
     expect(JSON.stringify(withPartial.details)).not.toContain("yyyy");
 
-    for (const handler of handlers.get("session_shutdown") ?? []) await handler();
+    for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: "test" }, ctx);
   });
 
   it("auto-attaches a bounded stalled preview through subagent_results, without duplicating includePartial", async () => {
@@ -404,7 +404,7 @@ describe("subagent_results partial output", () => {
       expect(explicitText.split("↳ partial").length - 1).toBe(0);
     } finally {
       jobActivityTracker().clear("work-stalled-tool");
-      for (const handler of handlers.get("session_shutdown") ?? []) await handler();
+      for (const handler of handlers.get("session_shutdown") ?? []) await handler({ reason: "test" }, ctx);
     }
   });
 });

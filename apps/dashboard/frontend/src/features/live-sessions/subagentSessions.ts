@@ -54,6 +54,8 @@ export function projectSubagentSessions(
     if (seen.has(id)) continue
     seen.add(id)
     if (live) remaining.delete(live)
+    // Workbench's run result is newer evidence than the launch receipt. A result
+    // read by the parent tool fills the gap when live snapshots contain no jobs.
     const status = textValue(item.activeRunId) ? 'running'
       : item.needsAttention === true || item.stalled === true ? 'blocked'
         : textValue(item.latestRunStatus) || textValue(job?.status) || taskStatuses[workId] || textValue(item.status)
@@ -65,9 +67,13 @@ export function projectSubagentSessions(
      * in progress; without either the row is history and belongs in a folded group.
      */
     const projected = projectStatus(status)
-    const orphanedActive = projected === 'active' && !live && !textValue(item.activeRunId)
+    // A background launch only acknowledges the tool call. Without a child process,
+    // active run, or later task result it is not evidence that work is still running.
+    const bucket = !live && !textValue(item.activeRunId) && !taskStatuses[workId]
+      && !textValue(item.latestRunStatus) && !textValue(job?.status) && projected === 'active'
+      ? 'stopped' : projected
     result.push({ id, label: textValue(item.label) || textValue(item.task) || '子助手',
-      status, bucket: orphanedActive ? 'stopped' : projected, session: live, record: item,
+      status, bucket, session: live, record: item,
       ...(typeof live?.startedAt === 'number' ? { startedAt: live.startedAt } : {}),
       ...(typeof item.updatedAt === 'number' ? { updatedAt: item.updatedAt } : {}) })
   }

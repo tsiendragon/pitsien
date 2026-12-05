@@ -306,13 +306,15 @@ export default function LiveSessionComposer({ status, activity, activityExtra, d
   const submit = async (): Promise<void> => {
     if (sending || disabled || sendingRef.current) return
     sendingRef.current = true
+    // Snapshot the draft this send started from, so text typed while dictation is flushed survives.
+    const startedText = text
     try {
       // 点发送就结束听写：麦克风立刻关掉，等最后一句识别回来一起发，避免把话尾截掉。
       // 没在听写时不做任何 await，普通发送仍然是同步的。
       const dictated = voicePending
         ? await voiceInput.stopAndFlush()
         : ''
-      const draft = dictated ? appendVoiceTranscript(text, dictated) : text
+      const draft = dictated ? appendVoiceTranscript(startedText, dictated) : startedText
       const filePrefix = pendingFiles.map(file => file.path).join('\n')
       const quotePrefix = buildQuoteReplyMessage(quotes ?? [])
       const typed = [filePrefix, quotePrefix, draft.trim()].filter(Boolean).join('\n\n')
@@ -320,9 +322,11 @@ export default function LiveSessionComposer({ status, activity, activityExtra, d
       if (!value) return
       const images = pendingImages.map(image => ({ type: image.type, data: image.data, mimeType: image.mimeType }))
       setSending(true)
+      let delivered = false
       try {
         if (images.length > 0) await onSubmit(value, status === 'running' ? deliverAs : undefined, images)
         else await onSubmit(value, status === 'running' ? deliverAs : undefined)
+        delivered = true
         setText('')
         setPendingImages([])
         setPendingFiles([])
@@ -330,9 +334,12 @@ export default function LiveSessionComposer({ status, activity, activityExtra, d
         setImageError(undefined)
         setFileError(undefined)
       } catch {
-        // The page keeps the detailed error; preserve the draft for retry.
+        // The page keeps the detailed error.
       } finally {
         setSending(false)
+        // A rejected send must not swallow dictated words: put them back so the user can retry.
+        // appendVoiceTranscript keeps whatever the user typed in the meantime.
+        if (!delivered && dictated) setText(current => appendVoiceTranscript(current, dictated))
       }
     } finally {
       sendingRef.current = false

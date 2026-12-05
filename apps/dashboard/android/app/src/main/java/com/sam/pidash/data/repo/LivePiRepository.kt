@@ -102,6 +102,9 @@ class LivePiRepository(
         .stateIn(scope, SharingStarted.Eagerly, null)
     private val focusState = MutableStateFlow<SessionKey?>(null)
     private val focused: SessionKey? get() = focusState.value
+    // Animated navigation can compose the replacement before disposing the old screen.
+    // Count owners per key so that old onDispose cannot unsubscribe its replacement.
+    private val focusCounts = mutableMapOf<SessionKey, Int>()
     private val rows = MutableStateFlow<Map<String, List<LiveSummary>>>(emptyMap())
     // A detail/delta can populate rows before the first complete server list arrives.
     private val fullLists = MutableStateFlow<Set<String>>(emptySet())
@@ -382,14 +385,16 @@ class LivePiRepository(
         scheduleCacheWrite(key, detail, delayMillis = 0)
     }
 
-    internal suspend fun removeCachedSession(key: SessionKey) = withContext(NonCancellable) {
+    internal suspend fun removeCachedSession(key: SessionKey) = removeCachedSession(key, keepDetail = false)
+
+    private suspend fun removeCachedSession(key: SessionKey, keepDetail: Boolean) = withContext(NonCancellable) {
         val cacheKey = cacheKeyFor(key)
         val writeLock = synchronized(lock) {
             cacheWrites.remove(key)?.cancel()
             cacheWriteLocks.getOrPut(key) { Mutex() }
         }
         synchronized(detailStateLock) {
-            _details.value = _details.value - key
+            if (!keepDetail) _details.value = _details.value - key
             _cacheSources.value = _cacheSources.value - key
         }
         // A cancelled write may already be inside its atomic move. Remove after it finishes.
@@ -646,8 +651,21 @@ class LivePiRepository(
             _cacheSources.value.keys.filterTo(removed) { key ->
                 key.backendId == id && byProcess[key.slotKey]?.sessionId != _details.value[key]?.summary?.sessionId
             }
+            focused?.takeIf { it.backendId == id }?.let { key ->
+                val current = _details.value[key]
+                val listed = byProcess[key.slotKey]
+                if (current != null && listed != null && listed.sessionId != current.summary.sessionId) removed += key
+            }
         }
-        for (key in removed) removeCachedSession(key)
+        for (key in removed) {
+            val current = _details.value[key]
+            // A transient list miss must not turn an already rendered focused transcript
+            // back into the full-page loading state. A real session-id replacement still
+            // invalidates it; explicit detached/shutdown/auth paths remove it directly.
+            val keepDetail = key == focused && current != null &&
+                (byProcess[key.slotKey]?.sessionId ?: current.summary.sessionId) == current.summary.sessionId
+            removeCachedSession(key, keepDetail)
+        }
         // Filenames are identity hashes: compare against the whole list, not just sessions
         // this app process has focused. A failed/unloaded list never reaches this path.
         if (detailCache !== NoLiveDetailCache) {
@@ -726,9 +744,10 @@ class LivePiRepository(
     }
 
     fun focus(key: SessionKey) {
-        focusState.value = key
-        // Keep only the selected transcript; other sessions' text need not stay in RAM.
         synchronized(detailStateLock) {
+            focusCounts[key] = (focusCounts[key] ?: 0) + 1
+            focusState.value = key
+            // Keep only the selected transcript; other sessions' text need not stay in RAM.
             _details.value = _details.value.filterKeys { selected -> selected == key }
             _cacheSources.value = _cacheSources.value.filterKeys { selected -> selected == key }
         }
@@ -736,7 +755,18 @@ class LivePiRepository(
         if (foreground) scope.launch { refresh(key) }
     }
     fun unfocus(key: SessionKey) {
-        focusState.compareAndSet(key, null)
+        val lastOwner = synchronized(detailStateLock) {
+            val count = focusCounts[key] ?: return
+            if (count > 1) {
+                focusCounts[key] = count - 1
+                false
+            } else {
+                focusCounts.remove(key)
+                focusState.compareAndSet(key, null)
+                true
+            }
+        }
+        if (!lastOwner) return
         flushCachedDetail(key)
         scope.launch { release(key) }
     }

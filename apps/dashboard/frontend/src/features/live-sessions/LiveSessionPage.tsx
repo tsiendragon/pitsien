@@ -68,7 +68,7 @@ import LiveWorkflowProgressCard, { type WorkflowRecord } from './LiveWorkflowPro
 import { loadTtsSettings, saveTtsSettings, subscribeTtsSettings, type TtsSettings } from '../voice/ttsSettings'
 import { useVoiceOutput } from '../voice/useVoiceOutput'
 import { INITIAL_TURN_SPEECH_GATE, advanceTurnSpeech, takePendingSpeech, type TurnSpeechGate } from '../voice/turnSpeech'
-import { buildSessionTitles, buildSubagentStatuses } from './sessionTitle'
+import { buildSessionTitles, buildSubagentStatuses, type SubagentTaskStatus } from './sessionTitle'
 import { displayWorktreePath } from '../../utils/displayPath'
 import { copyText } from '../../utils/clipboard'
 import LiveSessionsList from './LiveSessionsList'
@@ -81,6 +81,7 @@ import { forkLiveSessionAtStep } from './forkPlacement'
 import { useLiveSessionsRefresh } from './LiveSessionsRuntime'
 import { streamMessageOf } from './streamMessage'
 import { useEarlierEntries } from './useEarlierEntries'
+import LiveSessionErrorBoundary from './LiveSessionErrorBoundary'
 
 const DocumentPanel = lazy(() => import('../../components/DocumentPanel'))
 
@@ -426,7 +427,7 @@ function channelLabel(channel?: string): string {
   return channel ? (CHANNEL_LABELS[channel] || channel) : ''
 }
 
-function collectLiveFeatures(entries: unknown[]): Record<string, unknown> {
+export function collectLiveFeatures(entries: unknown[]): Record<string, unknown> {
   const features: Record<string, unknown> = {}
   const scheduleTasks = new Map<string, Record<string, unknown>>()
   const subagents = new Map<string, Record<string, unknown>>()
@@ -438,11 +439,14 @@ function collectLiveFeatures(entries: unknown[]): Record<string, unknown> {
       features[data.feature] = data.snapshot
       continue
     }
-    const message = record.type === 'message' && record.message && typeof record.message === 'object'
-      ? record.message as Record<string, unknown> : undefined
-    if (message?.role !== 'toolResult' || typeof message.toolName !== 'string') continue
-    const details = message.details && typeof message.details === 'object' && !Array.isArray(message.details) ? message.details as Record<string, unknown> : undefined
-    if (message.toolName === 'schedule' && details) {
+    const parsed = messageFromEntry(entry)
+    if (parsed?.role !== 'toolResult' || typeof parsed.toolName !== 'string') continue
+    const rawMessage = record.message && typeof record.message === 'object' && !Array.isArray(record.message)
+      ? record.message as Record<string, unknown>
+      : data?.message && typeof data.message === 'object' && !Array.isArray(data.message)
+        ? data.message as Record<string, unknown> : undefined
+    const details = rawMessage?.details && typeof rawMessage.details === 'object' && !Array.isArray(rawMessage.details) ? rawMessage.details as Record<string, unknown> : undefined
+    if (parsed.toolName === 'schedule' && details) {
       if (Array.isArray(details.tasks)) {
         scheduleTasks.clear()
         for (const task of details.tasks) if (task && typeof task === 'object' && !Array.isArray(task) && typeof (task as Record<string, unknown>).id === 'string') scheduleTasks.set((task as Record<string, unknown>).id as string, task as Record<string, unknown>)
@@ -451,7 +455,7 @@ function collectLiveFeatures(entries: unknown[]): Record<string, unknown> {
       if (task && typeof task.id === 'string') scheduleTasks.set(task.id, task)
       if (details.cancelled === true && typeof details.id === 'string') scheduleTasks.delete(details.id)
     }
-    if (message.toolName.startsWith('subagent_') && details) {
+    if (parsed.toolName.startsWith('subagent_') && details) {
       const id = typeof details.workId === 'string' ? details.workId : typeof details.workflowId === 'string' ? details.workflowId : undefined
       if (id) subagents.set(id, { id, label: details.label || id, status: details.status || 'recorded' })
     }
@@ -886,7 +890,8 @@ export type ToolState = {
   nestedTools?: ToolState[]
   partialText?: string
   executionResult?: string
-  result?: { text: string; toolName?: string; isError?: boolean; timestamp?: string }
+  subagentTaskStatus?: SubagentTaskStatus
+  result?: { text: string; toolName?: string; isError?: boolean; timestamp?: string; details?: Record<string, unknown> }
 }
 
 export type ToolStateMap = Map<string, ToolState>
@@ -905,7 +910,7 @@ function toolTerminalMessage(state?: ToolState): string | undefined {
   return undefined
 }
 
-export function collectToolStates(entries: unknown[]): ToolStateMap {
+export function collectToolStates(entries: unknown[], subagentStatuses?: Record<string, SubagentTaskStatus>): ToolStateMap {
   const states: ToolStateMap = new Map()
   const ensure = (toolCallId: string): ToolState => {
     const existing = states.get(toolCallId)
@@ -942,7 +947,14 @@ export function collectToolStates(entries: unknown[]): ToolStateMap {
     }
     if (message?.role === 'toolResult' && message.toolCallId) {
       const state = ensure(message.toolCallId)
-      state.result = { text: message.text, toolName: message.toolName, isError: message.isError, timestamp: entryTimestamp(entry) }
+      const rawMessage = record?.message && typeof record.message === 'object' && !Array.isArray(record.message)
+        ? record.message as Record<string, unknown>
+        : record?.data && typeof record.data === 'object' && !Array.isArray(record.data)
+          ? (record.data as Record<string, unknown>).message
+          : undefined
+      const messageRecord = rawMessage && typeof rawMessage === 'object' && !Array.isArray(rawMessage) ? rawMessage as Record<string, unknown> : undefined
+      const details = messageRecord?.details && typeof messageRecord.details === 'object' && !Array.isArray(messageRecord.details) ? messageRecord.details as Record<string, unknown> : undefined
+      state.result = { text: message.text, toolName: message.toolName, isError: message.isError, timestamp: entryTimestamp(entry), ...(details ? { details } : {}) }
       state.endedAtMs ??= entryTimestampMs(entry)
       state.abandoned = false
       state.isError = message.isError === true
@@ -974,6 +986,12 @@ export function collectToolStates(entries: unknown[]): ToolStateMap {
   }
   // Code Mode emits internal calls as <parent>:code:<sequence>. Do not infer
   // ownership from position: the recorded parent must be a run_code call.
+  for (const state of states.values()) {
+    if (state.toolName !== 'subagent_start') continue
+    const workId = subagentStartWorkId(state.result)
+    if (!workId) continue
+    state.subagentTaskStatus = subagentStatuses?.[workId] ?? 'queued'
+  }
   for (const state of states.values()) {
     const parentId = /^(.*):code:\d+$/.exec(state.toolCallId)?.[1]
     const parent = parentId ? states.get(parentId) : undefined
@@ -1952,11 +1970,23 @@ export function RunCodeToolCard({ state }: { state: ToolState }) {
   )
 }
 
+function subagentStartWorkId(result: ToolState['result']): string | undefined {
+  if (!result || result.isError) return undefined
+  return typeof result.details?.workId === 'string' ? result.details.workId : undefined
+}
+
+const SUBAGENT_START_STATUS_LABEL: Record<SubagentTaskStatus, string> = {
+  queued: '已受理 / 排队中', running: '子任务运行中', completed: '子任务已完成',
+  failed: '子任务失败', killed: '子任务已终止', cancelled: '子任务已取消', unknown: '子任务状态未知',
+}
+
 function ToolCallCard({ name, toolCallId, argsText, timestamp, state }: { name: string; toolCallId?: string; argsText: string; timestamp?: string; state?: ToolState }) {
   if (state?.nestedTools?.length) return <RunCodeToolCard state={state} />
   const result = state?.result
   const terminalMessage = toolTerminalMessage(state)
   const isError = result?.isError === true || state?.isError === true || state?.abandoned === true
+  const subagentStart = name === 'subagent_start' && subagentStartWorkId(result)
+  const subagentStatus = subagentStart ? state?.subagentTaskStatus || 'queued' : undefined
   const status: ToolSummaryStatus = isError ? 'error' : result || state?.ended ? 'success' : state?.started || state?.partialText ? 'running' : 'pending'
   const statusTone = status === 'error'
     ? 'border-danger/40 border-l-danger bg-danger-subtle'
@@ -1976,6 +2006,7 @@ function ToolCallCard({ name, toolCallId, argsText, timestamp, state }: { name: 
       <details>
         <summary className="flex min-w-0 cursor-pointer items-center gap-2 px-2.5 py-1.5 text-left hover:bg-bg-hover">
           <ToolSummaryLine toolName={name} args={argsText} timestamp={result?.timestamp || timestamp} status={status} className="flex-1" />
+          {subagentStatus && <span role="status" className={`shrink-0 text-2xs ${subagentStatus === 'completed' ? 'text-ok' : subagentStatus === 'failed' ? 'text-danger' : 'text-muted'}`}>{SUBAGENT_START_STATUS_LABEL[subagentStatus]}</span>}
         </summary>
         <div className="space-y-2 border-t border-border px-3 pb-3">
           {toolCallId && <div className="pt-2 text-2xs text-muted">tool call {shortToolId(toolCallId)}</div>}
@@ -2419,7 +2450,7 @@ export function defaultAuxiliaryView(role: string | undefined, compactViewport: 
  */
 const AUXILIARY_STORAGE_KEY = 'live-session-auxiliary-v2'
 
-export default function LiveSessionPage() {
+function LiveSessionPageContent() {
   const { processInstanceId } = useParams<{ processInstanceId?: string }>()
   const [searchParams, setSearchParams] = useSearchParams()
   // Set by the session-graph page (`?node=<entryId>`) so the graph → session
@@ -2442,8 +2473,8 @@ export default function LiveSessionPage() {
   const sessionTitles = useMemo(() => buildSessionTitles(state.sessions, state.details), [state.sessions, state.details])
   const subagentStatuses = useMemo(() => buildSubagentStatuses(state.details), [state.details])
   const activeId = processInstanceId || state.activeId
-  const summary = activeId ? state.sessions[activeId] : undefined
   const detail = activeId ? state.details[activeId] : undefined
+  const summary = activeId ? state.sessions[activeId] ?? detail?.summary : undefined
   const ownedLeaseId = activeId ? state.ownedLeases[activeId] : undefined
   // The graph page's write actions ride the `/ls-navigate` extension command.
   // An old bridge does not register it, and pi would then submit the text as a
@@ -2451,7 +2482,7 @@ export default function LiveSessionPage() {
   const treeCapable = activeId ? state.sessions[activeId]?.capabilities?.includes('session_tree') === true : false
   const notifications = activeId ? state.notifications[activeId] ?? [] : []
   const features = useMemo(() => collectLiveFeatures(detail?.entries || []), [detail?.entries])
-  const toolStates = useMemo(() => collectToolStates(detail?.entries || []), [detail?.entries])
+  const toolStates = useMemo(() => collectToolStates(detail?.entries || [], subagentStatuses), [detail?.entries, subagentStatuses])
   // `detail.goal` is the server-cached anchor: it still resolves after a long
   // session pushed its `goal-state` entry out of the entries window. Older
   // servers only ship entries, so fall back to parsing those.
@@ -3412,8 +3443,10 @@ export default function LiveSessionPage() {
             {notifications.map((note, index) => <pre key={index} className={`m-0 whitespace-pre-wrap break-words rounded border px-2 py-1 font-mono text-2xs leading-4 ${note.notifyType === 'error' ? 'border-danger bg-danger-subtle text-danger' : note.notifyType === 'warning' ? 'border-warn bg-warn-subtle text-warn' : 'border-border bg-card text-text'}`}>{note.message}</pre>)}
           </div>
         </div>}
-        {!summary || !detail ? (
+        {!activeId ? (
           <div className="flex-1 flex items-center justify-center text-sm text-muted">选择一个正在运行的 Pi session。</div>
+        ) : !summary || !detail ? (
+          <div role="status" className="flex-1 flex items-center justify-center text-sm text-muted">正在加载会话…</div>
         ) : (
           <>
             <div className="flex min-h-0 flex-1">
@@ -3690,5 +3723,15 @@ export default function LiveSessionPage() {
       <ExtensionUiModal />
     </div>
     </ConversationCommentsProvider>
+  )
+}
+
+export default function LiveSessionPage() {
+  const { processInstanceId } = useParams<{ processInstanceId?: string }>()
+  const navigate = useNavigate()
+  return (
+    <LiveSessionErrorBoundary sessionId={processInstanceId} onBack={() => navigate('/live-sessions')}>
+      <LiveSessionPageContent />
+    </LiveSessionErrorBoundary>
   )
 }

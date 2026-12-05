@@ -115,6 +115,7 @@ import {
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
+import { isExtensionToolExecution } from "./extensions/tool-execution-context.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
 import { ModelRegistry } from "./model-registry.ts";
@@ -378,6 +379,20 @@ interface ToolDefinitionEntry {
 	sourceInfo: SourceInfo;
 }
 
+interface AgentQueuedUserMessage {
+	message: UserMessage;
+	deliverAs: "steer" | "followUp";
+}
+
+interface PendingCustomMessage {
+	message: CustomMessage;
+	triggerTurn: boolean;
+	deliverAs: "steer" | "followUp";
+	deferred: PromiseWithResolvers<void>;
+	/** A re-entrant tool gets a handoff result; persistence failures still reach emitError. */
+	nonBlocking: boolean;
+}
+
 function estimateMessagesTokens(messages: AgentMessage[]): number {
 	let tokens = 0;
 	for (const message of messages) {
@@ -430,8 +445,14 @@ export class AgentSession {
 	private _queuedMessagesWithImages = new WeakSet<AgentMessage>();
 	/** Messages queued to be included with the next user prompt as context ("asides"). */
 	private _pendingNextTurnMessages: CustomMessage[] = [];
-	/** Context-only custom messages queued during a run, flushed once the current turn's tool results are in. */
-	private _pendingCustomMessages: CustomMessage[] = [];
+	/** Custom messages whose delivery is owned by this session rather than the agent's queues. */
+	private _pendingCustomMessages: PendingCustomMessage[] = [];
+	/** Identity-based handoff tracking, including the drain-to-message_start window. */
+	private _agentQueuedCustomMessages: PendingCustomMessage[] = [];
+	/** Restore user input when a custom-message rescue has to clear agent queues wholesale. */
+	private _agentQueuedUserMessages: AgentQueuedUserMessage[] = [];
+	private readonly _customMessagePersistenceErrors = new WeakMap<CustomMessage, unknown>();
+	private _isDeliveringPendingCustomMessages = false;
 
 	// Compaction state
 	private _compactionAbortController: AbortController | undefined = undefined;
@@ -1058,7 +1079,7 @@ export class AgentSession {
 	}
 
 	private _getPendingBoundaryMessages(): AgentMessage[] {
-		return [...this.agent.peekQueuedMessages(), ...this._pendingCustomMessages];
+		return [...this.agent.peekQueuedMessages(), ...this._pendingCustomMessages.map((pending) => pending.message)];
 	}
 
 	private _buildBoundaryContext(
@@ -1071,7 +1092,7 @@ export class AgentSession {
 		const finalRole = llmMessages[llmMessages.length - 1]?.role;
 		const hasNonSystemContext = llmMessages.some((message) => message.role !== "system");
 		const contextCanContinue = hasNonSystemContext && finalRole !== "assistant";
-		const pendingCustomContext = this._pendingCustomMessages.length > 0;
+		const pendingCustomContext = this._pendingCustomMessages[0]?.triggerTurn === false;
 		return {
 			contextEntries: projection.entries,
 			contextMessages: projection.messages,
@@ -1143,6 +1164,7 @@ export class AgentSession {
 	private async _emitAgentSettled(): Promise<void> {
 		this._cacheWarmer?.onAgentSettled();
 		this._isAgentRunActive = false;
+		this._rescueUnconsumedAgentCustomMessages();
 		this._isEmittingAgentSettled = true;
 		try {
 			const aborted = this._agentRunAbortRequested;
@@ -1152,20 +1174,28 @@ export class AgentSession {
 			this._isEmittingAgentSettled = false;
 		}
 
-		const deferred = this._deferredSettledActions.splice(0);
-		if (deferred.length > 0) {
-			try {
-				for (const action of deferred) await action();
-			} finally {
-				this._resolveIdleWaitIfIdle();
-			}
-			return;
+		try {
+			await this._deliverPendingCustomMessages();
+			const deferred = this._deferredSettledActions.splice(0);
+			for (const action of deferred) await action();
+		} finally {
+			this._resolveIdleWaitIfIdle();
 		}
-		this._resolveIdleWaitIfIdle();
 	}
 
 	/** Internal handler for agent events - shared by subscribe and reconnect */
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
+		if (event.type === "message_start") {
+			// The loop emits this after draining the queue and before the request. Removing by
+			// identity prevents clearQueue() from rescuing a message the loop already consumed.
+			// Agent-queued entries stay until message_end: their promise means persistence.
+
+			// clearQueue() can run after drain() but before this event. In that case the rescued
+			// copy must yield to the original delivery instead of starting a second run at settle.
+			const pendingIndex = this._pendingCustomMessages.findIndex((pending) => pending.message === event.message);
+			if (pendingIndex !== -1) this._pendingCustomMessages.splice(pendingIndex, 1);
+		}
+
 		// An abort requested while the run was starting, e.g. during before_agent_start, stops it
 		// here. agent_start is awaited before the first request.
 		if (event.type === "agent_start" && this._agentRunAbortRequested) this.agent.abort();
@@ -1185,6 +1215,8 @@ export class AgentSession {
 		// When a user message starts, check if it's from either queue and remove it BEFORE emitting
 		// This ensures the UI sees the updated queue state
 		if (event.type === "message_start" && event.message.role === "user") {
+			const queuedUserIndex = this._agentQueuedUserMessages.findIndex((queued) => queued.message === event.message);
+			if (queuedUserIndex !== -1) this._agentQueuedUserMessages.splice(queuedUserIndex, 1);
 			this._overflowRecoveryAttempted = false;
 			const messageText = contentText(event.message.content, "");
 			// Check steering queue first
@@ -1218,12 +1250,16 @@ export class AgentSession {
 			// Check if this is a custom message from extensions
 			if (event.message.role === "custom") {
 				// Persist as CustomMessageEntry
-				entryId = this.sessionManager.appendCustomMessageEntry(
-					event.message.customType,
-					event.message.content,
-					event.message.display,
-					event.message.details,
-				);
+				try {
+					entryId = this.sessionManager.appendCustomMessageEntry(
+						event.message.customType,
+						event.message.content,
+						event.message.display,
+						event.message.details,
+					);
+				} catch (error) {
+					this._customMessagePersistenceErrors.set(event.message, error);
+				}
 			} else if (
 				event.message.role === "system" ||
 				event.message.role === "user" ||
@@ -1234,6 +1270,7 @@ export class AgentSession {
 				entryId = this.sessionManager.appendMessage(event.message);
 			}
 			if (entryId) this._entryIdsByMessage.set(event.message, entryId);
+			if (event.message.role === "custom") this._completeAgentQueuedCustomMessage(event.message);
 			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 
 			if (event.message.role === "assistant") {
@@ -1479,6 +1516,15 @@ export class AgentSession {
 	 * Call this when completely done with the session.
 	 */
 	dispose(): void {
+		// Disposal intentionally drops undelivered notifications: no later run can safely
+		// deliver them. Reject outstanding deferreds so callers do not wait forever.
+		const disposedError = new Error("Session disposed before custom message delivery completed");
+		for (const pending of [...this._pendingCustomMessages, ...this._agentQueuedCustomMessages]) {
+			this._settleCustomMessage(pending, disposedError);
+		}
+		this._pendingCustomMessages = [];
+		this._agentQueuedCustomMessages = [];
+		this._agentQueuedUserMessages = [];
 		try {
 			this.abortRetry();
 			this.abortCompaction();
@@ -2411,8 +2457,9 @@ export class AgentSession {
 		if (images) {
 			content.push(...images);
 		}
-		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		const message: UserMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
+		this._agentQueuedUserMessages.push({ message, deliverAs: "steer" });
 		this.agent.steer(message);
 	}
 
@@ -2426,8 +2473,9 @@ export class AgentSession {
 		if (images) {
 			content.push(...images);
 		}
-		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		const message: UserMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
+		this._agentQueuedUserMessages.push({ message, deliverAs: "followUp" });
 		this.agent.followUp(message);
 	}
 
@@ -2465,13 +2513,13 @@ export class AgentSession {
 	 * Send a custom message to the session. Creates a CustomMessageEntry.
 	 *
 	 * Handles four cases:
-	 * - Streaming: queues message, processed when loop pulls from queue
-	 * - Streaming + triggerTurn false: appended to state/session once the current turn ends
+	 * - Streaming + triggerTurn: queues through steer/followUp for delivery in the current run
+	 * - Streaming + no trigger: appended to state/session once the current turn ends
 	 * - Not streaming + triggerTurn: appends to state/session, starts new turn
 	 * - Not streaming + no trigger: appends to state/session, no turn
 	 *
 	 * @param message Custom message with customType, content, display, details
-	 * @param options.triggerTurn If true and not streaming, triggers a new LLM turn
+	 * @param options.triggerTurn If true, triggers model processing; deliverAs selects its streaming timing
 	 * @param options.deliverAs Delivery mode: "steer", "followUp", or "nextTurn"
 	 */
 	async sendCustomMessage<T = unknown>(
@@ -2487,26 +2535,50 @@ export class AgentSession {
 			details: message.details,
 			timestamp: Date.now(),
 		} satisfies CustomMessage<T>;
+		const deliverAs = options?.deliverAs === "followUp" ? "followUp" : "steer";
 		if (options?.deliverAs === "nextTurn") {
 			this._pendingNextTurnMessages.push(appMessage);
 		} else if (this.isStreaming && options?.triggerTurn !== false) {
-			if (options?.deliverAs === "followUp") {
-				this.agent.followUp(appMessage);
-			} else {
-				this.agent.steer(appMessage);
+			const nonBlocking = isExtensionToolExecution();
+			const pending: PendingCustomMessage = {
+				message: appMessage,
+				triggerTurn: true,
+				deliverAs,
+				deferred: Promise.withResolvers<void>(),
+				nonBlocking,
+			};
+			this._agentQueuedCustomMessages.push(pending);
+			try {
+				if (deliverAs === "followUp") this.agent.followUp(appMessage);
+				else this.agent.steer(appMessage);
+			} catch (error) {
+				this._agentQueuedCustomMessages.pop();
+				this._settleCustomMessage(pending, error);
+				return pending.deferred.promise;
 			}
-		} else if (options?.triggerTurn) {
-			if (this._isEmittingAgentSettled) {
-				this._deferredSettledActions.push(async () => await this.sendCustomMessage(message, options));
+			// Queueing alone is not delivery: message_end resolves this exact object's
+			// persistence. Clearing before drain rejects; settle rescues an undrained item.
+			if (nonBlocking) return;
+			return pending.deferred.promise;
+		} else if (this.isStreaming || this._isEmittingAgentSettled) {
+			const nonBlocking = isExtensionToolExecution();
+			const pending: PendingCustomMessage = {
+				message: appMessage,
+				triggerTurn: options?.triggerTurn === true,
+				deliverAs,
+				deferred: Promise.withResolvers<void>(),
+				nonBlocking,
+			};
+			this._pendingCustomMessages.push(pending);
+			if (nonBlocking) {
+				// Awaiting persistence here would wait for this tool to finish, which waits for
+				// this promise. Tool-internal sends report only handoff; callers must not treat
+				// that result as delivery. Real failures still reach runner.emitError below.
 				return;
 			}
+			return pending.deferred.promise;
+		} else if (options?.triggerTurn) {
 			await this._startRun({ messageType: "custom", message: appMessage });
-		} else if (this.isStreaming) {
-			// Appending now would put the message between an assistant tool call and its
-			// result, which providers that validate message order reject on replay. Defer
-			// to the end of the turn. Nothing is emitted yet: message events must not
-			// describe messages the session tree does not contain.
-			this._pendingCustomMessages.push(appMessage);
 		} else {
 			this._appendCustomMessage(appMessage);
 		}
@@ -2525,16 +2597,108 @@ export class AgentSession {
 	}
 
 	/**
-	 * Append custom messages queued while the agent was running.
-	 * Called once the current turn's tool results are in agent state and session history.
+	 * Append context-only custom messages once the current turn's tool results are in agent state
+	 * and session history. Messages that trigger a run wait for settlement.
 	 */
 	private _flushPendingCustomMessages(): void {
-		if (this._pendingCustomMessages.length === 0) return;
+		if (this._isDeliveringPendingCustomMessages) return;
 
-		const pending = this._pendingCustomMessages;
-		this._pendingCustomMessages = [];
-		for (const appMessage of pending) {
-			this._appendCustomMessage(appMessage);
+		while (this._pendingCustomMessages[0]?.triggerTurn === false) {
+			const pending = this._pendingCustomMessages.shift()!;
+			try {
+				this._appendCustomMessage(pending.message);
+				this._settleCustomMessage(pending);
+			} catch (error) {
+				this._settleCustomMessage(pending, error);
+			}
+		}
+	}
+
+	/** Deliver queued custom messages in FIFO order after a run settles, even when aborted. */
+	private async _deliverPendingCustomMessages(): Promise<void> {
+		if (this._isDeliveringPendingCustomMessages) return;
+		this._isDeliveringPendingCustomMessages = true;
+		try {
+			while (this._pendingCustomMessages.length > 0) {
+				const pending = this._pendingCustomMessages.shift()!;
+				try {
+					if (pending.triggerTurn) {
+						await this._startRun({ messageType: "custom", message: pending.message });
+						// Agent converts listener failures into an error assistant message instead
+						// of rejecting prompt(). Use this custom message's actual persistence result.
+						const persistenceError = this._customMessagePersistenceErrors.get(pending.message);
+						if (persistenceError !== undefined) {
+							this.agent.state.messages = this.agent.state.messages.filter(
+								(message) => message !== pending.message,
+							);
+							this._refreshFinalizedContext();
+							throw persistenceError;
+						}
+					} else {
+						this._appendCustomMessage(pending.message);
+					}
+					this._settleCustomMessage(pending);
+				} catch (error) {
+					// A failed item belongs to its caller; later FIFO items must still get their chance.
+					this._settleCustomMessage(pending, error);
+				}
+			}
+		} finally {
+			this._isDeliveringPendingCustomMessages = false;
+		}
+	}
+
+	private _settleCustomMessage(pending: PendingCustomMessage, error?: unknown): void {
+		if (pending.nonBlocking) {
+			if (error !== undefined) this._reportCustomMessageFailure(error);
+			pending.deferred.resolve();
+		} else if (error !== undefined) {
+			pending.deferred.reject(error);
+		} else {
+			pending.deferred.resolve();
+		}
+	}
+
+	private _completeAgentQueuedCustomMessage(message: CustomMessage): void {
+		const index = this._agentQueuedCustomMessages.findIndex((pending) => pending.message === message);
+		if (index === -1) return;
+		const [pending] = this._agentQueuedCustomMessages.splice(index, 1);
+		this._settleCustomMessage(pending, this._customMessagePersistenceErrors.get(message));
+	}
+
+	private _reportCustomMessageFailure(error: unknown): void {
+		this._extensionRunner.emitError({
+			extensionPath: "<runtime>",
+			event: "send_message",
+			error: error instanceof Error ? error.message : String(error),
+		});
+	}
+
+	private _isConsumedAgentCustomMessage(pending: PendingCustomMessage): boolean {
+		// Agent.processEvents updates both fields synchronously before awaiting listeners.
+		// This covers clearQueue from message_start/message_end extension handlers even when
+		// this session's own async persistence handler has not reached its bookkeeping yet.
+		return (
+			this.agent.state.streamingMessage === pending.message || this.agent.state.messages.includes(pending.message)
+		);
+	}
+
+	private _rescueUnconsumedAgentCustomMessages(): void {
+		if (this._agentQueuedCustomMessages.length === 0) return;
+		const rescued = this._agentQueuedCustomMessages.filter((pending) => !this._isConsumedAgentCustomMessage(pending));
+		this._agentQueuedCustomMessages = [];
+		if (rescued.length === 0) return;
+		this._pendingCustomMessages.push(...rescued);
+
+		// Agent only exposes wholesale queue clearing. Restore every user object afterward;
+		// one-at-a-time peek() cannot enumerate the remaining entries on its own.
+		const queuedUsers = this._agentQueuedUserMessages;
+		this._agentQueuedUserMessages = [];
+		this.agent.clearAllQueues();
+		for (const queued of queuedUsers) {
+			this._agentQueuedUserMessages.push(queued);
+			if (queued.deliverAs === "followUp") this.agent.followUp(queued.message);
+			else this.agent.steer(queued.message);
 		}
 	}
 
@@ -2588,6 +2752,27 @@ export class AgentSession {
 		const followUp = [...this._followUpMessages];
 		this._steeringMessages = [];
 		this._followUpMessages = [];
+		// Rescue only messages not yet observed at message_start. User text remains in the
+		// return value above; custom messages move to the session-owned post-settle queue.
+		const rescued: PendingCustomMessage[] = [];
+		const streaming: PendingCustomMessage[] = [];
+		for (const pending of this._agentQueuedCustomMessages) {
+			if (this.agent.state.messages.includes(pending.message)) {
+				// The agent already accepted and stored this exact message. Settle its deferred instead of
+				// discarding it unresolved, but never rescue it for a second delivery.
+				this._settleCustomMessage(pending);
+			} else if (this.agent.state.streamingMessage === pending.message) {
+				// message_start has consumed the message, but message_end still owns persistence and its
+				// outcome. Keep this entry so that completion cannot be lost or reported before persistence.
+				streaming.push(pending);
+			} else {
+				rescued.push(pending);
+				this._settleCustomMessage(pending, new Error("Custom message cleared before delivery"));
+			}
+		}
+		this._pendingCustomMessages.push(...rescued);
+		this._agentQueuedCustomMessages = streaming;
+		this._agentQueuedUserMessages = [];
 		this.agent.clearAllQueues();
 		this._emitQueueUpdate();
 		return { steering, followUp };
@@ -3559,13 +3744,16 @@ export class AgentSession {
 		runner.bindCore(
 			{
 				sendMessage: (message, options) => {
-					this.sendCustomMessage(message, options).catch((err) => {
+					const delivery = this.sendCustomMessage(message, options);
+					// Keep fire-and-forget callers safe while returning the original rejection to awaiting callers.
+					void delivery.catch((err) => {
 						runner.emitError({
 							extensionPath: "<runtime>",
 							event: "send_message",
 							error: err instanceof Error ? err.message : String(err),
 						});
 					});
+					return delivery;
 				},
 				sendUserMessage: (content, options) => {
 					this.sendUserMessage(content, options).catch((err) => {

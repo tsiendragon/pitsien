@@ -134,7 +134,7 @@ describe("Pi extension", () => {
     expect(rendered.join("\n")).toContain("active 0/8");
 
     for (const handler of handlers.get("session_shutdown") ?? []) {
-      await handler();
+      await handler({ type: "session_shutdown", reason: "quit" });
     }
   });
 
@@ -217,7 +217,7 @@ describe("Pi extension", () => {
     );
 
     for (const handler of handlers.get("session_shutdown") ?? []) {
-      await handler();
+      await handler({ type: "session_shutdown", reason: "quit" });
     }
   });
 
@@ -284,7 +284,7 @@ describe("Pi extension", () => {
     expect(markDelivered).toHaveBeenCalledWith("work-failed");
 
     for (const handler of handlers.get("session_shutdown") ?? []) {
-      await handler();
+      await handler({ type: "session_shutdown", reason: "quit" });
     }
   });
 
@@ -351,7 +351,7 @@ describe("Pi extension", () => {
     expect(markDelivered).toHaveBeenCalledWith("work-completed");
 
     for (const handler of handlers.get("session_shutdown") ?? []) {
-      await handler();
+      await handler({ type: "session_shutdown", reason: "quit" });
     }
   });
 
@@ -414,11 +414,11 @@ describe("Pi extension", () => {
         customType: "subagent-workbench-completion",
         content: expect.stringContaining("Result is ready"),
       }),
-      { triggerTurn: false, deliverAs: "steer" },
+      { triggerTurn: true, deliverAs: "followUp" },
     );
 
     for (const handler of handlers.get("session_shutdown") ?? []) {
-      await handler();
+      await handler({ type: "session_shutdown", reason: "quit" });
     }
   });
 
@@ -438,17 +438,20 @@ describe("Pi extension", () => {
       elapsedMs: 700_000,
       idleMs: 600_000,
     } as const;
-    vi.spyOn(WorkbenchController.prototype, "pendingRunWarnings").mockReturnValue([
-      warning,
-      { ...warning, id: "soft-1", warning: "soft-deadline", deadlineAt: Date.now() + 60_000 },
+    const pendingWarnings = new Map<string, any>([
+      [warning.id, warning],
+      ["soft-1", { ...warning, id: "soft-1", warning: "soft-deadline", deadlineAt: Date.now() + 60_000 }],
     ]);
+    vi.spyOn(WorkbenchController.prototype, "pendingRunWarnings").mockImplementation(() =>
+      [...pendingWarnings.values()],
+    );
     vi.spyOn(WorkbenchController.prototype, "partialJobOutput").mockReturnValue({
       workId: "work-long", kind: "workflow", status: "running", omittedSources: 0,
       sources: [{ label: "Audit", sessionId: "s", runId: "r", status: "running", text: "checkpoint draft", truncated: false, streaming: true }],
     });
     const markDelivered = vi
       .spyOn(WorkbenchController.prototype, "markRunWarningDelivered")
-      .mockReturnValue(true);
+      .mockImplementation((warningId: string) => pendingWarnings.delete(warningId));
     vi.spyOn(WorkbenchController.prototype, "getJobs").mockReturnValue({
       completed: [],
       pending: [{ workId: "work-long" }],
@@ -498,14 +501,16 @@ describe("Pi extension", () => {
       "warning",
     );
     expect(markDelivered).toHaveBeenCalledWith("run_warning_1");
-    expect(sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ content: expect.stringMatching(/Soft deadline.*\n[\s\S]*unverified[\s\S]*checkpoint draft/) }),
-      { triggerTurn: true, deliverAs: "followUp" },
-    );
-    expect(markDelivered).toHaveBeenCalledWith("soft-1");
+    await vi.waitFor(() => {
+      expect(sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ content: expect.stringMatching(/Soft deadline.*\n[\s\S]*unverified[\s\S]*checkpoint draft/) }),
+        { triggerTurn: true, deliverAs: "followUp" },
+      );
+      expect(markDelivered).toHaveBeenCalledWith("soft-1");
+    });
 
     for (const handler of handlers.get("session_shutdown") ?? []) {
-      await handler();
+      await handler({ type: "session_shutdown", reason: "quit" });
     }
   });
 
@@ -603,7 +608,7 @@ describe("Pi extension", () => {
       );
     } finally {
       for (const handler of handlers.get("session_shutdown") ?? []) {
-        await handler();
+        await handler({ type: "session_shutdown", reason: "quit" });
       }
       await rm(cwd, { recursive: true, force: true });
     }
@@ -672,7 +677,7 @@ describe("Pi extension", () => {
       ).rejects.toThrow();
     } finally {
       for (const handler of handlers.get("session_shutdown") ?? []) {
-        await handler();
+        await handler({ type: "session_shutdown", reason: "quit" });
       }
       await rm(cwd, { recursive: true, force: true });
     }
@@ -725,7 +730,7 @@ describe("Pi extension", () => {
       });
     } finally {
       for (const handler of handlers.get("session_shutdown") ?? []) {
-        await handler();
+        await handler({ type: "session_shutdown", reason: "quit" });
       }
       await rm(cwd, { recursive: true, force: true });
     }
@@ -874,7 +879,7 @@ describe("Pi extension", () => {
       );
     } finally {
       for (const handler of handlers.get("session_shutdown") ?? []) {
-        await handler();
+        await handler({ type: "session_shutdown", reason: "quit" });
       }
       await rm(cwd, { recursive: true, force: true });
     }
@@ -966,7 +971,7 @@ describe("Pi extension", () => {
       );
     } finally {
       for (const handler of handlers.get("session_shutdown") ?? []) {
-        await handler();
+        await handler({ type: "session_shutdown", reason: "quit" });
       }
     }
   });
@@ -1123,7 +1128,7 @@ describe("Pi extension", () => {
     ];
     expect(runtime.getSnapshot().conversations.total).toBe(0);
     for (const handler of handlers.get("session_shutdown") ?? []) {
-      await handler();
+      await handler({ type: "session_shutdown", reason: "quit" });
     }
   });
 
@@ -1235,7 +1240,7 @@ describe("Pi extension", () => {
     terminalInput?.("x");
     expect(component.render(100)).toEqual([]);
     for (const handler of handlers.get("session_shutdown") ?? []) {
-      await handler();
+      await handler({ type: "session_shutdown", reason: "quit" });
     }
   });
 });

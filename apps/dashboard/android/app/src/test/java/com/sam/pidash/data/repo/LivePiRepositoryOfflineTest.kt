@@ -186,6 +186,7 @@ class LivePiRepositoryOfflineTest {
             }
             assertFalse(repo.cachedSnapshots.value.containsKey(key))
 
+            repo.unfocus(key)
             repo.focus(key)
             repo.handleFrame(backend.id, buildJsonObject {
                 put("type", "live_session_snapshot")

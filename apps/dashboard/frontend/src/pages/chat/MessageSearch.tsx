@@ -37,11 +37,18 @@ export default function MessageSearch({ messages, onJumpToIndex, onClose }: Mess
     return results
   }, [messages, query])
 
+  // ChatPage rebuilds onJumpToIndex on every render (and streaming re-renders it
+  // constantly). Keep the newest callback in a ref so the jump effect depends on
+  // the *target* only, never on the callback identity.
+  const jumpRef = useRef(onJumpToIndex)
+  jumpRef.current = onJumpToIndex
+
+  const targetIndex = currentMatch < matches.length ? matches[currentMatch] : undefined
+
   useEffect(() => {
-    if (matches.length > 0 && currentMatch < matches.length) {
-      onJumpToIndex(matches[currentMatch])
-    }
-  }, [matches, currentMatch, onJumpToIndex])
+    if (targetIndex === undefined) return
+    jumpRef.current(targetIndex)
+  }, [targetIndex])
 
   const goNext = useCallback(() => {
     if (matches.length === 0) return

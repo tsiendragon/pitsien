@@ -3,12 +3,12 @@
  * the dashboard UI.
  *
  * Batch transcription uses DashScope's non-realtime Qwen-ASR HTTP API; live
- * voice input uses the separate realtime Qwen3-ASR WebSocket model. Both run
+ * voice input uses the separate Qwen-Audio-ASR-Streaming WebSocket model. Both run
  * through the backend, so credentials are not exposed to browser speech services.
  */
 
 export const ASR_DEFAULT_MODEL = 'qwen3-asr-flash'
-export const ASR_REALTIME_MODEL = 'qwen3-asr-flash-realtime'
+export const ASR_REALTIME_MODEL = 'qwen-audio-3.1-asr-flash-streaming'
 /** Batch endpoint browser recordings are uploaded base64-inline; keep under the JSON body limit. */
 export const ASR_MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
@@ -17,7 +17,7 @@ export interface AsrLanguageOption {
   label: string
 }
 
-/** Language codes verified against the live endpoint. `''` = let the model detect it. */
+/** Live model language hints. `yue` maps to its Chinese hint; `''` = auto-detect. */
 export const ASR_LANGUAGES: AsrLanguageOption[] = [
   { id: '', label: '自动识别' },
   { id: 'zh', label: '中文（普通话）' },

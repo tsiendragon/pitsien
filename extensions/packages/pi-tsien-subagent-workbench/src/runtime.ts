@@ -228,6 +228,7 @@ export interface WorkbenchCommandResult {
   readonly ok: boolean;
   readonly error?: string;
   readonly accepted?: "volatile" | "queued";
+  readonly workId?: string;
   readonly sessionId?: string;
   readonly runId?: string;
   readonly workflowId?: string;

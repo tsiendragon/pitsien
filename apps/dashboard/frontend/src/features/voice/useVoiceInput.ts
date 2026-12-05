@@ -6,6 +6,8 @@ const REALTIME_SAMPLE_RATE = 16_000
 const CONNECT_TIMEOUT_MS = 15_000
 /** How long a send waits for the final transcript after asking the service to finish. */
 const FLUSH_TIMEOUT_MS = 4_000
+/** How long a manual stop waits for `finished` before keeping what the user already saw. */
+const FINISH_TIMEOUT_MS = 10_000
 
 interface RealtimeCapture {
   socket?: WebSocket
@@ -19,6 +21,10 @@ interface RealtimeCapture {
   cancelled: boolean
   hasTranscript: boolean
   hasError: boolean
+  /** Latest uncommitted preview; survives errors, closes and timeouts so the draft can keep it. */
+  visibleInterim: string
+  /** Bounds a manual finish when the service never confirms it. */
+  finishTimer?: ReturnType<typeof setTimeout>
   /** Set while a send waits for the last dictated words; final segments land here, not in the draft. */
   flush?: { texts: string[]; settle: (text: string) => void }
   resolveReady?: () => void
@@ -31,6 +37,17 @@ function settleFlush(capture: RealtimeCapture): void {
   if (!flush) return
   capture.flush = undefined
   flush.settle(flush.texts.join(' '))
+}
+
+/**
+ * Take the provisional tail — the words the user can see but the service never finalized.
+ * Only the preview in flight is taken: a completed segment clears it, so a later preview
+ * repeating earlier words is a new utterance and must be kept.
+ */
+function takeProvisionalTail(capture: RealtimeCapture): string {
+  const tail = capture.visibleInterim.trim()
+  capture.visibleInterim = ''
+  return tail
 }
 
 function micErrorMessage(caught: unknown): string {
@@ -145,16 +162,42 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
   const languageRef = useRef(language)
   languageRef.current = language
 
-  const finishCapture = useCallback((capture: RealtimeCapture, closeSocket: boolean) => {
+  /**
+   * Keep the last visible words when a capture ends without finalizing them
+   * (socket error/close, `finished` without a final, or a finish/flush timeout).
+   * `emit` sends them to the draft, `flush` only hands them to a waiting send, `drop` discards.
+   */
+  const preserveProvisionalTail = useCallback((capture: RealtimeCapture, recovery: 'emit' | 'flush' | 'drop') => {
+    if (recovery === 'drop') {
+      capture.visibleInterim = ''
+      return
+    }
+    const tail = takeProvisionalTail(capture)
+    if (!tail) return
+    if (capture.flush) {
+      capture.flush.texts.push(tail)
+      return
+    }
+    if (recovery === 'emit') callbacksRef.current?.(tail)
+  }, [])
+
+  const finishCapture = useCallback((capture: RealtimeCapture, closeSocket: boolean, recovery: 'emit' | 'flush' | 'drop' = 'emit') => {
     releaseAudio(capture)
+    if (capture.finishTimer) {
+      clearTimeout(capture.finishTimer)
+      capture.finishTimer = undefined
+    }
     if (captureRef.current === capture) captureRef.current = null
+    preserveProvisionalTail(capture, recovery)
     settleFlush(capture)
     if (closeSocket && capture.socket && capture.socket.readyState < WebSocket.CLOSING) {
       capture.socket.close(1000, 'voice input finished')
     }
-  }, [])
+  }, [preserveProvisionalTail])
 
   const receiveServerMessage = useCallback((capture: RealtimeCapture, data: unknown) => {
+    // Late events from a capture we already finished or replaced must not touch the draft.
+    if (capture.finished || captureRef.current !== capture) return
     if (typeof data !== 'string') return
     let payload: Record<string, unknown>
     try {
@@ -188,24 +231,27 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
     if (payload.type === 'conversation.item.input_audio_transcription.text') {
       const text = typeof payload.text === 'string' ? payload.text : ''
       const stash = typeof payload.stash === 'string' ? payload.stash : ''
-      setInterimTranscript(`${text}${stash}`)
+      capture.visibleInterim = `${text}${stash}`
+      setInterimTranscript(capture.visibleInterim)
       return
     }
     if (payload.type === 'conversation.item.input_audio_transcription.completed') {
       const transcript = typeof payload.transcript === 'string' ? payload.transcript.trim() : ''
+      // An empty completion says nothing happened; keep the preview the user can still see.
+      if (!transcript) return
       setInterimTranscript('')
-      if (transcript) {
-        capture.hasTranscript = true
-        // A pending send owns these words; otherwise they belong in the draft.
-        if (capture.flush) capture.flush.texts.push(transcript)
-        else callbacksRef.current?.(transcript)
-      }
+      capture.visibleInterim = ''
+      capture.hasTranscript = true
+      // A pending send owns these words; otherwise they belong in the draft.
+      if (capture.flush) capture.flush.texts.push(transcript)
+      else callbacksRef.current?.(transcript)
       return
     }
     if (payload.type === 'finished') {
+      const tail = capture.visibleInterim.trim()
       capture.finished = true
       setInterimTranscript('')
-      if (!capture.hasTranscript && !capture.hasError) setError('没有识别到语音内容，请靠近麦克风再说一次。')
+      if (!capture.hasTranscript && !capture.hasError && !tail) setError('没有识别到语音内容，请靠近麦克风再说一次。')
       setListening(false)
       setConnecting(false)
       setTranscribing(false)
@@ -231,6 +277,7 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
       cancelled: false,
       hasTranscript: false,
       hasError: false,
+      visibleInterim: '',
     }
     captureRef.current = capture
 
@@ -260,6 +307,7 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
       })
       capture.socket.onmessage = event => receiveServerMessage(capture, event.data)
       capture.socket.onerror = () => {
+        if (capture.finished) return
         if (!capture.ready) capture.rejectReady?.(new Error('实时语音连接失败，请检查网络后重试。'))
       }
       capture.socket.onclose = () => {
@@ -303,6 +351,25 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
     }
   }, [finishCapture, receiveServerMessage, supported])
 
+  /** A manual stop must not wait forever: keep the visible words if `finished` never arrives. */
+  const armFinishTimeout = useCallback((capture: RealtimeCapture) => {
+    if (capture.finishTimer) clearTimeout(capture.finishTimer)
+    capture.finishTimer = setTimeout(() => {
+      capture.finishTimer = undefined
+      if (capture.finished) return
+      const keptTail = !!capture.visibleInterim.trim()
+      capture.finished = true
+      setInterimTranscript('')
+      setListening(false)
+      setConnecting(false)
+      setTranscribing(false)
+      setError(keptTail
+        ? '识别服务没有及时返回最终结果，已把最后一段文字放进草稿，请确认。'
+        : '识别服务没有及时返回最终结果，请重新录音。')
+      finishCapture(capture, true)
+    }, FINISH_TIMEOUT_MS)
+  }, [finishCapture])
+
   const stop = useCallback(() => {
     const capture = captureRef.current
     if (!capture || capture.finishRequested || capture.finished) return
@@ -323,14 +390,16 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
     releaseAudio(capture)
     if (capture.socket?.readyState === WebSocket.OPEN) {
       capture.socket.send(JSON.stringify({ type: 'finish' }))
+      armFinishTimeout(capture)
     } else {
       capture.hasError = true
       capture.finished = true
+      setInterimTranscript('')
       setError('实时语音连接已断开，请重新录音。')
       setTranscribing(false)
       finishCapture(capture, true)
     }
-  }, [finishCapture])
+  }, [armFinishTimeout, finishCapture])
 
   /**
    * Stop recording and hand back the words still being transcribed, so a send can
@@ -341,7 +410,13 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
     const capture = captureRef.current
     if (!capture || capture.finished) return Promise.resolve('')
     return new Promise<string>(resolve => {
-      const timer = setTimeout(() => settleFlush(capture), FLUSH_TIMEOUT_MS)
+      const timer = setTimeout(() => {
+        // Sending must not hang on the service: keep what the user could already see and stop waiting.
+        if (capture.finished) return
+        capture.finished = true
+        setTranscribing(false)
+        finishCapture(capture, true, 'flush')
+      }, FLUSH_TIMEOUT_MS)
       capture.flush = {
         texts: [],
         settle: text => { clearTimeout(timer); resolve(text) },
@@ -363,7 +438,8 @@ export function useVoiceInput({ language, onTranscript }: VoiceInputOptions = {}
     const capture = captureRef.current
     if (!capture) return
     capture.finished = true
-    finishCapture(capture, true)
+    // Unmounting drops the draft, but a send already waiting on the flush still gets the words.
+    finishCapture(capture, true, 'flush')
   }, [finishCapture])
 
   const clearError = useCallback(() => setError(undefined), [])
