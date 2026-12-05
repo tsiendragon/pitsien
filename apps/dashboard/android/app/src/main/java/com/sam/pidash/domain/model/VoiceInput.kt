@@ -46,10 +46,33 @@ enum class VoiceInputPhase {
 
 data class VoiceInputState(
     val phase: VoiceInputPhase = VoiceInputPhase.Idle,
-    /** Provisional words from the provider; final text is appended through the callback. */
+    /**
+     * Cumulative preview: the confirmed segments followed by the segment still being recognized.
+     * It stays populated while transcribing; the draft only receives text through the callback.
+     */
     val interim: String = "",
     val error: String? = null,
 )
+
+/**
+ * Recognized words split into the segments the provider confirmed and the unfinished tail it is
+ * still revising. Keeping them apart lets a confirmed segment replace the words it was recognized
+ * from, while the unfinished tail stays recoverable when no confirmation ever arrives.
+ */
+data class VoiceTranscript(
+    val finalized: String = "",
+    val provisional: String = "",
+) {
+    /** What the composer shows: confirmed segments followed by the unfinished one. */
+    val preview: String get() = appendVoiceTranscript(finalized, provisional)
+
+    /** Replace the unfinished tail with the provider's latest revision of it. */
+    fun withProvisional(text: String): VoiceTranscript = copy(provisional = text)
+
+    /** Confirm a segment; it supersedes the provisional tail it was transcribed from. */
+    fun withFinal(text: String): VoiceTranscript =
+        VoiceTranscript(finalized = appendVoiceTranscript(finalized, text))
+}
 
 /** Append a completed speech segment without replacing or gluing onto the user's draft. */
 fun appendVoiceTranscript(current: String, transcript: String): String {

@@ -10,7 +10,7 @@ import android.util.Base64
 import com.sam.pidash.data.remote.pidashJson
 import com.sam.pidash.domain.model.VoiceInputPhase
 import com.sam.pidash.domain.model.VoiceInputState
-import com.sam.pidash.domain.model.appendVoiceTranscript
+import com.sam.pidash.domain.model.VoiceTranscript
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,7 +94,8 @@ class VoiceInputController(
     @Volatile private var capturing = false
     @Volatile private var closed = false
     @Volatile private var finished = false
-    private var finalText = ""
+    /** Segments the provider confirmed, plus the unfinished tail it is still revising. */
+    private var transcript = VoiceTranscript()
 
     fun toggle() {
         when (_state.value.phase) {
@@ -145,7 +146,9 @@ class VoiceInputController(
         capturing = false
         recorder?.stop()
         recorder = null
-        _state.update { it.copy(phase = VoiceInputPhase.Transcribing, interim = "") }
+        // Keep the preview visible while the provider finishes: dropping it here is what made
+        // a manual stop look like the recognized words had been discarded.
+        _state.update { it.copy(phase = VoiceInputPhase.Transcribing) }
         synchronized(audioLock) {
             socket?.send(buildJsonObject { put("type", "finish") }.toString())
         }
@@ -181,7 +184,7 @@ class VoiceInputController(
         finished = false
         ready = false
         capturing = true
-        finalText = ""
+        transcript = VoiceTranscript()
         synchronized(audioLock) {
             pending.clear()
             pendingBytes = 0
@@ -198,13 +201,15 @@ class VoiceInputController(
                     flushPending()
                     if (!closed) _state.update { it.copy(phase = VoiceInputPhase.Listening, error = null) }
                 }
-                is AsrEvent.Interim -> if (!closed) _state.update { it.copy(interim = event.text) }
+                is AsrEvent.Interim -> if (!closed) {
+                    transcript = transcript.withProvisional(event.text)
+                    _state.update { it.copy(interim = transcript.preview) }
+                }
                 is AsrEvent.Final -> if (!closed && event.text.isNotBlank()) {
-                    finalText = appendVoiceTranscript(finalText, event.text)
-                    // Keep the finalized segment visible while the user is still recording.
-                    // The polished text is appended to the draft only when recording stops,
-                    // but clearing this preview made the composer look stuck on "请说话".
-                    _state.update { it.copy(interim = finalText) }
+                    transcript = transcript.withFinal(event.text)
+                    // Keep the confirmed words visible: they are appended to the draft only when
+                    // recording ends, so an empty preview made the composer look stuck.
+                    _state.update { it.copy(interim = transcript.preview) }
                 }
                 AsrEvent.Finished -> finishWithPolish()
                 is AsrEvent.Failed -> fail(event.message)
@@ -264,13 +269,16 @@ class VoiceInputController(
         if (closed || finished) return
         finished = true
         timeout?.cancel()
-        val raw = finalText.trim()
+        // Commit the full preview, confirmed segments plus the tail still being revised. A final
+        // clears the provisional tail it confirms, so this never repeats the same words; but an
+        // earlier final must not swallow a tail the user can still see on screen.
+        val raw = transcript.preview.trim()
         cleanup()
         if (raw.isEmpty()) {
             finish("没有识别到语音内容，请靠近麦克风再说一次。")
             return
         }
-        _state.update { it.copy(phase = VoiceInputPhase.Transcribing, interim = "") }
+        // The preview stays on screen while the optional polish runs.
         scope.launch {
             val polished = runCatching { withTimeout(POLISH_TIMEOUT_MS) { polish(raw) } }
                 .getOrNull()?.trim().orEmpty().ifBlank { raw }
@@ -293,11 +301,14 @@ class VoiceInputController(
     }
 
     private fun fail(message: String) {
-        if (closed) return
-        // A final segment may already have arrived before the socket failed. Keep that
-        // recognized text rather than discarding it solely because polish was interrupted.
-        val fallback = finalText.trim()
-        if (fallback.isNotEmpty() && !finished) main.post { onTranscript(fallback) }
+        // finished means the provider already began its final commit (the polish window); a late
+        // transport failure must not replace that result with an error state.
+        if (closed || finished) return
+        // Whatever is on screen survives an error, timeout or dropped connection: the confirmed
+        // segments plus the unfinished tail the user could see. It is appended exactly once here;
+        // finish() clears the preview afterwards.
+        val fallback = transcript.preview.trim()
+        if (fallback.isNotEmpty()) main.post { onTranscript(fallback) }
         finish(message)
     }
 

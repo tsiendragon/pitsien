@@ -72,14 +72,15 @@ internal fun ComposerPill(
     val voicePlaceholder = when (voicePhase) {
         VoiceInputPhase.Connecting -> "正在连接语音识别…"
         VoiceInputPhase.Listening -> voiceInterim.ifBlank { "正在录音；说完点停止…" }
-        VoiceInputPhase.Transcribing -> "正在整理语音文字…"
+        // After stop the recognized words stay visible while the final transcript/polish finishes.
+        VoiceInputPhase.Transcribing -> voiceInterim.ifBlank { "正在整理语音文字…" }
         VoiceInputPhase.Idle -> placeholder
     }
     val voiceDescription = when (voicePhase) {
         VoiceInputPhase.Idle -> "开始语音输入"
         VoiceInputPhase.Connecting -> "正在连接语音识别，点击取消"
         VoiceInputPhase.Listening -> "停止录音并识别"
-        VoiceInputPhase.Transcribing -> "正在整理语音文字"
+        VoiceInputPhase.Transcribing -> if (voiceInterim.isBlank()) "正在整理语音文字" else "正在整理语音文字；已识别的文字保留在输入框"
     }
     Row(
         modifier.fillMaxWidth()
