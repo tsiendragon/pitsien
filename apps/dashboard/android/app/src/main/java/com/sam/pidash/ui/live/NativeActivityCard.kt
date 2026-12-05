@@ -14,9 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -37,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,20 +64,11 @@ import com.sam.pidash.ui.theme.Spacing
 private const val CARD_REPLY_LINES = 16
 private const val CARD_REPLY_CHARS = 1400
 
-/** Zebra bands aid scanning; failure/running states win over the neutral stripe. */
-private fun stepRowTint(index: Int, item: LiveTimelineItem, scheme: ColorScheme): Color = when {
-    // Status tints are stronger than a neutral stripe but still leave the text readable.
-    item.isError || item.status == "error" -> scheme.error.copy(alpha = Tints.TintSoft)
-    item.status == "running" -> scheme.primary.copy(alpha = Tints.TintSoft)
-    index % 2 == 1 -> scheme.surface.copy(alpha = Tints.Block)
-    else -> Color.Transparent
-}
-
 /**
  * WebUI-style Activity Card for mobile:
  * - Header: user request badge + prompt text
- * - Body: progress notes and collapsible execution steps (`⚡ 执行步骤`),
- *   quote/comment follow-ups, and rendered Markdown reply
+ * - Body: progress notes, one door to the step list (`⚡ 执行步骤`), quote/comment
+ *   follow-ups, and rendered Markdown reply
  * - Footer: turn status badge + action to open full record / quote / fork
  */
 @Composable
@@ -89,8 +77,11 @@ internal fun NativeActivityCard(
     onOpen: () -> Unit,
     onOpenPath: (String) -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
-    /** Compact sync: expanding steps asks the screen for the full record. */
+    /** Compact sync: the step list asks the screen for the full record. */
     onRequestFullDetail: () -> Unit = {},
+    /** State of that on-demand load, so the step list can be honest about missing bodies. */
+    fullDetailLoading: Boolean = false,
+    fullDetailError: String? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val status = activityStatus(activity)
@@ -112,13 +103,16 @@ internal fun NativeActivityCard(
         }
     }
     val thinking = remember(activity.items) { thinkingBadge(activity.items.sumOf { it.thinkingCount }) }
+    // Compact sync leaves arguments/outputs unloaded; only then is "加载完整记录" meaningful.
+    val detailIsCompact = remember(activity.items) {
+        activity.items.any { it.toolArgsOmitted || it.toolOutputOmitted || it.imagesOmitted }
+    }
 
-    // The activity card is a summary first: execution steps start folded so a long
-    // turn stays skimmable. The header still carries step/failure/running counts.
-    var stepsExpanded by remember(activity.id) { mutableStateOf(false) }
+    // The activity card is a summary first: execution steps open a list on demand so a long
+    // turn never stretches the feed into a wall. The header carries step/failure/running counts.
+    var stepsOpen by remember(activity.id) { mutableStateOf(false) }
     var promptExpanded by remember(activity.id) { mutableStateOf(false) }
     var replyExpanded by remember(activity.id) { mutableStateOf(false) }
-    var stepDetail by remember(activity.id) { mutableStateOf<LiveTimelineItem?>(null) }
 
     val accent = when {
         status.failed -> scheme.error
@@ -204,8 +198,9 @@ internal fun NativeActivityCard(
                     }
                 }
 
-                // Collapsible execution steps share one header component with
-                // the full-record page: same box, pill and chevron, only the accent differs.
+                // The step header shares one component with the full-record page: same box,
+                // pill and chevron. Here it is a door, not a fold — the steps themselves are
+                // too long to inline in a feed, so they open in a bottom sheet.
                 if (tools.isNotEmpty()) {
                     val runningCount = tools.count { it.status == "running" }
                     val errorCount = tools.count { it.isError }
@@ -213,44 +208,54 @@ internal fun NativeActivityCard(
                         if (errorCount > 0) add(TraceState("$errorCount 步失败", TraceTone.ERROR))
                         if (runningCount > 0) add(TraceState("$runningCount 步执行中", TraceTone.RUNNING))
                     }
+                    val stepCount = tools.size
+                    val foldedSummary = remember(tools) {
+                        val focus = tools.firstOrNull { it.isError || it.status == "error" }
+                            ?: tools.firstOrNull { it.status == "running" }
+                            ?: tools.first()
+                        listOfNotNull(
+                            focus.toolName?.takeIf { it.isNotBlank() },
+                            toolArgumentPreview(focus).takeIf { it.isNotBlank() },
+                        ).joinToString(" · ")
+                    }
                     TraceBlock(
                         title = "执行步骤",
                         counts = listOfNotNull(
-                            "${tools.size} 步",
+                            "$stepCount 步",
                             thinking.takeIf { it.isNotEmpty() },
                             "全部完成".takeIf { states.isEmpty() },
                         ).joinToString(" · "),
                         states = states,
-                        expanded = stepsExpanded,
+                        // A door, not a fold: no 展开/收起 hint and no collapsible body.
+                        expanded = false,
                         onToggle = {
-                            if (!stepsExpanded) onRequestFullDetail()
-                            stepsExpanded = !stepsExpanded
+                            stepsOpen = true
+                            // One automatic load per open; the screen ignores a second request
+                            // while it is loading or when it is not on the compact projection.
+                            if (detailIsCompact) onRequestFullDetail()
                         },
-                    ) {
-                        // A fixed window, not an ever-growing card: long turns stay
-                        // skimmable and the full command moves to a dialog on tap.
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .heightIn(max = 480.dp)
-                                .verticalScroll(rememberScrollState())
-                                .testTag("activity-steps-window")
-                                .padding(horizontal = 10.dp),
-                        ) {
-                            tools.forEachIndexed { index, step ->
-                                Box(
-                                    Modifier.fillMaxWidth()
-                                        .background(stepRowTint(index, step, scheme)),
-                                ) {
-                                    NativeStepCard(
-                                        item = step,
-                                        onOpenPath = onOpenPath,
-                                        onOpenUrl = onOpenUrl,
-                                        onOpenDetail = { stepDetail = it },
-                                    )
-                                }
+                        summary = foldedSummary,
+                        isAction = true,
+                        // The door names the destination; a bare chevron read as "expand me".
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    "查看 $stepCount 个执行步骤",
+                                    style = PiType.micro,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = scheme.onSurfaceVariant,
+                                )
                             }
-                        }
-                    }
+                        },
+                    ) {}
                 }
 
                 // Follow-ups (`引用追问` / `批注追问`)
@@ -339,8 +344,14 @@ internal fun NativeActivityCard(
             }
         }
     }
-    stepDetail?.let { step ->
-        StepDetailDialog(step, onDismiss = { stepDetail = null })
+    if (stepsOpen) {
+        StepListSheet(
+            steps = tools,
+            onDismiss = { stepsOpen = false },
+            loading = fullDetailLoading,
+            error = fullDetailError,
+            onLoadFullDetail = onRequestFullDetail,
+        )
     }
 }
 

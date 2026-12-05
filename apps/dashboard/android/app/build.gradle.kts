@@ -14,8 +14,8 @@ android {
         applicationId = "com.sam.pidash"
         minSdk = 26
         targetSdk = 35
-        versionCode = 121
-        versionName = "5.90"
+        versionCode = 122
+        versionName = "5.91"
     }
 
     buildTypes {

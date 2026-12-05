@@ -1453,6 +1453,8 @@ fun LiveSessionScreen(
                             onOpenPath = ::openPathPreview,
                             onOpenUrl = ::openExternalUrl,
                             onRequestFullDetail = ::loadFullDetail,
+                            fullDetailLoading = fullDetailLoading,
+                            fullDetailError = fullDetailError,
                         )
                     }
                 } else if (timeline.isEmpty()) {

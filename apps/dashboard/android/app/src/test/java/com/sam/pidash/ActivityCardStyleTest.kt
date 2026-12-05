@@ -19,19 +19,24 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.sam.pidash.domain.model.LiveActivity
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.ui.live.NativeActivityCard
+import com.sam.pidash.ui.live.StepListTag
 import com.sam.pidash.ui.theme.PiDashTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /** The activity card shares its trace headers with the full-record page; check both look the same. */
+@OptIn(ExperimentalRoborazziApi::class)
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
@@ -79,16 +84,21 @@ class ActivityCardStyleTest {
         compose.onNodeWithText("3 步 · 🤔🤔🤔").assertExists()
         compose.onNodeWithText("1 步失败").assertExists()
         compose.onNodeWithText("全部完成").assertDoesNotExist()
-        // Both headers start folded; the counts and failure pill still summarize the hidden steps.
+        // The header is a door now, not a fold: it names the destination and shows no fold
+        // chevron, so it can never read as "展开".
+        compose.onNodeWithText("查看 3 个执行步骤").assertExists()
+        compose.onNodeWithText("展开").assertDoesNotExist()
         compose.onNodeWithText("收起").assertDoesNotExist()
-        compose.onAllNodesWithText("展开").assertCountEquals(1)
     }
-    @Test fun stepsStartCollapsedAndExpandOnDemand() {
+    @Test fun stepsOpenInASheetInsteadOfGrowingTheFeed() {
         fixture()
         compose.onAllNodesWithText("bash").assertCountEquals(0)
         compose.onNodeWithText("执行步骤").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(StepListTag).assertExists()
         compose.onAllNodesWithText("bash").assertCountEquals(2)
-        compose.onNodeWithText("执行步骤").performClick()
+        compose.onNodeWithContentDescription("关闭步骤列表").performClick()
+        compose.waitForIdle()
         compose.onAllNodesWithText("bash").assertCountEquals(0)
     }
     @Test fun commandOpensDetailsAndCopiesCommandAndOutputSeparately() {
@@ -97,43 +107,56 @@ class ActivityCardStyleTest {
         val clipboard = ApplicationProvider.getApplicationContext<Context>()
             .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         compose.onNodeWithText("执行步骤").performClick()
-        compose.onNodeWithText(command).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("第 3 步", substring = true).performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("执行状态：失败").assertIsDisplayed()
         compose.onNodeWithText("1 failed").assertIsDisplayed()
-        compose.onNodeWithText("复制命令").performClick()
+        compose.onNodeWithText("复制命令").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(command, clipboard.primaryClip?.getItemAt(0)?.text?.toString()) }
-        compose.onNodeWithText("复制输出").performClick()
+        compose.onNodeWithText("复制输出").performScrollTo().performClick()
         compose.runOnIdle { assertEquals("1 failed", clipboard.primaryClip?.getItemAt(0)?.text?.toString()) }
         compose.onNodeWithText("关闭").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("执行状态：失败").assertDoesNotExist()
+        // Closing the detail lands back on the list, not back on the feed.
+        compose.onNodeWithTag(StepListTag).assertExists()
     }
 
-    @Test fun aRunningActivityAlsoStartsWithStepsCollapsed() {
+    @Test fun aRunningActivityOpensTheSameStepSheet() {
         fixture(activity = activity().copy(state = "running"))
         compose.onAllNodesWithText("bash").assertCountEquals(0)
         compose.onNodeWithText("执行步骤").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(StepListTag).assertExists()
         compose.onAllNodesWithText("bash").assertCountEquals(2)
     }
 
     @Test fun aStepOpensItsFullCommandInADialog() {
         fixture()
         compose.onNodeWithText("执行步骤").performClick()
-        compose.onAllNodesWithText("bash")[0].performClick()
+        compose.waitForIdle()
+        compose.onAllNodes(hasContentDescription("第 2 步", substring = true))[0].performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("步骤详情").assertExists()
-        // One copy in the collapsed row, one in the dialog's full command section.
+        // One copy in the displayed row, one in the dialog's full command section.
         compose.onAllNodesWithText("rg -n sudo_exec src", substring = true).assertCountEquals(2)
     }
 
-    @Test fun longStepListStaysInAFixedWindow() {
+    @Test fun longStepListScrollsInsideTheSheet() {
         val manySteps = LiveActivity(
             "many", "本轮", "done",
-            listOf(msg("u", "继续", "user")) + (1..14).map { n ->
+            listOf(msg("u", "继续", "user")) + (1..24).map { n ->
                 step("s$n", "bash", """{"command":"echo step $n"}""", "step $n")
             },
         )
         fixture(activity = manySteps)
         compose.onNodeWithText("执行步骤").performClick()
-        compose.onNodeWithTag("activity-steps-window").assertHeightIsEqualTo(480.dp)
+        compose.waitForIdle()
+        compose.onNodeWithTag(StepListTag)
+            .performScrollToNode(hasContentDescription("第 24 步", substring = true))
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("第 24 步", substring = true).assertIsDisplayed()
     }
 
     @Test fun thinkingBadgeHasNoExpandableThinkingContent() {
@@ -160,19 +183,21 @@ class ActivityCardStyleTest {
     @Test fun expandedStepsScreenshot() {
         fixture()
         compose.onNodeWithText("执行步骤").performClick()
-        compose.onRoot().captureRoboImage("src/test/screenshots/activity-card-expanded.png")
+        compose.waitForIdle()
+        captureScreenRoboImage(File("src/test/screenshots/activity-card-steps-sheet.png"))
     }
 
     @Test fun longStepsWindowScreenshot() {
         val manySteps = LiveActivity(
             "many", "本轮", "done",
-            listOf(msg("u", "继续", "user")) + (1..14).map { n ->
+            listOf(msg("u", "继续", "user")) + (1..24).map { n ->
                 step("s$n", "bash", """{"command":"echo step $n"}""", "step $n")
             },
         )
         fixture(activity = manySteps)
         compose.onNodeWithText("执行步骤").performClick()
-        compose.onRoot().captureRoboImage("src/test/screenshots/activity-card-long-steps.png")
+        compose.waitForIdle()
+        captureScreenRoboImage(File("src/test/screenshots/activity-card-steps-sheet-long.png"))
     }
 
     @Test fun thinkingBadgeScreenshot() {
@@ -197,7 +222,8 @@ class ActivityCardStyleTest {
     @Test fun expandedStepsDarkScreenshot() {
         fixture(dark = true)
         compose.onNodeWithText("执行步骤").performClick()
-        compose.onRoot().captureRoboImage("src/test/screenshots/activity-card-expanded-dark.png")
+        compose.waitForIdle()
+        captureScreenRoboImage(File("src/test/screenshots/activity-card-steps-sheet-dark.png"))
     }
 
     @Test fun headerScreenshot() {

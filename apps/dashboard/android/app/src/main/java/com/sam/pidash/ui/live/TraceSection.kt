@@ -53,6 +53,16 @@ internal fun TraceBlock(
     accent: Color? = null,
     /** One-line digest of what the block did, so a folded block still answers "what ran?". */
     summary: String? = null,
+    /** Right-hand affordance; defaults to the fold chevron, cards pass their own door label. */
+    trailing: (@Composable () -> Unit)? = null,
+    /**
+     * The header opens another surface instead of folding itself.
+     *
+     * An action never shows the 展开/收起 chevron — that label lied on a door — and it has no
+     * collapsible body, so an empty `content` is not wrapped in a pointless
+     * `AnimatedVisibility`. Folding blocks leave this false and keep the chevron.
+     */
+    isAction: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -62,47 +72,58 @@ internal fun TraceBlock(
             .background(accent?.copy(alpha = Tints.Tint) ?: scheme.surfaceVariant.copy(alpha = Tints.Block), Radii.chip)
             .border(1.dp, line, Radii.chip),
     ) {
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable(onClick = onToggle)
-                .heightIn(min = 48.dp)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+        // An action's label is a sentence, not a 2-character hint: keeping it on the same line
+        // squeezed the title and pills into a narrow column at 200 % font scale. So an action
+        // stacks it under the title block; a folding header keeps the chevron on the title line.
+        val headerRow: @Composable (@Composable () -> Unit) -> Unit = { doorLabel ->
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    title,
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                    style = PiType.footnote.copy(fontWeight = FontWeight.SemiBold),
-                    color = accent ?: scheme.onSurface,
-                )
-                if (!counts.isNullOrBlank()) {
-                    StatPill(counts, modifier = Modifier.align(Alignment.CenterVertically))
+                Column(Modifier.weight(1f)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            title,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            style = PiType.footnote.copy(fontWeight = FontWeight.SemiBold),
+                            color = accent ?: scheme.onSurface,
+                        )
+                        if (!counts.isNullOrBlank()) {
+                            StatPill(counts, modifier = Modifier.align(Alignment.CenterVertically))
+                        }
+                        states.forEach { state ->
+                            StatPill(state.text, state.tone, Modifier.align(Alignment.CenterVertically))
+                        }
+                    }
+                    // Only while folded: once the rows are visible, repeating the first command
+                    // under the title is noise.
+                    if (!expanded && !summary.isNullOrBlank()) {
+                        Text(
+                            summary,
+                            style = PiType.monoMicro,
+                            color = if (accent == null) scheme.onSurfaceVariant else accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    doorLabel()
                 }
-                states.forEach { state ->
-                    StatPill(state.text, state.tone, Modifier.align(Alignment.CenterVertically))
-                }
             }
-            // Only while folded: once the rows are visible, repeating the first command
-            // under the title is noise.
-            if (!expanded && !summary.isNullOrBlank()) {
-                Text(
-                    summary,
-                    style = PiType.monoMicro,
-                    color = if (accent == null) scheme.onSurfaceVariant else accent,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            }
-            ExpandHint(expanded)
         }
-        androidx.compose.animation.AnimatedVisibility(visible = expanded) {
+        headerRow {
+            when {
+                trailing != null -> trailing()
+                !isAction -> ExpandHint(expanded)
+            }
+        }
+        if (!isAction) androidx.compose.animation.AnimatedVisibility(visible = expanded) {
             Column(Modifier.fillMaxWidth()) {
                 HorizontalDivider(color = line)
                 content()
