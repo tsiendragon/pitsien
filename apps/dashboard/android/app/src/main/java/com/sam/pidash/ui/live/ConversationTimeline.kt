@@ -4,8 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sam.pidash.data.remote.LiveSubagentWorkflow
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.isDetailThinking
 import com.sam.pidash.domain.model.isDetailTool
@@ -49,18 +48,25 @@ import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Radii
 import com.sam.pidash.ui.theme.Spacing
 import com.sam.pidash.ui.theme.Tints
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 
 /**
- * The default "活动" view as one continuous conversation instead of turn cards.
+ * The one conversation view: user bubbles, card-less replies and one grey line per tool run.
  *
  * Reading order is the projection's real order (`projectLiveTimeline`), so a message that
  * arrives between two tool calls stays between them instead of being hoisted into a card
- * header. Three shapes only:
+ * header. Four shapes only:
  *
  * - a user turn keeps the existing compact bubble,
  * - an assistant turn keeps the existing card-less Markdown body,
  * - a run of tool calls becomes one grey summary line that opens the existing
- *   [StepListSheet] → [StepDetailDialog] drill-down.
+ *   [StepListSheet] → [StepDetailDialog] drill-down,
+ * - the end of the conversation (the agent's own status line and the real background card)
+ *   is one appended item, and real subagent/workflow work is one pinned line above the
+ *   transcript.
  *
  * Thinking prose is never retained by the protocol, so a thinking-only block collapses to the
  * existing badge. Counts in the summary come from the items themselves; nothing is invented
@@ -92,10 +98,7 @@ internal sealed interface ConversationRow {
                 ?: items.firstOrNull { it.status == "running" }
                 ?: items.first()
         val digest: String
-            get() = listOfNotNull(
-                focus.toolName?.takeIf { it.isNotBlank() },
-                toolArgumentPreview(focus).takeIf { it.isNotBlank() },
-            ).joinToString(" · ")
+            get() = toolOperationSummary(focus)
     }
 }
 
@@ -186,11 +189,45 @@ internal fun conversationRowKeys(rows: List<ConversationRow>): List<String> {
 /** One grey summary line per tool run: real counts, real first step, one door. */
 internal fun conversationSummaryDescription(row: ConversationRow.Tools): String = buildList {
     add("查看执行步骤：${row.items.size} 步")
+    if (row.digest.isNotBlank()) add(row.digest)
     if (row.failed > 0) add("${row.failed} 失败")
     if (row.running > 0) add("${row.running} 进行中")
     if (row.unknown > 0) add("${row.unknown} 状态未确认")
-    if (row.digest.isNotBlank()) add(row.digest)
 }.joinToString("，")
+
+/**
+ * A conservative, human-readable summary made only from the tool's actual name and arguments.
+ *
+ * The row is one line on a phone, so it says what the call *did* ("读取 /repo/a.kt") instead of
+ * repeating the tool's own name and a JSON fragment. A `description` argument, when the tool
+ * sends one, is the tool's own words and wins; otherwise a handful of name/argument pairs are
+ * mapped, and anything unrecognized falls back to `name · argument preview`.
+ */
+internal fun toolOperationSummary(item: LiveTimelineItem): String {
+    val parsed = item.toolArgs?.trim()?.takeIf { it.startsWith("{") }?.let {
+        runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull()
+    }
+    fun value(key: String): String? =
+        (parsed?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+    value("description")?.let { return it }
+
+    val name = item.toolName.orEmpty().lowercase()
+    val path = value("path") ?: value("file_path") ?: value("filePath")
+    val summary = when {
+        name.contains("read") && path != null -> "读取 $path"
+        (name.contains("edit") || name.contains("patch")) && path != null -> "修改 $path"
+        name.contains("write") && path != null -> "写入 $path"
+        name.contains("bash") || name == "shell" ->
+            value("command")?.let { "执行 ${it.replace(Regex("\\s+"), " ").trim()}" }
+        name.contains("search") || name.contains("grep") || name.contains("find") ->
+            value("pattern")?.let { "搜索 $it" }
+        else -> null
+    }
+    return summary ?: buildList {
+        item.toolName?.takeIf(String::isNotBlank)?.let(::add)
+        toolArgumentPreview(item).takeIf(String::isNotBlank)?.let(::add)
+    }.joinToString(" · ").ifBlank { item.toolName?.takeIf(String::isNotBlank) ?: "工具操作" }
+}
 
 @Composable
 internal fun ConversationTimeline(
@@ -209,6 +246,20 @@ internal fun ConversationTimeline(
     fullDetailLoading: Boolean = false,
     fullDetailError: String? = null,
     onLoadFullDetail: () -> Unit = {},
+    /**
+     * Real Workbench work of the open session, already reduced by the screen to what may be
+     * shown (a snapshot that is not live is passed as stale). Null draws no line at all.
+     */
+    work: LiveSubagentWorkflow? = null,
+    workStale: Boolean = false,
+    /**
+     * The real end of the conversation — the agent's own status line, the background card and
+     * the proof-job entry — appended as one list item after the transcript (see
+     * docs/conversation-unified-view-plan.md).
+     */
+    tail: ConversationTail = ConversationTail(),
+    onOpenBackground: () -> Unit = {},
+    onOpenProofJobs: () -> Unit = {},
 ) {
     // Which tool run has its step list open, by that run's stable identity — never by position
     // and never keyed on the snapshot itself. `remember(rows)` used to compare whole rows, so any
@@ -232,12 +283,34 @@ internal fun ConversationTimeline(
         if (openGroupKey != null && openTarget == null) openGroupKey = null
     }
 
+    // Only content-stable identities take part, so a cache refresh that adds no row keeps the
+    // list (and its scroll anchor) untouched.
+    val workSummary = remember(work) { liveWorkSummary(work) }
+    val showWorkSummary = work != null && workSummary.hasAny
+    // The open sheet is anchored on the snapshot it was opened for, never on the row: streaming
+    // work keeps it open and updates it, and it only closes when nothing is left to show.
+    var workSummaryOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(workSummaryOpen, showWorkSummary) {
+        if (workSummaryOpen && !showWorkSummary) workSummaryOpen = false
+    }
+
     LazyColumn(
         state = state,
         modifier = modifier.fillMaxWidth().testTag(ConversationListTag),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
+        if (showWorkSummary && work != null) {
+            // Pinned first, not a row of its own: work that changes while the reader is writing
+            // must not move their list, and the line always sits above the transcript.
+            item(key = WorkSummaryKey) {
+                WorkSummaryRow(
+                    summary = workSummary,
+                    stale = workStale,
+                    onOpen = { workSummaryOpen = true },
+                )
+            }
+        }
         itemsIndexed(rows, key = { index, _ -> rowKeys[index] }) { index, row ->
             when (row) {
                 is ConversationRow.Message -> NativeMessageCard(
@@ -272,6 +345,33 @@ internal fun ConversationTimeline(
                 )
             }
         }
+        // The real end of the conversation: one item, so the screen's item count is
+        // `rows.size + workItems + if (tail.isEmpty) 0 else 1` — see [conversationItemCount].
+        if (!tail.isEmpty) {
+            item(key = ConversationTailKey) {
+                Column(
+                    Modifier.fillMaxWidth().padding(top = Spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    tail.statusLine?.let { ConversationStatusLine(it) }
+                    tail.background?.let { background ->
+                        ConversationBackgroundCard(
+                            summary = background,
+                            stale = tail.backgroundStale,
+                            onOpen = onOpenBackground,
+                        )
+                    }
+                    tail.proofJobs?.let { text ->
+                        ConversationWorkRow(
+                            text = text,
+                            actionLabel = "查看证明任务",
+                            tag = ConversationProofJobsTag,
+                            onOpen = onOpenProofJobs,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     openTarget?.let { (_, group) ->
@@ -281,16 +381,55 @@ internal fun ConversationTimeline(
             loading = fullDetailLoading,
             error = fullDetailError,
             onLoadFullDetail = onLoadFullDetail,
+            // Passed through, not wrapped: the same openers the message cards already use, so a
+            // step that names `docs/report.html` or an absolute path opens the existing preview.
+            onOpenPath = onOpenPath,
+            onOpenUrl = onOpenUrl,
         )
     }
+
+    if (workSummaryOpen && work != null) {
+        WorkSummarySheet(
+            work = work,
+            stale = workStale,
+            onDismiss = { workSummaryOpen = false },
+        )
+    }
+}
+
+/** Key of the pinned work line; distinct from every `conv-*` row identity. */
+internal const val WorkSummaryKey = "conv-work-summary"
+
+/** Key of the single appended end-of-conversation item (status line, background card). */
+internal const val ConversationTailKey = "conv-tail"
+
+/**
+ * Exact number of `LazyColumn` items [ConversationTimeline] will lay out for one snapshot.
+ *
+ * The pinned subagent/workflow line and the appended tail are real items of their own, so the
+ * scroll follower and the empty-state guard must count them too; otherwise a session with only
+ * subagent work would show the "no messages" placeholder, or the follower would anchor on the
+ * wrong row. Same rule as the list body, tested without Compose.
+ */
+internal fun conversationItemCount(
+    rows: List<ConversationRow>,
+    work: LiveSubagentWorkflow?,
+    tail: ConversationTail,
+): Int {
+    val workItems = if (work != null && liveWorkSummary(work).hasAny) 1 else 0
+    val tailItems = if (tail.isEmpty) 0 else 1
+    return rows.size + workItems + tailItems
 }
 
 /**
  * A block of consecutive tool calls as one grey line — the shape Claude Code's phone app uses
  * for "what ran", not a shrunken card. It is a door, never a fold: the steps themselves are
  * too long to inline, so a tap opens [StepListSheet].
+ *
+ * One line, always: the step count, the operation summary, and a status word only when it is
+ * not "done" (the check glyph already says that). The summary keeps the reader's information
+ * density instead of wrapping a count block into three rows on a narrow phone.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ConversationToolSummary(row: ConversationRow.Tools, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
@@ -321,39 +460,31 @@ private fun ConversationToolSummary(row: ConversationRow.Tools, onOpen: () -> Un
             )
             else -> StatusDot(scheme.onSurfaceVariant, size = 6.dp)
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
-            // Counts first and written out, so a folded run still says what happened even
-            // without colour, and long state text wraps instead of squeezing the digest.
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                Text(
-                    "${row.items.size} 步",
-                    style = PiType.footnote.copy(fontWeight = FontWeight.SemiBold),
-                    color = scheme.onSurface,
-                )
-                if (row.failed > 0) Text(
-                    "${row.failed} 失败",
-                    style = PiType.micro.copy(fontWeight = FontWeight.SemiBold),
-                    color = scheme.error,
-                )
-                if (row.running > 0) Text(
-                    "${row.running} 进行中",
-                    style = PiType.micro.copy(fontWeight = FontWeight.SemiBold),
-                    color = scheme.primary,
-                )
-                if (row.unknown > 0) Text(
-                    "${row.unknown} 状态未确认",
-                    style = PiType.micro,
-                    color = scheme.onSurfaceVariant,
-                )
-            }
-            if (row.digest.isNotBlank()) Text(
-                row.digest,
-                style = PiType.monoMicro,
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Text(
+            "${row.items.size} 步",
+            style = PiType.caption.copy(fontWeight = FontWeight.Medium),
+            color = scheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Text(
+            row.digest,
+            style = PiType.monoMicro,
+            color = scheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        val status = when {
+            row.failed > 0 -> "${row.failed} 失败"
+            row.running > 0 -> "${row.running} 运行中"
+            else -> null
         }
+        if (status != null) Text(
+            status,
+            style = PiType.micro,
+            color = if (row.failed > 0) scheme.error else scheme.primary,
+            maxLines = 1,
+        )
         Icon(
             Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,

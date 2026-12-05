@@ -27,10 +27,16 @@ import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.ui.live.ConversationListTag
 import com.sam.pidash.ui.live.ConversationRow
 import com.sam.pidash.ui.live.ConversationTimeline
+import com.sam.pidash.ui.live.MessageContentSheetTag
+import com.sam.pidash.ui.live.MessageContentTitle
 import com.sam.pidash.ui.live.StepListTag
 import com.sam.pidash.ui.live.conversationRowKeys
 import com.sam.pidash.ui.live.groupConversation
 import com.sam.pidash.ui.live.toolArgumentPreview
+import com.sam.pidash.ui.live.toolOperationSummary
+import com.sam.pidash.ui.markdown.charIndexOf
+import com.sam.pidash.ui.markdown.tapCharAt
+import com.sam.pidash.ui.markdown.textLayoutResult
 import com.sam.pidash.ui.theme.PiDashTheme
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -127,6 +133,8 @@ class ConversationTimelineTest {
         reply("a", (1..60).joinToString("\n") { "第 $it 行结论" }),
     )
 
+    private fun expandDoor() = compose.onNodeWithContentDescription("展开全文，共 60 行")
+
     private fun fixture(
         items: List<LiveTimelineItem> = conversation(),
         dark: Boolean = false,
@@ -135,12 +143,14 @@ class ConversationTimelineTest {
         onAnnotate: (LiveTimelineItem) -> Unit = {},
         onFork: (String) -> Unit = {},
         onLoadFullDetail: () -> Unit = {},
+        openUrl: (String) -> Unit = {},
+        openPath: (String) -> Unit = {},
         loading: Boolean = false,
         error: String? = null,
     ) {
         val itemsState = mutableStateOf(items)
         setTimelineFixture(itemsState, dark, scale, onQuote, onAnnotate, onFork,
-            onLoadFullDetail, loading, error)
+            onLoadFullDetail, openUrl, loading, error, openPath)
     }
 
     /**
@@ -155,8 +165,10 @@ class ConversationTimelineTest {
         onAnnotate: (LiveTimelineItem) -> Unit = {},
         onFork: (String) -> Unit = {},
         onLoadFullDetail: () -> Unit = {},
+        openUrl: (String) -> Unit = {},
         loading: Boolean = false,
         error: String? = null,
+        openPath: (String) -> Unit = {},
     ) {
         // One state for the whole test: the reader's position must survive new snapshots.
         val listState = LazyListState()
@@ -173,6 +185,8 @@ class ConversationTimelineTest {
                             onQuote = onQuote,
                             onAnnotate = onAnnotate,
                             onFork = onFork,
+                            onOpenUrl = openUrl,
+                            onOpenPath = openPath,
                             onLoadFullDetail = onLoadFullDetail,
                             fullDetailLoading = loading,
                             fullDetailError = error,
@@ -236,18 +250,55 @@ class ConversationTimelineTest {
         assertEquals(0, first.failed)
         assertEquals(0, first.running)
         assertTrue(first.allDone)
-        // The digest leads with the first step's own tool name and argument preview.
-        assertEquals("read · /repo/src/ci.ts", first.digest)
+        // The summary describes the real operation rather than repeating tool metadata.
+        assertEquals("读取 /repo/src/ci.ts", first.digest)
 
         val failed = tools[1]
         assertEquals(1, failed.failed)
         // A failing run shows the failing step, not whatever ran first.
-        assertTrue(failed.digest.startsWith("bash"))
+        assertEquals("执行 npm test", failed.digest)
         assertEquals("npm test", toolArgumentPreview(failed.focus))
 
         val running = tools[2]
         assertEquals(1, running.running)
         assertTrue(!running.allDone)
+    }
+
+    @Test
+    fun operationSummaryUsesDescriptionThenConservativeToolAndArgumentMappings() {
+        assertEquals(
+            "从仓库读取配置",
+            toolOperationSummary(step("description", "read", """{"description":"从仓库读取配置","path":"/tmp/a"}""", "")),
+        )
+        assertEquals("执行 npm test --runInBand", toolOperationSummary(step("bash", "bash", """{"command":"npm   test  --runInBand"}""", "")))
+        assertEquals("读取 /repo/a.kt", toolOperationSummary(step("read", "read", """{"path":"/repo/a.kt"}""", "")))
+        assertEquals("修改 /repo/a.kt", toolOperationSummary(step("edit", "edit", """{"file_path":"/repo/a.kt"}""", "")))
+        assertEquals("写入 /repo/a.kt", toolOperationSummary(step("write", "write", """{"path":"/repo/a.kt"}""", "")))
+        assertEquals("搜索 TODO", toolOperationSummary(step("search", "search", """{"pattern":"TODO"}""", "")))
+        assertEquals("unknown", toolOperationSummary(step("unknown", "unknown", "", "")))
+        assertEquals("工具 · 参数按需加载", toolOperationSummary(step("omitted", "工具", "", "", argsOmitted = true)))
+    }
+
+    @Test
+    fun multiStepDigestFocusesFailureThenRunningOtherwiseFirstStep() {
+        val failed = groupConversation(listOf(
+            step("first", "read", """{"path":"/first"}""", ""),
+            step("later", "edit", """{"path":"/failed"}""", "", status = "error"),
+            step("running", "bash", """{"command":"later"}""", "", status = "running"),
+        )).filterIsInstance<ConversationRow.Tools>().single()
+        assertEquals("修改 /failed", failed.digest)
+
+        val running = groupConversation(listOf(
+            step("first", "read", """{"path":"/first"}""", ""),
+            step("running", "bash", """{"command":"npm test"}""", "", status = "running"),
+        )).filterIsInstance<ConversationRow.Tools>().single()
+        assertEquals("执行 npm test", running.digest)
+
+        val first = groupConversation(listOf(
+            step("first", "read", """{"path":"/first"}""", ""),
+            step("later", "write", """{"path":"/later"}""", ""),
+        )).filterIsInstance<ConversationRow.Tools>().single()
+        assertEquals("读取 /first", first.digest)
     }
 
     @Test
@@ -318,7 +369,7 @@ class ConversationTimelineTest {
 
         compose.onNodeWithTag(StepListTag).assertExists()
         compose.onNodeWithText("执行步骤").assertExists()
-        compose.onNodeWithText("1 步 · 1 失败").assertExists()
+        compose.onNodeWithContentDescription("查看执行步骤：1 步，执行 npm test，1 失败").assertExists()
         compose.onNodeWithContentDescription("第 1 步", substring = true).assertExists()
         // This run has exactly one step: the other turn's steps did not leak in.
         compose.onAllNodesWithContentDescription("第 2 步", substring = true).assertCountEquals(0)
@@ -425,18 +476,141 @@ class ConversationTimelineTest {
     }
 
     @Test
-    fun longReplyStillExpandsInPlace() {
+    fun longReplyOpensItsFullTextInsteadOfGrowingInPlace() {
         fixture(items = longReply())
+        // The clipped preview stops where every other reply stops, and says so plainly.
         compose.onAllNodesWithText("第 60 行结论").assertCountEquals(0)
+        scrollTo(hasText("展开全文（60 行）"))
+        expandDoor().assertHeightIsAtLeast(48.dp)
 
-        compose.onAllNodesWithContentDescription("回复操作", substring = true).onFirst().performClick()
-        compose.onNodeWithText("展开全部（60 行）").performClick()
+        // One tap, no menu: the door sits under the reply itself.
+        expandDoor().performClick()
         compose.waitForIdle()
-        // Expanded in place: the reply node now carries the last line as body text.
+        compose.onNodeWithText("完整回复").assertExists()
+        compose.onNodeWithTag(MessageContentSheetTag).assertExists()
+
+        // The last paragraph is really there, reached by scrolling the sheet body.
+        compose.onNodeWithTag(MessageContentSheetTag)
+            .performScrollToNode(hasText("第 60 行结论", substring = true))
         compose.onNode(hasText("第 60 行结论", substring = true)).assertExists()
-        // And the action offers to fold it again.
+        capture("conversation-message-full-text.png")
+
+        compose.onNodeWithContentDescription("关闭$MessageContentTitle").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(MessageContentSheetTag).assertCountEquals(0)
+        // The conversation kept its clipped shape: the door is still the way in.
+        scrollTo(hasText("展开全文（60 行）"))
+        compose.onAllNodesWithText("第 60 行结论").assertCountEquals(0)
+    }
+
+    @Test
+    fun theReplyMenuAlsoOpensTheFullText() {
+        fixture(items = longReply())
+        scrollTo(hasText("展开全文（60 行）"))
         compose.onAllNodesWithContentDescription("回复操作", substring = true).onFirst().performClick()
-        compose.onNodeWithText("收起").assertExists()
+        // The menu is no longer the only door, but it still points at the same destination.
+        compose.onNodeWithText("查看全文（60 行）").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("完整回复").assertExists()
+        compose.onNodeWithTag(MessageContentSheetTag).assertExists()
+    }
+
+    @Test
+    fun aShortReplyHasNoExpandDoor() {
+        fixture()
+        compose.onNodeWithText("类型检查通过，接着跑测试。").assertExists()
+        compose.onAllNodesWithText("展开全文", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithContentDescription("展开全文", substring = true).assertCountEquals(0)
+    }
+
+    @Test
+    fun streamingTextKeepsTheOpenSheetAndItsLastParagraph() {
+        val first = listOf(user("u", "写一份长报告"), reply("a", (1..40).joinToString("\n") { "第 $it 行" }))
+        val second = listOf(
+            user("u", "写一份长报告"),
+            reply("a", (1..40).joinToString("\n") { "第 $it 行" } + "\nSTREAM_TAIL"),
+        )
+        val items = mutableStateOf(first)
+        setTimelineFixture(items)
+
+        scrollTo(hasText("展开全文（40 行）"))
+        compose.onNodeWithContentDescription("展开全文，共 40 行").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(MessageContentSheetTag).assertExists()
+
+        // The snapshot grows: same item id, one more line of real text.
+        compose.runOnIdle { items.value = second }
+        compose.waitForIdle()
+        // The sheet the reader opened is still open, and it shows the new ending.
+        compose.onNodeWithTag(MessageContentSheetTag).assertExists()
+        compose.onNodeWithTag(MessageContentSheetTag)
+            .performScrollToNode(hasText("STREAM_TAIL", substring = true))
+        compose.onNode(hasText("STREAM_TAIL", substring = true)).assertExists()
+    }
+
+    @Test
+    fun theSheetCopiesTheBodyAndPassesLinksThrough() {
+        var opened: String? = null
+        var quoted = 0
+        // The link sits in the first paragraph on purpose. The sheet scrolls (40 more lines
+        // follow), and a test tap lands where the glyph is on screen right now: a link parked
+        // below the fold would be hit-tested outside the viewport and prove nothing.
+        val text = "见 [文档](https://example.com/doc)\n\n" + (1..40).joinToString("\n") { "第 $it 行" }
+        fixture(
+            items = listOf(user("u", "写长文"), reply("a", text)),
+            onQuote = { quoted++ },
+            openUrl = { opened = it },
+        )
+        scrollTo(hasText("展开全文（42 行）"))
+        compose.onNodeWithContentDescription("展开全文，共 42 行").performClick()
+        compose.waitForIdle()
+
+        // Copy is verbatim, and only reads the clipboard on an explicit tap.
+        compose.onNodeWithText("复制正文").performClick()
+        compose.runOnIdle { assertEquals(text, copied()) }
+
+        // The sheet renders through MarkdownBody, so a link is a character range, not a node:
+        // tap the real glyph through the layout the renderer hit-tests with, not the paragraph's
+        // centre (which is plain prose). This is the sheet's own onOpenUrl wiring.
+        // The same paragraph is also on screen in the clipped preview above the sheet, so target
+        // the copy that lives inside the sheet's body, not whichever node the matcher hits first.
+        val sheetTop = compose.onNodeWithTag(MessageContentSheetTag).fetchSemanticsNode().boundsInRoot.top
+        val copies = compose.onAllNodesWithText("见 文档", substring = true)
+        val sheetIndex = copies.fetchSemanticsNodes().indexOfFirst { it.boundsInRoot.top >= sheetTop - 1f }
+        assertTrue("弹层里没有链接段落", sheetIndex >= 0)
+        val body = copies[sheetIndex]
+        body.tapCharAt(body.textLayoutResult().charIndexOf("文档"))
+        compose.runOnIdle { assertEquals("https://example.com/doc", opened) }
+
+        // Quote keeps working and gives the sheet back first.
+        compose.onNodeWithText("引用").performClick()
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(1, quoted) }
+        compose.onAllNodesWithTag(MessageContentSheetTag).assertCountEquals(0)
+    }
+
+    @Test
+    fun theExpandDoorKeepsItsTargetAtLargeFont() {
+        fixture(items = longReply(), scale = 2f)
+        scrollTo(hasText("展开全文", substring = true))
+        expandDoor().assertHeightIsAtLeast(48.dp)
+        capture("conversation-message-expand-large-font.png")
+        expandDoor().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("关闭$MessageContentTitle").assertHeightIsAtLeast(48.dp)
+        capture("conversation-message-full-text-large-font.png")
+    }
+
+    @Test
+    fun theSheetReadsTheSameInDarkTheme() {
+        fixture(items = longReply(), dark = true)
+        scrollTo(hasText("展开全文（60 行）"))
+        expandDoor().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(MessageContentSheetTag)
+            .performScrollToNode(hasText("第 60 行结论", substring = true))
+        compose.onNode(hasText("第 60 行结论", substring = true)).assertExists()
+        capture("conversation-message-full-text-dark.png")
     }
 
     @Test
@@ -464,6 +638,45 @@ class ConversationTimelineTest {
         capture("conversation-steps-24.png")
     }
 
+    @Test
+    fun stepDetailReachesTheScreensFileOpenerWithoutClosingTheSheet() {
+        // The timeline is the default view, so its sheet must hand the screen's own openers to the
+        // detail dialog — otherwise a step that wrote `docs/foo.html` is dead text (review §1).
+        val opened = mutableListOf<String>()
+        val urls = mutableListOf<String>()
+        fixture(
+            items = listOf(
+                user("u", "生成一份 HTML 报告"),
+                step("s1", "write", """{"path":"docs/foo.html"}""", "wrote docs/foo.html"),
+                step("s2", "bash", """{"command":"npm ci"}""", "added 421 packages in 12s"),
+            ),
+            openPath = { opened += it },
+            openUrl = { urls += it },
+        )
+        compose.onNodeWithText("2 步").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("第 1 步", substring = true).performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("步骤详情").assertExists()
+        compose.onNodeWithText("打开文件预览：docs/foo.html").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf("docs/foo.html"), opened) }
+        // Opening a preview must not dismiss the dialog the reader is in.
+        compose.onNodeWithText("步骤详情").assertExists()
+        compose.onNodeWithTag(StepListTag).assertExists()
+        assertTrue("普通步骤不应发出链接", urls.isEmpty())
+
+        // A package-manager log names no target, so it gets no link button. Closing the dialog
+        // returns to the list, unchanged.
+        compose.onNodeWithText("关闭").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("第 2 步", substring = true).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("added 421 packages in 12s").assertExists()
+        compose.onAllNodesWithText("打开文件预览", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("打开链接", substring = true).assertCountEquals(0)
+    }
+
     /* --------------------------------------------------- streaming + history */
 
     @Test
@@ -486,7 +699,8 @@ class ConversationTimelineTest {
         compose.waitForIdle()
         // Still open — and showing the new content, not the snapshot it was opened with.
         compose.onNodeWithTag(StepListTag).assertExists()
-        compose.onNodeWithText("1 步 · 1 失败").assertExists()
+        compose.onNodeWithText("执行 npm test").assertExists()
+        compose.onNodeWithText("1 失败").assertExists()
         compose.onNodeWithContentDescription("第 1 步", substring = true).assertExists()
 
         // Also true for a growing run: one more step appended to the same run.
@@ -499,7 +713,8 @@ class ConversationTimelineTest {
         }
         compose.waitForIdle()
         compose.onNodeWithTag(StepListTag).assertExists()
-        compose.onNodeWithText("2 步 · 1 失败").assertExists()
+        compose.onNodeWithText("2 步").assertExists()
+        compose.onNodeWithText("1 失败").assertExists()
         compose.onNodeWithContentDescription("第 2 步", substring = true).assertExists()
     }
 
@@ -602,17 +817,18 @@ class ConversationTimelineTest {
         // And the rendered rows keep their state when older history is prepended.
         val items = mutableStateOf(base)
         setTimelineFixture(items)
-        compose.onAllNodesWithContentDescription("回复操作", substring = true).onFirst().performClick()
-        compose.onNodeWithText("展开全部（60 行）").performClick()
+        scrollTo(hasText("展开全文（60 行）"))
+        expandDoor().performClick()
         compose.waitForIdle()
+        compose.onNodeWithTag(MessageContentSheetTag)
+            .performScrollToNode(hasText("第 60 行结论", substring = true))
         compose.onNode(hasText("第 60 行结论", substring = true)).assertExists()
 
         compose.runOnIdle { items.value = older + base }
         compose.waitForIdle()
-        // Same reply row, same expansion: the prepended history did not reset it.
+        // Same reply row, same sheet: the prepended history did not reset it.
+        compose.onNodeWithTag(MessageContentSheetTag).assertExists()
         compose.onNode(hasText("第 60 行结论", substring = true)).assertExists()
-        compose.onAllNodesWithContentDescription("回复操作", substring = true).onFirst().performClick()
-        compose.onNodeWithText("收起").assertExists()
     }
 
     /* --------------------------------------------------------- adaptation */
@@ -621,7 +837,7 @@ class ConversationTimelineTest {
     fun largeFontKeepsEveryTargetAt48dp() {
         fixture(scale = 2f)
         scrollTo(hasText("2 步"))
-        // The summary is a button: it grows with the text instead of clipping it.
+        // The summary is a single-line button, and grows vertically at larger text scale.
         compose.onNodeWithText("2 步").assertHeightIsAtLeast(48.dp)
         userMenu().assertHeightIsAtLeast(48.dp)
         capture("conversation-timeline-large-font.png")

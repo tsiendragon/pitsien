@@ -39,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,7 +85,9 @@ import kotlinx.serialization.json.jsonObject
  * Visual rules: the transcript is the product, so it gets the reading type scale and
  * the only accent in the screen; chrome (step rows, metadata actions) stays at 11 sp
  * so a long session never turns into one grey block. Presentation still matches the
- * WebUI — one line per tool call, output collapsed, 12-line reply clipping.
+ * WebUI — one line per tool call, output collapsed, 12-line reply clipping. A clipped
+ * reply carries its own "展开全文（N 行）" door into [MessageContentSheet]; the MoreVert
+ * menu keeps the same destination instead of being the only one.
  */
 
 private const val DETAIL_CHARS = 120
@@ -359,22 +362,39 @@ internal fun NativeMessageCard(
         val hasThinking = item.thinkingCount > 0
         val hasContent = item.text.isNotBlank() || item.images.isNotEmpty() || item.isError
         var menuOpen by remember(item.id) { mutableStateOf(false) }
+        // Which message has its full-text sheet open, by that message's stable id — never by
+        // position and never keyed on the snapshot. Streaming text grows the open sheet instead
+        // of closing it, and a message that really disappears closes it (§ below).
+        var sheetItemId by remember { mutableStateOf<String?>(null) }
+        val sheetItem = item.takeIf { it.id == sheetItemId }
+        LaunchedEffect(sheetItemId, sheetItem == null) {
+            if (sheetItemId != null && sheetItem == null) sheetItemId = null
+        }
         Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             if (hasContent) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                         TimelineImages(item, onLoadImages)
                         if (item.text.isNotBlank()) MarkdownBody(
-                            visible + if (long && !expanded) "…" else "",
+                            // Clipped at the same 12 lines as the WebUI. No trailing "…": the
+                            // door below is the way to the rest, so the ellipsis is neither the
+                            // only signal nor something a reader has to hit.
+                            visible,
                             onOpenPath = onOpenPath,
                             onOpenUrl = onOpenUrl,
                             style = PiType.body.copy(color = if (item.isError) scheme.error else scheme.onSurface),
+                        )
+                        // Outside the MoreVert menu and beside the clipped body: a long reply
+                        // always says in words how to read all of it.
+                        if (long && !expanded) MessageExpandAction(
+                            lineCount = preview.lineCount,
+                            onClick = { sheetItemId = item.id },
                         )
                         if (item.isError && item.text.isBlank()) Text("出错了", style = PiType.meta, color = scheme.error)
                     }
                     if (long || whole.isNotEmpty()) Box {
                         IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = if (long && !expanded) "回复操作，可展开全文" else "回复操作", tint = scheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Filled.MoreVert, contentDescription = "回复操作", tint = scheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             if (whole.isNotEmpty()) DropdownMenuItem(text = { Text("复制整条消息") },
@@ -382,9 +402,11 @@ internal fun NativeMessageCard(
                             if (item.text.isNotBlank()) DropdownMenuItem(
                                 text = { Text("复制正文") }, onClick = { menuOpen = false; copy(item.text) },
                             )
+                            // Same destination as the inline door; the menu is no longer the
+                            // only way out of a clipped reply.
                             if (long) DropdownMenuItem(
-                                text = { Text(if (expanded) "收起" else "展开全部（${preview.lineCount} 行）") },
-                                onClick = { menuOpen = false; expanded = !expanded },
+                                text = { Text("查看全文（${preview.lineCount} 行）") },
+                                onClick = { menuOpen = false; sheetItemId = item.id },
                             )
                             if (onQuote != null && item.text.isNotBlank()) DropdownMenuItem(
                                 text = { Text("引用") }, enabled = enabled,
@@ -401,6 +423,15 @@ internal fun NativeMessageCard(
                 Text(thinkingBadge(item.thinkingCount), style = PiType.footnote, color = scheme.onSurfaceVariant)
             }
         }
+        if (sheetItem != null) MessageContentSheet(
+            item = sheetItem,
+            onDismiss = { sheetItemId = null },
+            onOpenPath = onOpenPath,
+            onOpenUrl = onOpenUrl,
+            onQuote = onQuote,
+            onAnnotate = onAnnotate,
+            enabled = enabled,
+        )
         return
     }
 
