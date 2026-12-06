@@ -15,7 +15,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
@@ -25,7 +27,9 @@ import com.sam.pidash.ui.theme.PiDashTheme
 import com.sam.pidash.ui.theme.PiType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -145,6 +149,58 @@ class MarkdownMathRenderTest {
             "paragraph height ${paragraph.height.value}dp should stay within one formula of $lineHeight dp",
             paragraph.height.value <= lineHeight + formula.height.value + 4f,
         )
+    }
+
+    @Test
+    fun tallInlineMathExpandsItsOwnLineAtNormalFontScale() = assertTallInlineMathExpandsItsOwnLine(1f)
+
+    @Test
+    fun tallInlineMathExpandsItsOwnLineAtLargeFontScale() = assertTallInlineMathExpandsItsOwnLine(2f)
+
+    private fun assertTallInlineMathExpandsItsOwnLine(scale: Float) {
+        val renderer = FakeMathRenderer()
+        val formula = "\\frac{1}{2}\\sum_{i<j}\\epsilon_{ij}^2"
+        render("前文 \$$formula\$ 后文，继续写正文让它在公式之后换到下一行。", renderer, scale)
+        val layout = compose.onNodeWithText("前文", substring = true).textLayoutResult()
+        assertTrue("scale=$scale must exercise a following prose line", layout.lineCount >= 2)
+        assertEquals("math paragraphs must let Android grow their lines", TextUnit.Unspecified, layout.layoutInput.style.lineHeight)
+        assertFormulaLinesDoNotOverlap(layout, "scale=$scale")
+    }
+
+    private fun assertFormulaLinesDoNotOverlap(layout: TextLayoutResult, label: String) {
+        val formulas = layout.placeholderRects.mapIndexedNotNull { index, rect ->
+            rect?.let { index to it }
+        }
+        assertTrue("$label must contain an inline formula", formulas.isNotEmpty())
+        formulas.forEach { (index, rect) ->
+            assertTrue("$label placeholder[$index] must not be empty: $rect", !rect.isEmpty)
+            val containingLines = (0 until layout.lineCount).filter { line ->
+                layout.getLineTop(line) <= rect.top && rect.bottom <= layout.getLineBottom(line)
+            }
+            if (containingLines.size != 1) {
+                val bands = (0 until layout.lineCount).joinToString { line ->
+                    "$line:${layout.getLineTop(line)}..${layout.getLineBottom(line)}"
+                }
+                fail("$label placeholder[$index]=$rect must fit exactly one line; bands=$bands")
+            }
+            val line = containingLines.single()
+            assertNotNull(layout.placeholderRects[index])
+            for (other in 0 until layout.lineCount) {
+                if (other == line) continue
+                val overlaps = rect.top < layout.getLineBottom(other) && rect.bottom > layout.getLineTop(other)
+                assertTrue(
+                    "$label placeholder[$index]=$rect on line $line overlaps line $other " +
+                        "${layout.getLineTop(other)}..${layout.getLineBottom(other)}",
+                    !overlaps,
+                )
+            }
+            if (line + 1 < layout.lineCount) {
+                assertTrue(
+                    "$label following line must start below placeholder[$index]",
+                    layout.getLineTop(line + 1) >= rect.bottom,
+                )
+            }
+        }
     }
 
     /* ------------------------------------------------------------------ display */
@@ -312,9 +368,27 @@ class MarkdownMathRenderTest {
     }
 
     @Test
+    fun screenshotFormulasStayInsideTheirLinesAtNormalFontScale() = assertScreenshotFormulasStayInsideTheirLines(1f)
+
+    @Test
+    fun screenshotFormulasStayInsideTheirLinesAtLargeFontScale() = assertScreenshotFormulasStayInsideTheirLines(2f)
+
+    private fun assertScreenshotFormulasStayInsideTheirLines(scale: Float) {
+        render(realAnswer, CachingMathRenderer(FakeMathRenderer()), scale = scale)
+        val layout = compose.onNodeWithText("当", substring = true).textLayoutResult()
+        assertTrue("scale=$scale must exercise the long formula paragraph", layout.lineCount >= 2)
+        assertEquals("scale=$scale must clear fixed line height", TextUnit.Unspecified, layout.layoutInput.style.lineHeight)
+        assertFormulaLinesDoNotOverlap(layout, "real answer scale=$scale")
+    }
+
+    @Test
     fun largeFontScreenshot() {
         val renderer = FakeMathRenderer()
         render(realAnswer, CachingMathRenderer(renderer), scale = 2f)
         compose.onRoot().captureRoboImage("src/test/screenshots/markdown-math-large-font.png")
+        assertFormulaLinesDoNotOverlap(
+            compose.onNodeWithText("当", substring = true).textLayoutResult(),
+            "large-font screenshot",
+        )
     }
 }

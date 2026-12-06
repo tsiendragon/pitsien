@@ -56,6 +56,7 @@ import com.sam.pidash.data.remote.DashboardClient
 import com.sam.pidash.data.repo.PiDashRepository
 import com.sam.pidash.data.local.CodeFontScale
 import com.sam.pidash.data.local.SettingsPrefs
+import com.sam.pidash.data.local.VoiceHand
 import com.sam.pidash.domain.model.AppFontScale
 import com.sam.pidash.domain.model.AppTheme
 import com.sam.pidash.domain.model.Backend
@@ -94,6 +95,7 @@ fun BackendsScreen(repo: PiDashRepository, onBack: () -> Unit) {
     val theme by displayPrefs.theme.collectAsState()
     val codeScale by settingsPrefs.codeScale.collectAsState()
     val collapseKeyboard by settingsPrefs.collapseKeyboard.collectAsState()
+    val voiceHand by settingsPrefs.voiceHand.collectAsState()
     val voicePolish by settingsPrefs.voicePolish.collectAsState()
     val voicePolishContext by settingsPrefs.voicePolishContext.collectAsState()
     val voiceAsrContextEnabled by settingsPrefs.voiceAsrContext.collectAsState()
@@ -258,6 +260,23 @@ fun BackendsScreen(repo: PiDashRepository, onBack: () -> Unit) {
                             )
                         }
                         Switch(checked = voiceAsrContextEnabled, onCheckedChange = settingsPrefs::setVoiceAsrContext)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = Tints.Hairline))
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    ) {
+                        Text("单手语音", style = PiType.callout, maxLines = 1)
+                        Text(
+                            "开启后语音入口变成输入区上方的悬浮按钮：按住说话，上滑锁定免提，左滑取消。关闭时仍是输入框里的麦克风按钮。",
+                            style = PiType.caption,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        SegmentedTabs(
+                            options = VoiceHand.entries.map { it.storageValue to it.label },
+                            selected = voiceHand.storageValue,
+                            onSelect = { value -> VoiceHand.fromStorage(value).let(settingsPrefs::setVoiceHand) },
+                        )
                     }
                     Text(
                         "识别音频会发送给语音识别服务；可选的技术上下文只用于提高识别准确率。识别后的润色文本和可选上下文会发送给已配置的润色模型服务（DashScope / Anthropic API / OpenAI Codex 订阅）；录音本身仍不写入本机或服务器。",

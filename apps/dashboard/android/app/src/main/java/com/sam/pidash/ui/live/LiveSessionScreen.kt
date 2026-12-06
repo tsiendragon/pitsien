@@ -52,6 +52,7 @@ import com.sam.pidash.ui.theme.ProseMaxWidth
 import com.sam.pidash.ui.theme.Motion
 import com.sam.pidash.ui.theme.Spacing
 import com.sam.pidash.data.local.DiagnosticsConnectionState
+import com.sam.pidash.data.local.VoiceHand
 import com.sam.pidash.data.remote.FileAttachments
 import com.sam.pidash.data.remote.ImageAttachments
 import com.sam.pidash.data.voice.VoiceInputController
@@ -210,6 +211,7 @@ fun LiveSessionScreen(
     val voicePolish by settingsPrefs.voicePolish.collectAsState()
     val voicePolishUseContext by settingsPrefs.voicePolishContext.collectAsState()
     val voiceAsrUseContext by settingsPrefs.voiceAsrContext.collectAsState()
+    val voiceHand by settingsPrefs.voiceHand.collectAsState()
     val latestSummary by rememberUpdatedState(summary)
     val latestTimeline by rememberUpdatedState(timeline)
     val latestDraft by rememberUpdatedState(draft)
@@ -1073,6 +1075,22 @@ fun LiveSessionScreen(
                     owned -> "本机接管中"
                     else -> null
                 }
+                if (voiceHand != VoiceHand.OFF && voiceState.phase != VoiceInputPhase.Idle) {
+                    val voiceLine = when (voiceState.phase) {
+                        VoiceInputPhase.Connecting -> "正在连接语音识别…"
+                        VoiceInputPhase.Listening -> voiceState.interim.ifBlank { "正在录音，松手结束" }
+                        VoiceInputPhase.Transcribing -> voiceState.interim.ifBlank { "正在整理语音文字…" }
+                        VoiceInputPhase.Idle -> ""
+                    }
+                    Text(
+                        voiceLine,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = 2.dp),
+                        style = PiType.caption,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (liveLine != null) Row(verticalAlignment = Alignment.CenterVertically) {
                     if (sessionRunning || busy) {
                         PulsingDot(MaterialTheme.colorScheme.primary, size = 5.dp)
@@ -1294,9 +1312,9 @@ fun LiveSessionScreen(
                     } else null,
                     abortEnabled = !busy,
                     aborting = aborting,
-                    voicePhase = voiceState.phase,
-                    voiceInterim = voiceState.interim,
-                    onVoice = onVoiceAction,
+                    voicePhase = if (voiceHand == VoiceHand.OFF) voiceState.phase else VoiceInputPhase.Idle,
+                    voiceInterim = if (voiceHand == VoiceHand.OFF) voiceState.interim else "",
+                    onVoice = if (voiceHand == VoiceHand.OFF) onVoiceAction else null,
                     voiceEnabled = voiceState.phase != VoiceInputPhase.Transcribing,
                 ) {
                     Box {
@@ -1370,7 +1388,8 @@ fun LiveSessionScreen(
             }
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        Box(Modifier.fillMaxSize().padding(padding)) {
+        Column(Modifier.fillMaxSize()) {
             if (cachedSnapshot != null) {
                 Text(
                     if (cachedSnapshot.truncated) "本机缓存（部分内容未缓存）· 等待服务器同步" else "本机缓存 · 等待服务器同步",
@@ -1496,7 +1515,21 @@ fun LiveSessionScreen(
                 )
                 }
             }
-            }
+        }
+        if (asrAvailable && voiceHand != VoiceHand.OFF) {
+            VoiceHoldFab(
+            phase = voiceState.phase,
+            side = voiceHand,
+            onStart = { startVoice() },
+            onStop = { voice.stop() },
+            onCancel = { voice.cancel() },
+            onClick = { voice.toggle() },
+            modifier = Modifier
+                .align(if (voiceHand == VoiceHand.LEFT) Alignment.BottomStart else Alignment.BottomEnd)
+                .padding(16.dp),
+        )
+        }
+        }
         }
     }
 

@@ -68,7 +68,9 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import com.sam.pidash.ui.common.CopyTextAction
 import com.sam.pidash.ui.common.MetaAction
 import com.sam.pidash.ui.live.LocalServerCommandRunner
@@ -583,7 +585,7 @@ private fun InlineText(
         taps.clear()
         buildInline(inlines, taps, linkColor, pathColor, codeBackground)
     }
-    val mathInline: Map<String, InlineTextContent> = buildMap {
+    val mathInline = buildMap {
         inlines.flatMapMath().forEachIndexed { index, math ->
             put(MATH_PLACEHOLDER + index, InlineMathContent(math.tex, style, density))
         }
@@ -591,7 +593,7 @@ private fun InlineText(
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(
         text = annotated,
-        style = style,
+        style = withoutFixedLineHeightForInlineMath(style, hasInlineMath = mathInline.isNotEmpty()),
         softWrap = softWrap,
         inlineContent = mathInline,
         onTextLayout = { layout = it },
@@ -625,6 +627,16 @@ private fun List<MdInline>.flatMapMath(): List<MdInline.Math> = buildList {
     }
     walk(this@flatMapMath)
 }
+
+/**
+ * Let Android grow formula-bearing lines around their placeholders instead of clipping their
+ * metrics to a fixed `lineHeight`. Merely raising that height to the placeholder height is not
+ * sufficient: an AboveBaseline placeholder also needs ascent above its box, so it can still cross
+ * the line boundary. Without the explicit height, the placeholder contributes to the line metrics
+ * and following lines are placed below it. Paragraphs without maths keep their normal rhythm.
+ */
+internal fun withoutFixedLineHeightForInlineMath(style: TextStyle, hasInlineMath: Boolean): TextStyle =
+    if (hasInlineMath && style.lineHeight.isSpecified) style.copy(lineHeight = TextUnit.Unspecified) else style
 
 private fun buildInline(
     inlines: List<MdInline>,

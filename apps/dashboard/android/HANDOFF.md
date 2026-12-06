@@ -8,8 +8,11 @@
 
 - **机器列表 → 本机 Dashboard → Session**；本机默认 Live Pi，Chat 单独保留。旧 App 新建的 home 会话仍是 Chat，历史 JSONL 不会自动转换为 Live。
 - 2.2 加入可见版本、Live/Chat 状态分离、机器范围搜索/分组/网页顺序、保守活动视图、只读目标/工作项/阻塞。
-- 2.3 正文改用**与 WebUI 同一套 React 渲染器**（离线打包 assets，无网络无凭据），并把普通输入改回
+- 2.3 加入**与 WebUI 同一套 React 渲染器**（离线打包 assets，无网络无凭据），并把普通输入改回
   与 WebUI 一致：只有中止/压缩/重启需要接管。
+- 2.4 加入**单手语音输入**：设置里选左/右后，语音入口变成输入区上方 56dp 悬浮按钮（命中 72dp），
+  按住说话、上滑 ≥30dp 锁存免提、左滑 ≥80dp 取消、<150ms 视为误触；关闭时保持原来的胶囊内麦克风。
+  方案与结果：`docs/single-hand-voice-plan.md`、`docs/single-hand-voice-result.md`。**未做真机验收。**
 - 真正接入 Live 启动、列表、详情、实时事件与租约，不是重命名 Chat slot。
 - 本轮仅 Android/文档，不需为 2.2 重启服务；只读检查已证实新配对接口与网页按钮在运行，但不能据此认定手机已安装/配对。**未做手机端到端验收，未代用户重启 Dashboard、启动/接管/停止任何生产会话。**
 - 原有五个前端在途文件不属于本轮：`MarkdownRenderer.tsx`、`LiveSessionsList.tsx` 及对应两个测试、`modelScores.ts`；不要把它们顺手纳入提交。

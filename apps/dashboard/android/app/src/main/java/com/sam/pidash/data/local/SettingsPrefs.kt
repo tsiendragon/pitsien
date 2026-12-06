@@ -18,6 +18,18 @@ enum class CodeFontScale(val storageValue: String, val label: String, val multip
     }
 }
 
+/** Which hand holds the phone when voice input uses a floating hold-to-talk button. */
+enum class VoiceHand(val storageValue: String, val label: String) {
+    OFF("off", "关"),
+    LEFT("left", "左手"),
+    RIGHT("right", "右手");
+
+    companion object {
+        fun fromStorage(value: String?): VoiceHand =
+            entries.firstOrNull { it.storageValue == value } ?: OFF
+    }
+}
+
 /**
  * App-wide preferences that are not about a specific session.
  *
@@ -33,6 +45,9 @@ class SettingsPrefs(context: Context) {
 
     private val _collapseKeyboard = MutableStateFlow(prefs.getBoolean(KEY_COLLAPSE_KEYBOARD, false))
     val collapseKeyboard: StateFlow<Boolean> = _collapseKeyboard.asStateFlow()
+
+    private val _voiceHand = MutableStateFlow(VoiceHand.fromStorage(prefs.getString(KEY_VOICE_HAND, null)))
+    val voiceHand: StateFlow<VoiceHand> = _voiceHand.asStateFlow()
 
     private val _defaultDeliver = MutableStateFlow(prefs.getString(KEY_DELIVER, null).orEmpty())
     val defaultDeliver: StateFlow<String> = _defaultDeliver.asStateFlow()
@@ -97,6 +112,12 @@ class SettingsPrefs(context: Context) {
         if (_collapseKeyboard.value == value) return
         prefs.edit().putBoolean(KEY_COLLAPSE_KEYBOARD, value).apply()
         _collapseKeyboard.value = value
+    }
+
+    fun setVoiceHand(value: VoiceHand) {
+        if (_voiceHand.value == value) return
+        prefs.edit().putString(KEY_VOICE_HAND, value.storageValue).apply()
+        _voiceHand.value = value
     }
 
     fun setDefaultDeliver(value: String) {
@@ -183,6 +204,7 @@ class SettingsPrefs(context: Context) {
     private companion object {
         const val KEY_CODE_SCALE = "code_scale"
         const val KEY_COLLAPSE_KEYBOARD = "collapse_keyboard"
+        const val KEY_VOICE_HAND = "voice_hand"
         const val KEY_DELIVER = "default_deliver"
         const val KEY_MODEL = "default_model"
         const val KEY_THINKING = "default_thinking"

@@ -155,6 +155,9 @@ private fun Color.luminance(): Float = 0.299f * red + 0.587f * green + 0.114f * 
  * and [PlaceholderVerticalAlign.AboveBaseline] sits its bottom on the text baseline — where a
  * formula is read from. Both dimensions come from the same device pixels the typesetter produced,
  * so a 2.0 font scale enlarges the formula with the prose instead of clipping it.
+ *
+ * The paragraph leaves its line height unspecified when this placeholder is present, allowing
+ * Android to grow that line around the formula rather than drawing it over neighbouring prose.
  */
 @Composable
 internal fun InlineMathContent(tex: String, style: TextStyle, density: Density): InlineTextContent {
@@ -165,7 +168,7 @@ internal fun InlineMathContent(tex: String, style: TextStyle, density: Density):
     val height = with(density) { layout.heightPx.toSp() }
     val widthDp = with(density) { layout.widthPx.toDp() }
     val heightDp = with(density) { layout.heightPx.toDp() }
-    return InlineTextContent(
+    val content = InlineTextContent(
         Placeholder(
             width = width,
             height = height,
@@ -174,6 +177,7 @@ internal fun InlineMathContent(tex: String, style: TextStyle, density: Density):
     ) {
         Box(Modifier.testTag(MathInlineTag).size(widthDp, heightDp).clipToBounds()) { MathContent(layout, style) }
     }
+    return content
 }
 
 /**
