@@ -56,6 +56,22 @@ object FileAttachments {
         "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
     )
 
+    /**
+     * Spreadsheets travel the same way as Word: uploaded whole, then referenced by path.
+     *
+     * Inlining is not an option — a .xlsx is a zip archive, so [decodeText] rightly refuses it,
+     * and the agent needs the real file to open it with its own tooling. CSV stays in the text
+     * path because it is legitimately readable text.
+     */
+    val SHEET_EXTENSIONS = setOf("xls", "xlsx", "xlsm", "xlsb", "ods")
+    val SHEET_MIMES = setOf(
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel.sheet.macroenabled.12",
+        "application/vnd.ms-excel.sheet.binary.macroenabled.12",
+        "application/vnd.oasis.opendocument.spreadsheet",
+    )
+
     val TEXT_EXTENSIONS = setOf(
         "md", "markdown", "mdx", "json", "jsonl", "yaml", "yml", "toml", "ini", "conf", "cfg", "env",
         "csv", "tsv", "txt", "log", "py", "sh", "bash", "zsh", "ts", "tsx", "js", "jsx", "sql",
@@ -72,7 +88,14 @@ object FileAttachments {
     fun isWordFile(name: String, mime: String? = null): Boolean =
         extensionOf(name) in WORD_EXTENSIONS || mime?.lowercase() in WORD_MIMES
 
-    fun isSupported(name: String): Boolean = isTextFile(name) || isPdf(name) || isWordFile(name)
+    fun isSheetFile(name: String, mime: String? = null): Boolean =
+        extensionOf(name) in SHEET_EXTENSIONS || mime?.lowercase() in SHEET_MIMES
+
+    /** Whole-file uploads: Word documents and spreadsheets. */
+    fun isUploadable(name: String, mime: String? = null): Boolean =
+        isWordFile(name, mime) || isSheetFile(name, mime)
+
+    fun isSupported(name: String): Boolean = isTextFile(name) || isPdf(name) || isUploadable(name)
 
     /**
      * The file picker also lists photos, so accept them by mime type or by name and hand
@@ -134,14 +157,14 @@ object FileAttachments {
     }
 
     /**
-     * Read a Word document for server upload. The bytes stay local until the
+     * Read a whole document for server upload. The bytes stay local until the
      * explicit upload request; no filename/path is inferred from the display name.
      */
     suspend fun readForUpload(context: Context, uri: Uri): Result<UploadRequest> = withContext(Dispatchers.IO) {
         runCatching {
             val name = displayName(context, uri)
-            if (!isWordFile(name, runCatching { context.contentResolver.getType(uri) }.getOrNull())) {
-                throw IllegalArgumentException("不是 Word 文档：$name")
+            if (!isUploadable(name, runCatching { context.contentResolver.getType(uri) }.getOrNull())) {
+                throw IllegalArgumentException("不是文档或表格：$name")
             }
             val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
                 val output = ByteArrayOutputStream()

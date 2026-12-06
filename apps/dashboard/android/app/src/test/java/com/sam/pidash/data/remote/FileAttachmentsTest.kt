@@ -47,8 +47,22 @@ class FileAttachmentsTest {
         assertTrue(text.contains("```log"))
     }
 
-    @Test fun wordDocumentsAreUploadedRatherThanDecodedAsText() {
-        assertTrue(FileAttachments.isWordFile("report.DOCX"))
+    @Test fun spreadsheetsAreUploadedWholeInsteadOfBeingRefused() {
+        listOf("book.xlsx", "BOOK.XLSX", "old.xls", "macro.xlsm", "binary.xlsb", "sheet.ods")
+            .forEach { assertTrue(it, FileAttachments.isSheetFile(it)) }
+        assertTrue(FileAttachments.isSheetFile("export", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+        assertTrue(FileAttachments.isSheetFile("legacy", "application/vnd.ms-excel"))
+        // An xlsx is a zip: it must never be inlined as text, and csv stays text.
+        assertFalse(FileAttachments.isTextFile("book.xlsx"))
+        assertTrue(FileAttachments.isTextFile("rows.csv"))
+        assertTrue(FileAttachments.isSupported("book.xlsx"))
+        assertTrue(FileAttachments.isUploadable("book.xlsx"))
+        // Unrelated binaries stay refused.
+        assertFalse(FileAttachments.isSupported("archive.zip"))
+        assertFalse(FileAttachments.isSheetFile("notes.md"))
+    }
+
+    @Test fun wordDocumentsAreUploadedRatherThanDecodedAsText() {        assertTrue(FileAttachments.isWordFile("report.DOCX"))
         assertTrue(FileAttachments.isWordFile("legacy.doc"))
         assertTrue(FileAttachments.isWordFile("memo", "application/msword"))
         assertFalse(FileAttachments.isWordFile("report.pdf"))

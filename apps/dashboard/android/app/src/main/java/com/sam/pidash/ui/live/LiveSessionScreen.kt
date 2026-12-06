@@ -313,7 +313,7 @@ fun LiveSessionScreen(
         }
     }
     // Phone files are not on the agent's machine, so text is inlined and PDFs become
-    // image parts — both shapes the Live protocol already accepts. Word is uploaded
+    // image parts — both shapes the Live protocol already accepts. Word and Excel are uploaded
     // whole to the host, then the prompt carries the returned path.
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
@@ -321,7 +321,7 @@ fun LiveSessionScreen(
             scope.launch {
                 val remaining = (FileAttachments.MAX_FILES - files.size - uploadedFiles.size).coerceAtLeast(0)
                 if (remaining == 0) {
-                    notice = "最多附加 ${FileAttachments.MAX_FILES} 个文本/Word 文件"
+                    notice = "最多附加 ${FileAttachments.MAX_FILES} 个文件"
                     return@launch
                 }
                 uris.take(remaining).forEach { uri ->
@@ -350,7 +350,7 @@ fun LiveSessionScreen(
                             },
                             onFailure = { error -> notice = error.message ?: "无法读取 PDF" },
                         )
-                        FileAttachments.isWordFile(name, mime) -> {
+                        FileAttachments.isUploadable(name, mime) -> {
                             uploadingFile = true
                             try {
                                 FileAttachments.readForUpload(context, uri).fold(
@@ -359,21 +359,21 @@ fun LiveSessionScreen(
                                             onSuccess = { paths ->
                                                 val path = paths.firstOrNull()
                                                 if (path.isNullOrBlank()) {
-                                                    notice = "Word 上传失败：服务器未返回路径"
+                                                    notice = "文档上传失败：服务器未返回路径"
                                                 } else {
                                                     val merged = uploadedFiles + FileAttachments.UploadedFile(name, path, request.sizeBytes)
                                                     if (files.size + merged.size > FileAttachments.MAX_FILES) {
-                                                        notice = "最多附加 ${FileAttachments.MAX_FILES} 个文本/Word 文件"
+                                                        notice = "最多附加 ${FileAttachments.MAX_FILES} 个文件"
                                                     } else {
                                                         uploadedFiles = merged
-                                                        notice = "已上传 Word：$name"
+                                                        notice = "已上传：$name"
                                                     }
                                                 }
                                             },
-                                            onFailure = { error -> notice = "Word 上传失败：${error.message ?: "请检查服务器"}" },
+                                            onFailure = { error -> notice = "文档上传失败：${error.message ?: "请检查服务器"}" },
                                         )
                                     },
-                                    onFailure = { error -> notice = error.message ?: "无法读取 Word" },
+                                    onFailure = { error -> notice = error.message ?: "无法读取文件" },
                                 )
                             } finally {
                                 uploadingFile = false
@@ -387,7 +387,7 @@ fun LiveSessionScreen(
                             },
                             onFailure = { error -> notice = error.message ?: "无法读取文件" },
                         )
-                        else -> notice = "不支持：$name${mime?.let { "（$it）" } ?: ""}。支持图片、PDF、文本文件和 Word 文档。"
+                        else -> notice = "不支持：$name${mime?.let { "（$it）" } ?: ""}。支持图片、PDF、文本文件、Word 与 Excel。"
                     }
                 }
             }
@@ -1022,7 +1022,7 @@ fun LiveSessionScreen(
                     }
                 }
                 if (uploadingFile) Text(
-                    "Word 文件上传中…",
+                    "文档上传中…",
                     modifier = Modifier.fillMaxWidth().padding(start = Spacing.md, bottom = 2.dp),
                     style = PiType.caption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1342,7 +1342,7 @@ fun LiveSessionScreen(
                                 onClick = { addMenu = false; picker.launch("image/*") },
                             )
                             DropdownMenuItem(
-                                text = { Text("图片 / 文本 / PDF / Word 文件") },
+                                text = { Text("图片 / 文本 / PDF / Word / Excel") },
                                 enabled = !uploadingFile && files.size + uploadedFiles.size < FileAttachments.MAX_FILES,
                                 onClick = { addMenu = false; filePicker.launch(arrayOf("*/*")) },
                             )
