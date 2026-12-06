@@ -102,6 +102,15 @@ class LivePiRepository(
     private var backgroundStopJob: Job? = null
     val lastSession: StateFlow<LastSession?> = lastSessionStore.last
         .stateIn(scope, SharingStarted.Eagerly, null)
+    /**
+     * Sessions whose transcript is still being read from the encrypted cache.
+     *
+     * The disk read happens off the main thread, so for a moment a focused session has neither a
+     * detail nor a snapshot. Without this the screen cannot tell "about to show your cached
+     * conversation" from "this session was never cached", and it flashes a sync spinner.
+     */
+    private val _cacheLoading = MutableStateFlow<Set<SessionKey>>(emptySet())
+    val cacheLoading: StateFlow<Set<SessionKey>> = _cacheLoading
     private val focusState = MutableStateFlow<SessionKey?>(null)
     private val focused: SessionKey? get() = focusState.value
     // Animated navigation can compose the replacement before disposing the old screen.
@@ -313,7 +322,9 @@ class LivePiRepository(
      */
     private fun loadCachedDetail(key: SessionKey) {
         if (!cacheEnabled()) return
+        _cacheLoading.value = _cacheLoading.value + key
         scope.launch {
+            try {
             val cacheKey = cacheKeyFor(key) ?: return@launch
             val cached = runCatching { detailCache.load(cacheKey, clock()) }.getOrNull() ?: return@launch
             if (focused != key || key in closing.value) return@launch
@@ -334,6 +345,11 @@ class LivePiRepository(
                         rememberOpenedSession(key)
                     }
                 }
+            }
+            } finally {
+                // The placeholder ends whether the cache had something or not: an absent entry
+                // means "first sync", and only the flag distinguishes it from "still reading".
+                _cacheLoading.value = _cacheLoading.value - key
             }
         }
     }

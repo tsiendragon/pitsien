@@ -403,9 +403,10 @@ internal fun NativeMessageCard(
                         IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 Icons.Filled.MoreVert,
-                                // The label states that this menu is also a door into the full text, so
-                                // TalkBack does not read the same "回复操作" on a clipped reply.
-                                contentDescription = if (long) "回复操作，可展开全文" else "回复操作",
+                                // One stable label: the menu holds "复制整条消息" and the expand
+                                // door, so TalkBack needs the same name whether or not this reply
+                                // is clipped. A changing label also breaks exact-match lookups.
+                                contentDescription = "回复操作",
                                 tint = scheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp),
                             )

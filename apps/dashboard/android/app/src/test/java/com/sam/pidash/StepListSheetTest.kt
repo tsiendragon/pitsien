@@ -175,8 +175,7 @@ class StepListSheetTest {
         ).assertExists()
     }
 
-    private fun listOffset(): Float {
-        val node = compose.onNodeWithTag(StepListTag).fetchSemanticsNode()
+    private fun listOffset(): Float {        val node = compose.onNodeWithTag(StepListTag).fetchSemanticsNode()
         return node.config[SemanticsProperties.VerticalScrollAxisRange].value()
     }
 
@@ -184,6 +183,16 @@ class StepListSheetTest {
         .getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
     private fun copied() = clipboard().primaryClip?.getItemAt(0)?.text?.toString()
+
+    /** One html-producing step plus a noisy one, for the file-link door. */
+    private fun htmlStepActivity() = LiveActivity(
+        "html", "本轮", "done",
+        listOf(
+            msg("u", "生成一份 HTML 报告", "user"),
+            step("s1", "write", """{"path":"docs/foo.html"}""", "wrote docs/foo.html"),
+            step("s2", "bash", """{"command":"npm ci"}""", "added 421 packages in 12s"),
+        ),
+    )
 
     /* ---------------------------------------------------------------- tests */
 
@@ -253,6 +262,93 @@ class StepListSheetTest {
         compose.onNodeWithText("步骤详情").assertDoesNotExist()
         compose.onNodeWithTag(StepListTag).assertExists()
         row(3).assertIsDisplayed()
+    }
+
+    @Test
+    fun stepDetailOpensHtmlLinksThroughTheSheetAndTheCard() {
+        // Both ways into the sheet must reach the detail dialog with the screen's openers:
+        // the activity card (older entry) and the conversation timeline (default view).
+        val opened = mutableListOf<String>()
+        val urls = mutableListOf<String>()
+        fixture {
+            NativeActivityCard(
+                activity = htmlStepActivity(),
+                onOpen = {},
+                onOpenPath = { opened += it },
+                onOpenUrl = { urls += it },
+            )
+        }
+        compose.onNodeWithText("执行步骤").performScrollTo().performClick()
+        compose.waitForIdle()
+        row(1).performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("步骤详情").assertExists()
+        // The relative path the step was pointed at is offered under its own label, so a
+        // `docs/foo.html` write/read result is one tap away from the HTML preview.
+        compose.onNodeWithText("打开文件预览：docs/foo.html").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(listOf("docs/foo.html"), opened) }
+        // The dialog stays open (and the sheet with it): opening a preview is not a dismiss.
+        compose.onNodeWithText("步骤详情").assertExists()
+        assertTrue("没有发出任何链接", urls.isEmpty())
+    }
+
+    @Test
+    fun noisyLogStaysTextAndOffersNoFakeLink() {
+        openSheet(activity = htmlStepActivity())
+        row(2).performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("added 421 packages in 12s").assertExists()
+        // A package-manager log has no target, so no link button may appear for it.
+        compose.onAllNodesWithText("打开文件预览", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("打开链接", substring = true).assertCountEquals(0)
+        // Copying still works, unchanged.
+        compose.onNodeWithText("复制输出").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("added 421 packages in 12s", copied()) }
+    }
+
+    @Test
+    fun absolutePathAndWebLinkInOutputAreOneTap() {
+        val activity = LiveActivity(
+            "abs", "本轮", "done",
+            listOf(
+                msg("u", "预览", "user"),
+                step("s1", "bash", """{"command":"curl -s localhost"}""",
+                    "已生成 /tmp/mock/index.html\n详见 https://example.test/mock"),
+            ),
+        )
+        val opened = mutableListOf<String>()
+        val urls = mutableListOf<String>()
+        fixture {
+            NativeActivityCard(
+                activity = activity,
+                onOpen = {},
+                onOpenPath = { opened += it },
+                onOpenUrl = { urls += it },
+            )
+        }
+        compose.onNodeWithText("执行步骤").performScrollTo().performClick()
+        compose.waitForIdle()
+        row(1).performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("打开文件预览：/tmp/mock/index.html").performScrollTo().performClick()
+        compose.onNodeWithText("打开链接：https://example.test/mock").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("/tmp/mock/index.html"), opened)
+            assertEquals(listOf("https://example.test/mock"), urls)
+        }
+    }
+
+    @Test
+    fun fileDoorsStayAt48dpAndSurviveLargeFont() {
+        openSheet(activity = htmlStepActivity(), scale = 2f)
+        row(1).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("打开文件预览：docs/foo.html")
+            .performScrollTo()
+            .assertHeightIsAtLeast(48.dp)
     }
 
     @Test

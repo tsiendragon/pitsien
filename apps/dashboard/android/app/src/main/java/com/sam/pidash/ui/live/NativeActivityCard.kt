@@ -351,6 +351,8 @@ internal fun NativeActivityCard(
             loading = fullDetailLoading,
             error = fullDetailError,
             onLoadFullDetail = onRequestFullDetail,
+            onOpenPath = onOpenPath,
+            onOpenUrl = onOpenUrl,
         )
     }
 }

@@ -82,7 +82,7 @@ class TextCopyTest {
         val item = message(longText(), thinkingCount = 1)
         fixture { NativeMessageCard(item, {}, {}, compactAssistant = true, enabled = false) }
         compose.onNodeWithText("TAIL_ONLY_IN_FULL_SOURCE", substring = true).assertDoesNotExist()
-        compose.onNodeWithContentDescription("回复操作，可展开全文").performClick()
+        compose.onNodeWithContentDescription("回复操作").performClick()
         compose.onNodeWithText("复制整条消息").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(wholeMessageText(item), copied()) }
     }
@@ -136,7 +136,7 @@ class TextCopyTest {
     @Test fun readOnlyAssistantCopiesFullBodyWithoutThinkingProse() {
         val text = longText()
         fixture { NativeMessageCard(message(text, thinkingCount = 1), {}, {}, compactAssistant = true, enabled = false) }
-        compose.onNodeWithContentDescription("回复操作，可展开全文").performClick()
+        compose.onNodeWithContentDescription("回复操作").performClick()
         compose.onNodeWithText("复制正文").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(text, copied()) }
         compose.onNodeWithText("复制思考").assertDoesNotExist()

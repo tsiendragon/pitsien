@@ -1,6 +1,6 @@
 # Live 历史向前分页 UI 接线结果（部分完成）
 
-worktree `/tmp/pidash-rel594`（HEAD `01c24e40`，未提交，未发布）。只动了历史 UI 接线与测试；
+worktree `<worktree>`（HEAD `01c24e40`，未提交，未发布）。只动了历史 UI 接线与测试；
 Goal / 子 Agent / 启动相关的最新改动保持原样，缓存默认值与数据层未改。
 
 ## 已完成（代码）
