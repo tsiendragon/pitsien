@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -145,6 +147,7 @@ private fun Block(block: MdBlock, style: TextStyle, onOpenPath: (String) -> Unit
             )
         }
         is MdBlock.Paragraph -> InlineText(MarkdownParser.inline(block.text), style, onOpenPath, onOpenUrl)
+        is MdBlock.MathBlock -> MathBlockContent(block.tex, style)
         is MdBlock.Code -> CodeBlock(block)
         is MdBlock.Bullets -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             block.items.forEachIndexed { index, item ->
@@ -571,16 +574,26 @@ private fun InlineText(
     val linkColor = MaterialTheme.colorScheme.primary
     val codeBackground = MaterialTheme.colorScheme.surfaceVariant
     val pathColor = MaterialTheme.colorScheme.tertiary
+    val density = LocalDensity.current
     val taps = remember(inlines) { mutableListOf<TapSpan>() }
+    // Formulas are typeset once per (tex, size, theme) by the renderer's cache and then appear in
+    // the paragraph as placeholders: the string itself carries a zero-width marker where each
+    // formula belongs, and the placeholder supplies its real width.
     val annotated = remember(inlines, linkColor, pathColor, codeBackground) {
         taps.clear()
         buildInline(inlines, taps, linkColor, pathColor, codeBackground)
+    }
+    val mathInline: Map<String, InlineTextContent> = buildMap {
+        inlines.flatMapMath().forEachIndexed { index, math ->
+            put(MATH_PLACEHOLDER + index, InlineMathContent(math.tex, style, density))
+        }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(
         text = annotated,
         style = style,
         softWrap = softWrap,
+        inlineContent = mathInline,
         onTextLayout = { layout = it },
         modifier = if (taps.isEmpty()) modifier else modifier.pointerInput(annotated) {
             detectTapGestures { offset ->
@@ -593,6 +606,26 @@ private fun InlineText(
     )
 }
 
+/** The placeholder id a formula uses inside the paragraph string. */
+private const val MATH_PLACEHOLDER = "math"
+
+/** Every formula in this inline tree, in the order [buildInline] emits its placeholders. */
+private fun List<MdInline>.flatMapMath(): List<MdInline.Math> = buildList {
+    fun walk(list: List<MdInline>) {
+        list.forEach { node ->
+            when (node) {
+                is MdInline.Math -> add(node)
+                is MdInline.Strong -> walk(node.children)
+                is MdInline.Em -> walk(node.children)
+                is MdInline.Strike -> walk(node.children)
+                is MdInline.Link -> walk(node.children)
+                else -> Unit
+            }
+        }
+    }
+    walk(this@flatMapMath)
+}
+
 private fun buildInline(
     inlines: List<MdInline>,
     taps: MutableList<TapSpan>,
@@ -600,6 +633,9 @@ private fun buildInline(
     pathColor: Color,
     codeBackground: Color,
 ): AnnotatedString = buildAnnotatedString {
+    // The placeholder index must follow the order the formulas are collected in, so both walks
+    // are the same recursion (see `flatMapMath`).
+    var mathIndex = 0
     fun emit(list: List<MdInline>, style: SpanStyle?) {
         list.forEach { node ->
             when (node) {
@@ -607,6 +643,14 @@ private fun buildInline(
                     pushStyle(style); append(node.value); pop()
                 } else {
                     appendTappable(node.value, taps, linkColor, pathColor)
+                }
+                is MdInline.Math -> {
+                    // Inline content is a *string annotation*, not a character: the formula takes
+                    // its space from `InlineTextContent`, so it can be any width at all. The
+                    // alternate text is the tex itself, which is what selection and the fallback
+                    // then carry.
+                    appendInlineContent(MATH_PLACEHOLDER + mathIndex, node.tex)
+                    mathIndex++
                 }
                 is MdInline.Code -> {
                     pushStyle(SpanStyle(

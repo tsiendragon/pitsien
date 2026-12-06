@@ -1,0 +1,253 @@
+package com.sam.pidash.ui.markdown
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ScrollAxisRange
+import androidx.compose.ui.semantics.horizontalScrollAxisRange
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+
+/**
+ * The typesetter the current composition uses.
+ *
+ * `null` means "use the app's one shared renderer". Tests provide their own through this local
+ * instead of touching a singleton; that is also why the real WebView implementation never has to
+ * run under Robolectric for the layout, cache and fallback contracts to be tested.
+ */
+val LocalMathRenderer = compositionLocalOf<MathRenderer?> { null }
+
+/** Tag on a display formula's viewport, and on the formula itself: the two prove the centring. */
+internal const val MathBlockScrollTag = "math-block-scroll"
+internal const val MathBlockTag = "math-block"
+
+/** Tag of the inline placeholder's content, so a test can find the formula inside a paragraph. */
+internal const val MathInlineTag = "math-inline"
+
+/**
+ * How many frames a pending typeset is retried before the formula is considered unavailable.
+ *
+ * The WebView answers within a frame or two on a device; the ceiling exists so a typesetter that
+ * never answers (no JavaScript, a Robolectric shadow) settles on the readable fallback instead of
+ * asking forever.
+ */
+private const val MaxPendingFrames = 240
+
+/**
+ * Typeset [request], re-asking on the next frame while the answer is still pending.
+ *
+ * The cache in front of the renderer is what keeps this cheap: a resolved formula returns
+ * immediately, so the retry loop is only active during the very first render of a formula — and a
+ * formula that scrolls back into view is a cache hit, never a new WebView pass.
+ */
+@Composable
+private fun rememberMathLayout(request: MathRequest): MathLayout {
+    val injected = LocalMathRenderer.current
+    val context = LocalContext.current
+    val renderer = remember(injected, context) { injected ?: MathRenderers.shared(context) }
+    var attempt by remember(request) { mutableIntStateOf(0) }
+    var layout by remember(request) { mutableStateOf(renderer.render(request)) }
+    if (layout.pending && attempt < MaxPendingFrames) {
+        LaunchedEffect(request, attempt) {
+            delay(16)
+            layout = renderer.render(request)
+            attempt++
+        }
+    }
+    // Out of retries: keep the reserved box and draw the raw tex in it.
+    return if (layout.pending && attempt >= MaxPendingFrames) failedLayout(request) else layout
+}
+
+/**
+ * The visible body of a formula: the bitmap when it typeset, the raw tex when it did not.
+ *
+ * The fallback is not an error screen — it is the same formula, readable, in monospace. A reader
+ * can still copy the LaTeX, and the line never collapses to an empty gap.
+ */
+@Composable
+private fun MathContent(layout: MathLayout, style: TextStyle, modifier: Modifier = Modifier) {
+    val bitmap = layout.bitmap
+    if (bitmap != null && !layout.failed) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = layout.request.tex,
+            modifier = modifier,
+            filterQuality = FilterQuality.High,
+        )
+    } else {
+        // The reserved box was measured for one line, so the fallback must stay one line inside it:
+        // wrapping would spill rows past the box and over the prose below, and drawing wide would
+        // run under the neighbouring words. Ellipsis is the honest signal that the fallback is
+        // wider than the box; the full tex is still selectable and copyable.
+        Box(modifier.clipToBounds()) {
+            Text(
+                text = layout.request.tex,
+                style = style.copy(fontFamily = FontFamily.Monospace),
+                softWrap = false,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * The request for a formula drawn at [fontSizePx] device pixels in the current theme.
+ *
+ * Every field of [MathRequest] that can change a pixel is derived here, so the cache key and the
+ * drawing agree by construction: the size is in physical pixels (already including the user's
+ * font scale) and the colour is the one the surrounding text uses.
+ */
+@Composable
+private fun rememberMathRequest(tex: String, display: Boolean, fontSizePx: Float, color: Color): MathRequest {
+    val scheme = MaterialTheme.colorScheme
+    // `surface` is what the transcript is painted on; `dark` only disambiguates the cache.
+    val dark = scheme.surface.luminance() < 0.5f
+    val argb = color.toArgb()
+    return remember(tex, display, fontSizePx, dark, argb) {
+        MathRequest(tex = tex, display = display, fontSizePx = fontSizePx, dark = dark, color = argb)
+    }
+}
+
+private fun Color.luminance(): Float = 0.299f * red + 0.587f * green + 0.114f * blue
+
+/**
+ * One inline formula, sized as a text placeholder.
+ *
+ * The placeholder is what ties a formula to the surrounding line: it occupies real advance width,
+ * and [PlaceholderVerticalAlign.AboveBaseline] sits its bottom on the text baseline — where a
+ * formula is read from. Both dimensions come from the same device pixels the typesetter produced,
+ * so a 2.0 font scale enlarges the formula with the prose instead of clipping it.
+ */
+@Composable
+internal fun InlineMathContent(tex: String, style: TextStyle, density: Density): InlineTextContent {
+    val fontSizePx = with(density) { style.fontSize.toPx() }
+    val request = rememberMathRequest(tex, display = false, fontSizePx = fontSizePx, color = MaterialTheme.colorScheme.onSurface)
+    val layout = rememberMathLayout(request)
+    val width = with(density) { layout.widthPx.toSp() }
+    val height = with(density) { layout.heightPx.toSp() }
+    val widthDp = with(density) { layout.widthPx.toDp() }
+    val heightDp = with(density) { layout.heightPx.toDp() }
+    return InlineTextContent(
+        Placeholder(
+            width = width,
+            height = height,
+            placeholderVerticalAlign = PlaceholderVerticalAlign.AboveBaseline,
+        ),
+    ) {
+        Box(Modifier.testTag(MathInlineTag).size(widthDp, heightDp).clipToBounds()) { MathContent(layout, style) }
+    }
+}
+
+/**
+ * A display formula: its own row, centred, scrolling sideways when it is wider than the column.
+ *
+ * Centring and scrolling have to coexist, so the formula is measured with an unbounded width and
+ * then *placed*: centred while it fits, pinned to the left edge (and dragged) while it does not.
+ * No `horizontalScroll` modifier is used — its clip is a graphics layer and under Robolectric the
+ * semantics bounds then stay at the pre-scroll rectangle; the same trap the table viewport
+ * documents in [MarkdownBody].
+ */
+@Composable
+internal fun MathBlockContent(tex: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val density = LocalDensity.current
+    // Display maths is drawn a little larger than the prose it sits under, the way a typeset
+    // equation is. The ratio is fixed so the cache key stays useful across paragraphs.
+    val fontSizePx = with(density) { style.fontSize.toPx() } * 1.1f
+    val request = rememberMathRequest(tex, display = true, fontSizePx = fontSizePx, color = MaterialTheme.colorScheme.onSurface)
+    val layout = rememberMathLayout(request)
+    BoxWithConstraints(modifier.fillMaxWidth().testTag(MathBlockScrollTag)) {
+        val viewportPx = constraints.maxWidth
+        // The drawn content is exactly the measured box, never the fallback text's own wrap width:
+        // centring and scrolling both work off `layout.widthPx`, so the content has to agree with
+        // it. A formula wider than the column therefore starts at its left edge and scrolls.
+        val contentWidth = with(density) { layout.widthPx.toDp() }
+        val maxScroll = (layout.widthPx - viewportPx).coerceAtLeast(0)
+        var offset by remember(layout.widthPx, viewportPx) { mutableFloatStateOf(0f) }
+        MathViewport(
+            offset = { offset },
+            maxOffset = maxScroll,
+            modifier = Modifier.fillMaxWidth()
+                .draggable(
+                    state = rememberDraggableState { delta ->
+                        offset = (offset - delta).coerceIn(0f, maxScroll.toFloat())
+                    },
+                    orientation = Orientation.Horizontal,
+                )
+                .semantics {
+                    horizontalScrollAxisRange = ScrollAxisRange(
+                        value = { offset },
+                        maxValue = { maxScroll.toFloat() },
+                        reverseScrolling = false,
+                    )
+                },
+        ) {
+            MathContent(layout, style, Modifier.width(contentWidth).testTag(MathBlockTag))
+        }
+    }
+}
+
+/**
+ * The display formula's viewport: measures the formula unbounded and places it centred, or at
+ * `-offset` when it does not fit.
+ *
+ * The viewport keeps its parent's width and the formula's height, so a wide formula never widens
+ * the transcript column and a narrow one still occupies (and is centred in) the full row.
+ */
+@Composable
+private fun MathViewport(
+    offset: () -> Float,
+    maxOffset: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(content = content, modifier = modifier) { measurables, constraints ->
+        val child = measurables.first().measure(
+            constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity, minHeight = 0),
+        )
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else child.width
+        layout(width, child.height) {
+            // Centred while it fits, pinned at x = 0 while it does not: a formula wider than the
+            // column must start at its own first character, not half a screen into it.
+            val x = if (maxOffset <= 0) (width - child.width) / 2 else -offset().roundToInt()
+            child.placeRelative(x, 0)
+        }
+    }
+}
