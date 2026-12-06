@@ -150,6 +150,7 @@ fun LiveSessionScreen(
     val sessions by live.sessions.collectAsState()
     val details by live.details.collectAsState()
     val cachedSnapshots by live.cachedSnapshots.collectAsState()
+    val cacheLoading by live.cacheLoading.collectAsState()
     val cachedSnapshot = cachedSnapshots[sessionKey]
     val historyState = live.history.collectAsState().value[sessionKey]
     val leases by live.leases.collectAsState()
@@ -1397,6 +1398,14 @@ fun LiveSessionScreen(
                 }
             }
             val backend = backendStates[sessionKey.backendId]
+            // A disk snapshot can outlive the reconnect: say so instead of letting a stale
+            // transcript look current. A healthy connection keeps the quiet line below.
+            liveCacheSyncFailureBanner(
+                hasCachedSnapshot = cachedSnapshot != null,
+                error = errors[sessionKey],
+            )?.let {
+                Text(it, Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = PiType.subhead)
+            }
             if (backend?.connected != true || backend.message != null) {
                 Text(backend?.message ?: if (backend?.needsToken == true) "需要重新输入访问令牌" else "连接中断或正在连接；下方可能是缓存内容。",
                     Modifier.padding(horizontal = 12.dp), color = MaterialTheme.colorScheme.error, style = PiType.subhead)
@@ -1430,29 +1439,13 @@ fun LiveSessionScreen(
                 // instead of stretching a 900 dp line of prose across the screen.
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                 val side = if (maxWidth > ProseMaxWidth) (maxWidth - ProseMaxWidth) / 2 else Spacing.md
+                val emptyState = liveTranscriptEmptyState(
+                    hasDetail = detail != null,
+                    cacheLoading = sessionKey in cacheLoading,
+                    visibleRows = visibleCount,
+                )
                 if (visibleCount == 0) {
-                    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = maxHeight), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-                        ) {
-                            if (detail == null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Text(
-                                if (detail == null) "正在同步会话详情…" else "这段会话还没有消息。",
-                                style = PiType.footnote,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (detail == null) Text(
-                                "首次打开需要拉取完整记录，稍等片刻。",
-                                style = PiType.caption,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            ) else Text(
-                                "在下方输入框发一条消息即可开始。",
-                                style = PiType.caption,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    LiveTranscriptEmpty(emptyState ?: LiveTranscriptEmptyState.NoMessages, maxHeight)
                 } else ConversationTimeline(
                     rows = conversationRows,
                     state = listState,

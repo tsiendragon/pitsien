@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,6 +19,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Spacing
 
@@ -82,3 +85,48 @@ internal fun LiveCachePendingPlaceholder(maxHeight: Dp, modifier: Modifier = Mod
         }
     }
 }
+
+internal const val LiveFirstSyncTag = "live-first-sync"
+
+/**
+ * The empty transcript, one branch per wait.
+ *
+ * `CachePending` is a local disk read that usually yields content, so it gets no spinner and no
+ * "first open" claim; `FirstSync` is the network wait that can be slow; `NoMessages` is a session
+ * that really is empty. Kept as one composable so each branch is exercised directly.
+ */
+@Composable
+internal fun LiveTranscriptEmpty(state: LiveTranscriptEmptyState, maxHeight: Dp, modifier: Modifier = Modifier) {
+    if (state == LiveTranscriptEmptyState.CachePending) {
+        LiveCachePendingPlaceholder(maxHeight, modifier)
+        return
+    }
+    val firstSync = state == LiveTranscriptEmptyState.FirstSync
+    Box(
+        modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .heightIn(min = maxHeight)
+            .testTag(if (firstSync) LiveFirstSyncTag else LiveNoMessagesTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
+            if (firstSync) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Text(
+                if (firstSync) "正在同步会话详情…" else "这段会话还没有消息。",
+                style = PiType.footnote,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                if (firstSync) "首次打开需要拉取完整记录，稍等片刻。" else "在下方输入框发一条消息即可开始。",
+                style = PiType.caption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+internal const val LiveNoMessagesTag = "live-no-messages"
