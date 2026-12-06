@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -84,7 +87,9 @@ import kotlinx.serialization.json.jsonObject
  * Visual rules: the transcript is the product, so it gets the reading type scale and
  * the only accent in the screen; chrome (step rows, metadata actions) stays at 11 sp
  * so a long session never turns into one grey block. Presentation still matches the
- * WebUI — one line per tool call, output collapsed, 12-line reply clipping.
+ * WebUI — one line per tool call, output collapsed, 12-line reply clipping. A clipped
+ * reply carries its own "展开全文（N 行）" door into [MessageContentSheet]; the MoreVert
+ * menu keeps the same destination instead of being the only one.
  */
 
 private const val DETAIL_CHARS = 120
@@ -262,6 +267,9 @@ internal fun NativeMessageCard(
     val preview = remember(item.text, expanded) { transcriptPreview(item.text, expanded) }
     val long = preview.long
     val visible = preview.visible
+    // A block that was withheld is named instead of silently vanishing: a table or a fence is
+    // either whole in the preview or not there, and the reader is told which one it is.
+    val omission = remember(preview) { transcriptPreviewOmission(preview.omitted) }
     val user = item.role == "user"
 
     if (user && compactUser) {
@@ -281,8 +289,9 @@ internal fun NativeMessageCard(
                 ) {
                     TimelineImages(item, onLoadImages)
                     if (item.text.isNotBlank()) SelectionContainer {
-                        Text(visible + if (long && !expanded) "…" else "",
-                            style = PiType.userMessage, color = scheme.onPrimaryContainer)
+                        // No trailing "…": the preview ends on a block boundary, and an ellipsis
+                        // after a fence would read as part of the code.
+                        Text(visible, style = PiType.userMessage, color = scheme.onPrimaryContainer)
                     }
                 }
                 if (hasActions) Box {
@@ -359,22 +368,47 @@ internal fun NativeMessageCard(
         val hasThinking = item.thinkingCount > 0
         val hasContent = item.text.isNotBlank() || item.images.isNotEmpty() || item.isError
         var menuOpen by remember(item.id) { mutableStateOf(false) }
+        // Which message has its full-text sheet open, by that message's stable id — never by
+        // position and never keyed on the snapshot. Streaming text grows the open sheet instead
+        // of closing it, and a message that really disappears closes it (§ below).
+        var sheetItemId by remember { mutableStateOf<String?>(null) }
+        val sheetItem = item.takeIf { it.id == sheetItemId }
+        LaunchedEffect(sheetItemId, sheetItem == null) {
+            if (sheetItemId != null && sheetItem == null) sheetItemId = null
+        }
         Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             if (hasContent) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                         TimelineImages(item, onLoadImages)
                         if (item.text.isNotBlank()) MarkdownBody(
-                            visible + if (long && !expanded) "…" else "",
+                            // Clipped on block boundaries: a table or a fence is either whole or
+                            // absent. No trailing "…": the door below is the way to the rest, so
+                            // the ellipsis is neither the only signal nor something to hit.
+                            visible,
                             onOpenPath = onOpenPath,
                             onOpenUrl = onOpenUrl,
                             style = PiType.body.copy(color = if (item.isError) scheme.error else scheme.onSurface),
+                        )
+                        if (omission != null) OmittedBlockNotice(omission) { sheetItemId = item.id }
+                        // Outside the MoreVert menu and beside the clipped body: a long reply
+                        // always says in words how to read all of it.
+                        if (long && !expanded) MessageExpandAction(
+                            lineCount = preview.lineCount,
+                            onClick = { sheetItemId = item.id },
                         )
                         if (item.isError && item.text.isBlank()) Text("出错了", style = PiType.meta, color = scheme.error)
                     }
                     if (long || whole.isNotEmpty()) Box {
                         IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = if (long && !expanded) "回复操作，可展开全文" else "回复操作", tint = scheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                // The label states that this menu is also a door into the full text, so
+                                // TalkBack does not read the same "回复操作" on a clipped reply.
+                                contentDescription = if (long) "回复操作，可展开全文" else "回复操作",
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             if (whole.isNotEmpty()) DropdownMenuItem(text = { Text("复制整条消息") },
@@ -382,9 +416,11 @@ internal fun NativeMessageCard(
                             if (item.text.isNotBlank()) DropdownMenuItem(
                                 text = { Text("复制正文") }, onClick = { menuOpen = false; copy(item.text) },
                             )
+                            // Same destination as the inline door; the menu is no longer the
+                            // only way out of a clipped reply.
                             if (long) DropdownMenuItem(
-                                text = { Text(if (expanded) "收起" else "展开全部（${preview.lineCount} 行）") },
-                                onClick = { menuOpen = false; expanded = !expanded },
+                                text = { Text("查看全文（${preview.lineCount} 行）") },
+                                onClick = { menuOpen = false; sheetItemId = item.id },
                             )
                             if (onQuote != null && item.text.isNotBlank()) DropdownMenuItem(
                                 text = { Text("引用") }, enabled = enabled,
@@ -401,6 +437,15 @@ internal fun NativeMessageCard(
                 Text(thinkingBadge(item.thinkingCount), style = PiType.footnote, color = scheme.onSurfaceVariant)
             }
         }
+        if (sheetItem != null) MessageContentSheet(
+            item = sheetItem,
+            onDismiss = { sheetItemId = null },
+            onOpenPath = onOpenPath,
+            onOpenUrl = onOpenUrl,
+            onQuote = onQuote,
+            onAnnotate = onAnnotate,
+            enabled = enabled,
+        )
         return
     }
 
@@ -413,6 +458,7 @@ internal fun NativeMessageCard(
                 onOpenUrl = onOpenUrl,
                 style = PiType.body.copy(color = if (item.isError) scheme.error else scheme.onSurface),
             )
+            if (omission != null) OmittedBlockNotice(omission) { expanded = true }
             if (long) MetaAction(if (expanded) "收起" else "展开全部（${preview.lineCount} 行）", { expanded = !expanded })
         }
         if (item.isError && item.text.isBlank()) Text("出错了", style = PiType.meta, color = scheme.error)
@@ -424,6 +470,40 @@ internal fun NativeMessageCard(
                 if (onAnnotate != null) MetaAction("批注", { onAnnotate(item) }, enabled)
             }
         }
+    }
+}
+
+/**
+ * "表格较长，展开全文查看" — the stand-in for a table or fence the preview dropped whole.
+ *
+ * A partial grid or an unterminated fence is worse than a sentence: the reader cannot tell a
+ * clipped table from a one-row one. The row is a real 48 dp target in the primary colour, so
+ * it reads as a door, not as disabled text.
+ */
+@Composable
+private fun OmittedBlockNotice(text: String, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.heightIn(min = 48.dp)
+            .clip(Radii.chip)
+            .clickable(onClickLabel = "展开全文", role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = "$text，点按打开完整回复" }
+            .wrapContentHeight(Alignment.CenterVertically),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xxs),
+    ) {
+        Text(
+            text,
+            style = PiType.caption.copy(fontWeight = FontWeight.SemiBold),
+            color = scheme.primary,
+            maxLines = 2,
+        )
+        Icon(
+            Icons.Filled.KeyboardArrowDown,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = scheme.primary,
+        )
     }
 }
 

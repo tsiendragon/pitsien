@@ -18,7 +18,28 @@ sealed interface MdBlock {
     data class Quote(val blocks: List<MdBlock>) : MdBlock
     data class Table(val header: List<String>, val rows: List<List<String>>, val align: List<String>) : MdBlock
     data object Rule : MdBlock
+
+    /**
+     * Display mathematics: the tex between `\[...\]` or `$$...$$`, without the delimiters.
+     *
+     * It is a block of its own — the parser only opens one where the delimiter starts its own
+     * line (see [MarkdownParser.mathBlockAt]) — so it is centred on its own line and never
+     * reflowed into prose. `tex` is kept raw: backslashes, `^`, `_` and `&` inside a formula
+     * are LaTeX, not Markdown.
+     */
+    data class MathBlock(val tex: String) : MdBlock
 }
+
+/**
+ * One top-level block together with the source lines it came from.
+ *
+ * `endLine` is exclusive, so `lines.subList(startLine, endLine)` is the block exactly as the
+ * author wrote it — no trailing blank separator: the source between two blocks is precisely the
+ * gap the parser skipped. The transcript preview uses this to clip at block boundaries: a table
+ * or a fence is never cut in the middle, and a clipped preview can still be re-parsed as the
+ * same blocks. Block equality stays line-free (`parse` drops the spans), so nothing else changes.
+ */
+data class MdBlockSpan(val block: MdBlock, val startLine: Int, val endLine: Int)
 
 sealed interface MdInline {
     data class Text(val value: String) : MdInline
@@ -27,6 +48,12 @@ sealed interface MdInline {
     data class Em(val children: List<MdInline>) : MdInline
     data class Strike(val children: List<MdInline>) : MdInline
     data class Link(val children: List<MdInline>, val href: String) : MdInline
+
+    /**
+     * A formula inside a paragraph. [display] is true only for `$$...$$` and `\[...\]` met in
+     * running text (the block form is [MdBlock.MathBlock]); it selects KaTeX's display style.
+     */
+    data class Math(val tex: String, val display: Boolean = false) : MdInline
 }
 
 object MarkdownParser {
@@ -35,15 +62,32 @@ object MarkdownParser {
     private val LIST_ITEM = Regex("^(\\s*)([-*+]|(\\d{1,9})[.)])\\s+(.*)$")
     private val TABLE_DIVIDER = Regex("^\\s*\\|?\\s*:?-{1,}:?\\s*(\\|\\s*:?-{1,}:?\\s*)*\\|?\\s*$")
 
-    fun parse(markdown: String): List<MdBlock> {
+    /**
+     * Characters a Markdown backslash really escapes.
+     *
+     * The list is the CommonMark punctuation set. Anything else is *not* an escape: `\sum`
+     * stays `\sum`, `\epsilon` stays `\epsilon` and `\[` keeps its backslash, which is what
+     * makes LaTeX survive the inline pass at all. Escaping every next character is what turned
+     * `\[ H = \sum_{i<j} ... \]` into `[ Hepsilon=Jsumi<jj1+epsilonijj... ]` on screen.
+     */
+    private val ESCAPABLE = "\\`*_{}[]()#+-.!|>~$".toSet()
+
+    fun parse(markdown: String): List<MdBlock> = parseSpans(markdown).map { it.block }
+
+    /** The same blocks as [parse], each with the source lines it occupies. */
+    fun parseSpans(markdown: String): List<MdBlockSpan> {
         val lines = markdown.replace("\r\n", "\n").replace('\r', '\n').split('\n')
-        val out = mutableListOf<MdBlock>()
+        val out = mutableListOf<MdBlockSpan>()
         var i = 0
         while (i < lines.size) {
+            val start = i
             val raw = lines[i]
             val trimmed = raw.trim()
-            when {
-                trimmed.isEmpty() -> i++
+            if (trimmed.isEmpty()) {
+                i++
+                continue
+            }
+            val block: MdBlock = when {
                 trimmed.startsWith("```") -> {
                     val language = trimmed.removePrefix("```").trim().takeIf { it.isNotEmpty() }
                     val body = StringBuilder()
@@ -52,39 +96,57 @@ object MarkdownParser {
                         body.append(lines[i]).append('\n')
                         i++
                     }
-                    if (i < lines.size) i++ // closing fence
-                    out += MdBlock.Code(language, body.toString().trimEnd('\n'))
+                    // The closing fence belongs to the block: a kept fence is a closed fence.
+                    if (i < lines.size) i++
+                    MdBlock.Code(language, body.toString().trimEnd('\n'))
                 }
                 HEADING.matches(trimmed) -> {
                     val match = HEADING.matchEntire(trimmed)!!
-                    out += MdBlock.Heading(match.groupValues[1].length, match.groupValues[2].trim())
                     i++
+                    MdBlock.Heading(match.groupValues[1].length, match.groupValues[2].trim())
                 }
-                RULE.matches(trimmed) -> { out += MdBlock.Rule; i++ }
+                RULE.matches(trimmed) -> {
+                    i++
+                    MdBlock.Rule
+                }
+                // Display math owns whole lines: `\[ … \]` and `$$ … $$` may span several of
+                // them, so it is claimed before the paragraph branch below would fold them
+                // into running text.
+                mathBlockAt(lines, i) != null -> {
+                    val (block, end) = mathBlockAt(lines, i)!!
+                    i = end
+                    block
+                }
                 trimmed.startsWith(">") -> {
                     val quoted = mutableListOf<String>()
                     while (i < lines.size && lines[i].trim().startsWith(">")) {
                         quoted += lines[i].trim().removePrefix(">").removePrefix(" ").trimEnd()
                         i++
                     }
-                    out += MdBlock.Quote(parse(quoted.joinToString("\n")))
+                    MdBlock.Quote(parse(quoted.joinToString("\n")))
                 }
                 isTableStart(lines, i) -> {
                     val header = splitRow(lines[i])
-                    val align = splitRow(lines[i + 1]).map {
+                    // Every row is normalized to the header's width: a short row gets empty
+                    // cells, a long one drops the extra cells. The renderer then has one
+                    // rectangular grid and cannot draw a row that is out of step.
+                    val markers = splitRow(lines[i + 1])
+                    val align = List(header.size) { column ->
+                        val marker = markers.getOrNull(column).orEmpty()
                         when {
-                            it.startsWith(":") && it.endsWith(":") -> "center"
-                            it.endsWith(":") -> "end"
+                            marker.startsWith(":") && marker.endsWith(":") -> "center"
+                            marker.endsWith(":") -> "end"
                             else -> "start"
                         }
                     }
                     i += 2
                     val rows = mutableListOf<List<String>>()
                     while (i < lines.size && lines[i].contains('|') && lines[i].isNotBlank()) {
-                        rows += splitRow(lines[i])
+                        val cells = splitRow(lines[i])
+                        rows += List(header.size) { column -> cells.getOrNull(column).orEmpty() }
                         i++
                     }
-                    out += MdBlock.Table(header, rows, align)
+                    MdBlock.Table(header, rows, align)
                 }
                 LIST_ITEM.matches(raw) -> {
                     val ordered = LIST_ITEM.matchEntire(raw)!!.groupValues[2].first().isDigit()
@@ -103,7 +165,7 @@ object MarkdownParser {
                             i++
                         }
                     }
-                    out += MdBlock.Bullets(ordered, start, items)
+                    MdBlock.Bullets(ordered, start, items)
                 }
                 else -> {
                     val paragraph = mutableListOf<String>()
@@ -111,9 +173,10 @@ object MarkdownParser {
                         paragraph += lines[i].trim()
                         i++
                     }
-                    if (paragraph.isNotEmpty()) out += MdBlock.Paragraph(paragraph.joinToString("\n"))
+                    MdBlock.Paragraph(paragraph.joinToString("\n"))
                 }
             }
+            out += MdBlockSpan(block, start, i)
         }
         return out
     }
@@ -124,7 +187,59 @@ object MarkdownParser {
         if (trimmed.startsWith("```") || trimmed.startsWith(">")) return true
         if (HEADING.matches(trimmed) || RULE.matches(trimmed)) return true
         if (LIST_ITEM.matches(line)) return true
+        // A display formula may not be swallowed by the paragraph above it either.
+        if (mathBlockAt(lines, index) != null) return true
         return isTableStart(lines, index)
+    }
+
+    /**
+     * A display formula starting on [start], or null when the line does not open one.
+     *
+     * The rule is deliberately narrow, because the cost of guessing is visible: only a line
+     * whose trimmed text *begins* with `\[` or `$$` may open a block, the closer must be the
+     * last thing on its line, and the tex in between may not be blank. Everything else — an
+     * unmatched opener, a formula sharing a line with prose — falls back to literal text, which
+     * is the conservative reading: a reader sees `\[x\]`, not an empty hole where a paragraph
+     * used to be.
+     *
+     * Returns the block together with the exclusive end line, so `lines.subList(start, end)` is
+     * still exactly the source of this block.
+     */
+    internal fun mathBlockAt(lines: List<String>, start: Int): Pair<MdBlock.MathBlock, Int>? {
+        if (start >= lines.size) return null
+        val head = lines[start].trim()
+        val (open, close) = when {
+            head.startsWith("\\[") -> "\\[" to "\\]"
+            head.startsWith("$$") -> "$$" to "$$"
+            else -> return null
+        }
+        fun finish(tex: String, end: Int): Pair<MdBlock.MathBlock, Int>? =
+            if (tex.isBlank()) null else MdBlock.MathBlock(tex.trim()) to end
+
+        val first = head.removePrefix(open)
+        // Single-line form: `\[ x \]` with nothing after the closer.
+        val sameLine = first.indexOf(close)
+        if (sameLine >= 0) {
+            if (first.substring(sameLine + close.length).isNotBlank()) return null
+            return finish(first.substring(0, sameLine), start + 1)
+        }
+        val body = mutableListOf(first)
+        var i = start + 1
+        while (i < lines.size) {
+            val line = lines[i]
+            val at = line.indexOf(close)
+            if (at >= 0) {
+                // Trailing prose after the closer means this was not a display formula after
+                // all: leaving it unclaimed lets the inline pass render it as text.
+                if (line.substring(at + close.length).isNotBlank()) return null
+                body += line.substring(0, at)
+                return finish(body.joinToString("\n"), i + 1)
+            }
+            body += line
+            i++
+        }
+        // Unclosed: literal text wins over swallowing the rest of the message.
+        return null
     }
 
     private fun isTableStart(lines: List<String>, index: Int): Boolean {
@@ -134,7 +249,60 @@ object MarkdownParser {
         return head.contains('|') && divider.contains('-') && divider.contains('|') && TABLE_DIVIDER.matches(divider)
     }
 
-    private fun splitRow(line: String): List<String> = line.trim().trim('|').split('|').map { it.trim() }
+    /**
+     * One table row split into raw cell text.
+     *
+     * A `|` is only a separator when it is outside a code span and not escaped: cells like
+     * `` `a|b` `` (an inline command) and `--flag\|other` stay in one piece instead of being
+     * torn into two columns and shifting the whole row.
+     *
+     * The border pipes are borders, not columns: the leading row of `|| a | b ||` is the same
+     * two columns as `| a | b |`, and `|` on its own is one empty cell. The trimming happens
+     * after the scan, on the cell list: an empty cell between two pipes stays (it is a real
+     * empty column), only the holes opened by the closing border are dropped.
+     */
+    internal fun splitRow(line: String): List<String> {
+        val row = line.trim()
+        val cells = mutableListOf<String>()
+        val cell = StringBuilder()
+        var i = 0
+        var codeFence = 0
+        while (i < row.length) {
+            val ch = row[i]
+            when {
+                ch == '\\' && i + 1 < row.length && row[i + 1] == '|' -> {
+                    cell.append('|')
+                    i += 2
+                }
+                ch == '`' -> {
+                    val run = row.substring(i).takeWhile { it == '`' }.length
+                    if (codeFence == 0) codeFence = run else if (codeFence == run) codeFence = 0
+                    repeat(run) { cell.append('`') }
+                    i += run
+                }
+                ch == '|' && codeFence == 0 -> {
+                    cells += cell.toString().trim()
+                    cell.setLength(0)
+                    i++
+                }
+                else -> {
+                    cell.append(ch)
+                    i++
+                }
+            }
+        }
+        cells += cell.toString().trim()
+        // Border pipes are borders, not columns. A *run* of them is still one border per side
+        // (`|| a | b ||` is the same two columns as `| a | b |`), so as many leading/trailing
+        // empty cells as there were consecutive pipes are dropped — but no more: in `| | b |`
+        // the first cell really is an empty column, because the pipes are not adjacent.
+        // A row that is nothing but pipes collapses to a single empty cell instead of nothing.
+        val leadingPipes = row.takeWhile { it == '|' }.length
+        val trailingPipes = row.takeLastWhile { it == '|' }.length
+        repeat(leadingPipes) { if (cells.size > 1 && cells.first().isEmpty()) cells.removeAt(0) }
+        repeat(trailingPipes) { if (cells.size > 1 && cells.last().isEmpty()) cells.removeAt(cells.lastIndex) }
+        return cells
+    }
 
     /**
      * Inline parsing with the small superset the answers use. Backticks win over
@@ -149,7 +317,48 @@ object MarkdownParser {
         }
         while (i < text.length) {
             val ch = text[i]
-            if (ch == '\\' && i + 1 < text.length) { plain.append(text[i + 1]); i += 2; continue }
+            if (ch == '\\' && i + 1 < text.length) {
+                val next = text[i + 1]
+                // `\( … \)` and `\[ … \]` are formulas, not escapes: they are checked before
+                // the escape rule, because `[` on its own *is* escapable.
+                if (next == '(' || next == '[') {
+                    val close = if (next == '(') "\\)" else "\\]"
+                    val end = text.indexOf(close, i + 2)
+                    val tex = if (end > i + 2) text.substring(i + 2, end) else ""
+                    // Inline math never spans a line; a display formula in running text may.
+                    val spansLine = tex.contains('\n')
+                    if (end > i + 2 && tex.isNotBlank() && (next == '[' || !spansLine)) {
+                        flush()
+                        out += MdInline.Math(tex.trim(), display = next == '[')
+                        i = end + close.length
+                        continue
+                    }
+                    // Unpaired: both characters stay visible instead of eating the paragraph.
+                    plain.append('\\').append(next)
+                    i += 2
+                    continue
+                }
+                if (next in ESCAPABLE) { plain.append(next); i += 2; continue }
+                // Not an escape: keep the backslash and let the next character be read normally,
+                // so `\sum` stays `\sum` and `\frac{1}{2}` keeps its braces as LaTeX braces.
+                plain.append('\\')
+                i++
+                continue
+            }
+            if (ch == '$') {
+                val dollars = if (text.startsWith("$$", i)) "$$" else "$"
+                val end = mathDollarClose(text, i + dollars.length, dollars)
+                if (end > 0) {
+                    flush()
+                    out += MdInline.Math(text.substring(i + dollars.length, end).trim(), display = dollars == "$$")
+                    i = end + dollars.length
+                    continue
+                }
+                // `\$` is a literal dollar; an unmatched `$` is just a dollar sign.
+                plain.append(dollars)
+                i += dollars.length
+                continue
+            }
             if (ch == '`') {
                 val close = text.indexOf('`', i + 1)
                 if (close > i + 1) { flush(); out += MdInline.Code(text.substring(i + 1, close)); i = close + 1; continue }
@@ -184,5 +393,47 @@ object MarkdownParser {
         }
         flush()
         return out
+    }
+
+    /**
+     * Index of the closing `$`/`$$` for a formula opened just before [from], or -1.
+     *
+     * The guards are what keep prices out of the maths: an opener may not be followed by space
+     * or a digit, a closer may not be preceded by space nor followed by a digit, and inline
+     * (`$`) formulas may not cross a line. `价格 $5 和 $6` therefore stays prose on both sides
+     * instead of turning “5 和 ” into a formula.
+     */
+    private fun mathDollarClose(text: String, from: Int, delimiter: String): Int {
+        if (delimiter == "$$") {
+            var at = text.indexOf("$$", from)
+            while (at >= 0) {
+                val tex = text.substring(from, at)
+                if (tex.isNotBlank() && !tex.contains('\n')) return at
+                at = text.indexOf("$$", at + 2)
+            }
+            return -1
+        }
+        val first = text.getOrNull(from) ?: return -1
+        if (first.isWhitespace() || first.isDigit()) return -1
+        var j = from
+        while (j < text.length) {
+            val ch = text[j]
+            when {
+                ch == '\n' -> return -1
+                ch == '\\' -> j += 2
+                // A code span is inline code, not maths: `$a`b$` is prose.
+                ch == '`' -> return -1
+                ch == '$' -> {
+                    val before = text[j - 1]
+                    val after = text.getOrNull(j + 1)
+                    if (before.isWhitespace()) return -1
+                    // `$5 和 $6`: a closer followed by a digit is the next price, not a closer.
+                    if (after != null && after.isDigit()) return -1
+                    return j
+                }
+                else -> j++
+            }
+        }
+        return -1
     }
 }

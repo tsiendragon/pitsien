@@ -312,6 +312,72 @@ internal data class LiveWorkflowRecord(
 }
 
 /**
+ * One `subagent-workbench-completion` record from the transcript.
+ *
+ * The extension publishes result *metadata* only (`workId / kind / status` and, when it has
+ * them, `sessionId / runId`); the summary line it also sends is not part of the persisted
+ * record. A body is therefore kept only when the record really carries one, so a reader is
+ * told "接口未提供输出正文" instead of being shown an invented result.
+ */
+internal data class LiveWorkCompletion(
+    val workId: String,
+    val kind: String? = null,
+    val status: String,
+    val sessionId: String? = null,
+    val runId: String? = null,
+    val output: String? = null,
+)
+
+/** Real result-body fields a completion record may carry; anything else is metadata. */
+private val LIVE_COMPLETION_BODY_KEYS = listOf("output", "result", "error")
+
+/** The custom message type the Workbench uses for one finished job. */
+private const val LIVE_COMPLETION_CUSTOM_TYPE = "subagent-workbench-completion"
+
+/** Statuses that mean the job is over, so a completion row may name them. */
+private val LIVE_WORK_SETTLED_STATUSES = LIVE_WORK_COMPLETED_STATUSES + setOf(
+    "failed", "failure", "error", "cancelled", "canceled", "interrupted",
+)
+
+/**
+ * The object that really carries a completion's fields.
+ *
+ * The live projector nests a `custom_message` under `data` (`data.customType/details/content`),
+ * an older entry shape kept them top-level; both are read, and nothing is invented for a
+ * differently typed record.
+ */
+private fun completionPayload(entry: JsonObject): JsonObject? {
+    val data = entry["data"] as? JsonObject
+    val nestedType = data?.str("customType")
+    return when {
+        nestedType == LIVE_COMPLETION_CUSTOM_TYPE -> data
+        nestedType != null -> null
+        entry.str("customType") == LIVE_COMPLETION_CUSTOM_TYPE -> entry
+        else -> null
+    }
+}
+
+/** A `content` field as text: a projected body is a string, content parts are read too. */
+private fun completionBodyText(value: JsonElement?): String? {
+    val text = when (value) {
+        is JsonPrimitive -> value.takeIf { it.isString }?.content
+        is JsonObject -> value.str("text")
+        is JsonArray -> value.mapNotNull { part ->
+            when (part) {
+                is JsonObject -> part.str("text")
+                is JsonPrimitive -> part.takeIf { it.isString }?.content
+                else -> null
+            }
+        }.joinToString("\n").takeIf { it.isNotBlank() }
+        else -> null
+    }
+    return text?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+/** Only the newest few completions are worth a row; the transcript keeps the rest. */
+internal const val LIVE_COMPLETION_LIMIT = 5
+
+/**
  * Read-only snapshot of the Workbench's top-level subagents and workflows.
  * Workflow child conversations stay out of the subagent counts to avoid showing
  * one workflow task twice; the workflow's stage/task progress covers them.
@@ -328,12 +394,17 @@ internal data class LiveSubagentWorkflow(
     val workflowsActive: Int = 0,
     val workflowsFailed: Int = 0,
     val workflowsPaused: Int = 0,
+    /** Completed jobs the transcript still carries; metadata only unless a body exists. */
+    val completions: List<LiveWorkCompletion> = emptyList(),
 ) {
     val isExecuting: Boolean get() = agentsRunning > 0 || workflowsActive > 0
     val hasAttention: Boolean get() = agentsAttention > 0 || workflowsFailed > 0 || workflowsPaused > 0
     val isWorking: Boolean get() = isExecuting || hasAttention
     val activeCount: Int get() = agentsRunning + workflowsActive
-    val hasRecords: Boolean get() = agents.isNotEmpty() || workflows.isNotEmpty()
+
+    /** Blocked, failed or paused work that needs a human before it moves again. */
+    val pendingCount: Int get() = agentsAttention + workflowsFailed + workflowsPaused
+    val hasRecords: Boolean get() = agents.isNotEmpty() || workflows.isNotEmpty() || completions.isNotEmpty()
 
     /** Only active/attention work belongs in the status bar. */
     val summaryParts: List<LiveWorkStatusPart>
@@ -346,6 +417,10 @@ internal data class LiveSubagentWorkflow(
         }
 
     val summaryLabel: String? get() = summaryParts.takeIf { it.isNotEmpty() }?.joinToString(" · ") { it.text }
+
+    /** A completion row is named by the work it finished when that record is still present. */
+    fun labelFor(workId: String): String? = agents.firstOrNull { it.id == workId }?.label
+        ?: workflows.firstOrNull { it.id == workId }?.label
 }
 
 internal fun liveWorkStatusLabel(status: String): String = when (status) {
@@ -432,12 +507,18 @@ internal fun decodeSubagentWorkflow(snapshot: JsonObject): LiveSubagentWorkflow?
     )
 }
 
-private fun fallbackSubagentWorkflow(detail: LiveDetail?): LiveSubagentWorkflow? {
+private fun fallbackSubagentWorkflow(
+    detail: LiveDetail?,
+    completions: List<LiveWorkCompletion> = emptyList(),
+): LiveSubagentWorkflow? {
     val entries = detail?.entries ?: return null
     val callLabels = toolCallLabels(entries)
     val agents = linkedMapOf<String, LiveSubagentRecord>()
     val workflows = linkedMapOf<String, LiveWorkflowRecord>()
     val workflowByWorkId = mutableMapOf<String, String>()
+    // Settled jobs the tool result itself reported; the transcript's own completion records
+    // (which may carry a body) are merged over these below.
+    val settled = linkedMapOf<String, LiveWorkCompletion>()
 
     fun agent(id: String, label: String?, status: String?, workflowId: String? = null) {
         val previous = agents[id]
@@ -491,8 +572,9 @@ private fun fallbackSubagentWorkflow(detail: LiveDetail?): LiveSubagentWorkflow?
     entries.forEach { raw ->
         val entry = raw as? JsonObject ?: return@forEach
         if (entry.str("type") == "custom_message") {
-            if (entry.str("customType") == "subagent-workbench-completion") {
-                val details = entry["details"] as? JsonObject
+            val payload = completionPayload(entry)
+            if (payload != null) {
+                val details = payload["details"] as? JsonObject
                 val id = details?.str("workId")?.trim()?.takeIf { it.isNotEmpty() }
                 if (id != null) job(id, details.str("kind"), null, details.str("status"))
             }
@@ -524,7 +606,21 @@ private fun fallbackSubagentWorkflow(detail: LiveDetail?): LiveSubagentWorkflow?
                     for (rawItem in items) {
                         val item = rawItem as? JsonObject ?: continue
                         val id = item.str("workId")?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                        val status = item.str("status")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
                         job(id, item.str("kind"), textLabels[id], item.str("status"))
+                        if (status != null && status in LIVE_WORK_SETTLED_STATUSES) {
+                            // A real settled record: name the status it reported, never a body
+                            // the tool result does not carry.
+                            settled.remove(id)
+                            settled[id] = LiveWorkCompletion(
+                                workId = id,
+                                kind = item.str("kind")?.trim()?.takeIf { it.isNotEmpty() },
+                                status = status,
+                            )
+                        } else {
+                            // Picked up again, so an older completion no longer describes it.
+                            settled.remove(id)
+                        }
                     }
                 }
             }
@@ -539,9 +635,14 @@ private fun fallbackSubagentWorkflow(detail: LiveDetail?): LiveSubagentWorkflow?
         }
     }
 
+    completions.forEach { completion ->
+        settled.remove(completion.workId)
+        settled[completion.workId] = completion
+    }
     val agentList = agents.values.toList()
     val workflowList = workflows.values.toList()
-    if (agentList.isEmpty() && workflowList.isEmpty()) return null
+    val completedList = settled.values.toList().takeLast(LIVE_COMPLETION_LIMIT)
+    if (agentList.isEmpty() && workflowList.isEmpty() && completedList.isEmpty()) return null
     return LiveSubagentWorkflow(
         agents = agentList,
         workflows = workflowList,
@@ -552,16 +653,54 @@ private fun fallbackSubagentWorkflow(detail: LiveDetail?): LiveSubagentWorkflow?
         workflowsActive = workflowList.count { it.isActive },
         workflowsFailed = workflowList.count { it.hasFailed },
         workflowsPaused = workflowList.count { it.isPaused },
+        completions = completedList,
     )
 }
 
+/**
+ * Completion records from the transcript, newest last, one per job.
+ *
+ * These are durable session facts rather than live state, so they survive a feature refresh;
+ * they are still attached only when a work snapshot exists, because an explicit clear is
+ * authoritative and must not be revived by older history.
+ */
+private fun workCompletions(detail: LiveDetail?): List<LiveWorkCompletion> {
+    val ordered = LinkedHashMap<String, LiveWorkCompletion>()
+    detail?.entries?.forEach { raw ->
+        val entry = raw as? JsonObject ?: return@forEach
+        if (entry.str("type") != "custom_message") return@forEach
+        val payload = completionPayload(entry) ?: return@forEach
+        val details = payload["details"] as? JsonObject
+        val workId = details?.str("workId")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+        // The projection puts the real body in `content`; a body is kept only when present.
+        val output = completionBodyText(payload["content"])
+            ?: details?.let { values ->
+                LIVE_COMPLETION_BODY_KEYS.firstNotNullOfOrNull { key ->
+                    values.str(key)?.trim()?.takeIf { it.isNotEmpty() }
+                }
+            }
+        // The latest record for the same job wins, and re-inserting keeps recency order.
+        ordered.remove(workId)
+        ordered[workId] = LiveWorkCompletion(
+            workId = workId,
+            kind = details.str("kind")?.trim()?.takeIf { it.isNotEmpty() },
+            status = details.str("status")?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown",
+            sessionId = details.str("sessionId")?.trim()?.takeIf { it.isNotEmpty() },
+            runId = details.str("runId")?.trim()?.takeIf { it.isNotEmpty() },
+            output = output,
+        )
+    }
+    return ordered.values.toList().takeLast(LIVE_COMPLETION_LIMIT)
+}
+
 internal fun subagentWorkflow(detail: LiveDetail?): LiveSubagentWorkflow? {
+    val completions = workCompletions(detail)
     val entry = featureSnapshotEntry(detail, "subagent-workflow")
     if (entry != null) {
         // A published snapshot (including an explicit clear) is authoritative;
         // transcript fallback is only for sessions that never had the feature.
         val snapshot = entry["snapshot"] as? JsonObject ?: return null
-        return decodeSubagentWorkflow(snapshot)
+        return decodeSubagentWorkflow(snapshot)?.copy(completions = completions)
     }
-    return fallbackSubagentWorkflow(detail)
+    return fallbackSubagentWorkflow(detail, completions)
 }

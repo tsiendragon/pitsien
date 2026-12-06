@@ -22,13 +22,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.ui.common.CopyTextAction
+import com.sam.pidash.ui.common.FailureGlyph
+import com.sam.pidash.ui.common.MetaAction
 import com.sam.pidash.ui.theme.Hairline
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Radii
@@ -42,6 +46,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 
 private const val DETAIL_DISPLAY_LIMIT = 65_536
+
+/** Tag on the section that holds the step's real file/URL links, so tests can find it. */
+internal const val StepDetailLinksTag = "step-detail-links"
 
 private fun detailText(value: String): String =
     if (value.length > DETAIL_DISPLAY_LIMIT) {
@@ -77,6 +84,13 @@ private fun toolStatusText(item: LiveTimelineItem): String? = when {
 internal fun StepDetailDialog(
     item: LiveTimelineItem,
     onDismiss: () -> Unit,
+    /**
+     * Opens a file named by this step through the screen's existing preview (it resolves relative
+     * paths against the session cwd and decides what may be read). Null hides the file buttons.
+     */
+    onOpenPath: ((String) -> Unit)? = null,
+    /** Same for `http(s)` links, through the app's existing browser launcher. */
+    onOpenUrl: ((String) -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val parsed = toolArgsObject(item)
@@ -94,13 +108,23 @@ internal fun StepDetailDialog(
                 "$key=${(value as? JsonPrimitive)?.contentOrNull ?: value}"
             }
     } else null
+    // Only targets this step really names; the log itself stays plain text, never Markdown.
+    val links = remember(item) { stepDetailLinks(item) }
+    val fileLinks = links.filterNot { it.url }
+    val urlLinks = links.filter { it.url }
 
     DetailShell(
         title = "步骤详情",
         subtitle = listOfNotNull(name, status).joinToString(" · "),
         onDismiss = onDismiss,
     ) {
-        if (status != null) {
+        if (status != null) Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            // Same red cross as the step list and the tool-run summary: one step never reads as
+            // a failure in the list and as plain red text in its own detail.
+            if (item.isError || item.status == "error") FailureGlyph(size = 12.dp)
             Text(
                 "执行状态：$status",
                 style = PiType.footnote,
@@ -114,6 +138,20 @@ internal fun StepDetailDialog(
             DetailSection("参数", rawArgs)
         }
         if (otherArgs != null) DetailSection("其他参数", otherArgs)
+        // One entry per real target: the file the tool was pointed at, and any absolute path or web
+        // link its arguments/output literally contain. Both reuse the screen's existing openers.
+        if (fileLinks.isNotEmpty() && onOpenPath != null) StepDetailLinks(
+            title = "打开文件预览",
+            links = fileLinks,
+            prefix = "打开文件预览：",
+            onOpen = onOpenPath,
+        )
+        if (urlLinks.isNotEmpty() && onOpenUrl != null) StepDetailLinks(
+            title = "打开链接",
+            links = urlLinks,
+            prefix = "打开链接：",
+            onOpen = onOpenUrl,
+        )
         if (output.isNotBlank()) DetailSection("输出", output)
         if (command == null && rawArgs.isBlank() && output.isBlank()) {
             Text("没有可显示的命令或输出。", style = PiType.footnote, color = scheme.onSurfaceVariant)
@@ -125,6 +163,39 @@ internal fun StepDetailDialog(
             if (command != null && !item.toolArgsOmitted) CopyTextAction(command, "复制命令")
             if (rawArgs.isNotBlank() && !item.toolArgsOmitted) CopyTextAction(rawArgs, "复制参数")
             if (output.isNotBlank() && !item.toolOutputOmitted) CopyTextAction(output, "复制输出")
+        }
+    }
+}
+
+/**
+ * The decided doors of one step: one [MetaAction] per target. A file target goes to the screen's
+ * preview (which owns path resolution and authorisation), a web link to the app's existing
+ * browser launcher. Nothing here invents a file, a URL or a network call.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StepDetailLinks(
+    title: String,
+    links: List<StepDetailLink>,
+    prefix: String,
+    onOpen: (String) -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().testTag(StepDetailLinksTag),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xxs),
+    ) {
+        Text(title, style = PiType.caption, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            links.forEach { link ->
+                MetaAction(
+                    text = prefix + link.label,
+                    onClick = { onOpen(link.target) },
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
     }
 }

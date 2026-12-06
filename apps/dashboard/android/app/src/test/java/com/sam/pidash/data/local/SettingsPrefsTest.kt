@@ -69,13 +69,28 @@ class SettingsPrefsTest {
 
     @Test fun cacheLimitsDefaultsWhenKeysAreMissing() {
         val prefs = SettingsPrefs(context)
+        // Shipped default: 64 sessions / 128 MiB total / 16 MiB per session.
+        assertEquals(64, prefs.cacheMaxSessions.value)
+        assertEquals(128, prefs.cacheTotalMb.value)
+        assertEquals(16, prefs.cacheSessionMb.value)
+        val limits = prefs.cacheLimits.value
+        assertEquals(64, limits.maxEntries)
+        assertEquals(128L * 1024 * 1024, limits.maxTotalBytes)
+        assertEquals(16 * 1024 * 1024, limits.maxEntryBytes)
+        assertEquals(LiveDetailCacheLimits(), limits)
+    }
+
+    @Test fun aStoredValueBeatsTheNewDefault() {
+        context.getSharedPreferences("pidash.settings", Context.MODE_PRIVATE).edit()
+            .putInt("cache_max_sessions", 512).putInt("cache_total_mb", 512).putInt("cache_session_mb", 64)
+            .commit()
+        val prefs = SettingsPrefs(context)
         assertEquals(512, prefs.cacheMaxSessions.value)
         assertEquals(512, prefs.cacheTotalMb.value)
         assertEquals(64, prefs.cacheSessionMb.value)
-        val limits = prefs.cacheLimits.value
-        assertEquals(512, limits.maxEntries)
-        assertEquals(512L * 1024 * 1024, limits.maxTotalBytes)
-        assertEquals(64 * 1024 * 1024, limits.maxEntryBytes)
+        assertEquals(512, prefs.cacheLimits.value.maxEntries)
+        assertEquals(512L * 1024 * 1024, prefs.cacheLimits.value.maxTotalBytes)
+        assertEquals(64 * 1024 * 1024, prefs.cacheLimits.value.maxEntryBytes)
     }
 
     @Test fun cacheLimitsSettersRoundTrip() {

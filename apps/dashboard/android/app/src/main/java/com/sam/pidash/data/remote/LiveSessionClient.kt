@@ -17,6 +17,9 @@ import java.util.concurrent.TimeUnit
 
 class LiveApiException(val status: Int, val code: String, message: String) : IOException(message)
 
+/** Server-side maximum for one `/entries` page; the same number the WebUI and route enforce. */
+const val LIVE_HISTORY_PAGE_SIZE = 200
+
 /** Root-relative APIs, pinned origin, no redirect/retry and no host-wide control token. */
 class LiveSessionClient(
     val backend: Backend,
@@ -273,6 +276,26 @@ class LiveSessionClient(
         LiveDetail.serializer(),
         get(path(id) + if (compact) "?compact=1" else ""),
     )
+
+    /**
+     * One page of older transcript entries, walking backwards from [before].
+     *
+     * The server retains the whole session but only the newest window is in the snapshot;
+     * this is the same read-only route the WebUI uses, with its existing auth and origin
+     * checks. The server caps the page at 200, so a larger request is rejected locally
+     * instead of being quietly shrunk.
+     */
+    suspend fun entries(id: String, before: Int?, limit: Int = LIVE_HISTORY_PAGE_SIZE): LiveEntryPage = withContext(Dispatchers.IO) {
+        require(limit in 1..LIVE_HISTORY_PAGE_SIZE) { "每次最多加载 $LIVE_HISTORY_PAGE_SIZE 条历史" }
+        require(before == null || before >= 0) { "无效的历史位置" }
+        val query = buildString {
+            append("/entries?limit=").append(limit)
+            if (before != null) append("&before=").append(before)
+        }
+        val result = get(path(id) + query)["result"] as? JsonObject
+            ?: throw IOException("服务器未返回历史条目；可能仍是旧版后端")
+        pidashJson.decodeFromJsonElement(LiveEntryPage.serializer(), result)
+    }
     suspend fun meta(): Map<String, LiveMeta> = pidashJson.decodeFromJsonElement(
         MapSerializer(String.serializer(), LiveMeta.serializer()), get("/api/live-session-meta")["meta"] ?: buildJsonObject {})
     suspend fun candidates(): List<LiveRepoCandidate> = pidashJson.decodeFromJsonElement(

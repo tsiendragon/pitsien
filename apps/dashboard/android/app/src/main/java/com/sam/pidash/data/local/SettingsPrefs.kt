@@ -192,9 +192,10 @@ class SettingsPrefs(context: Context) {
         const val KEY_CACHE_MAX_SESSIONS = "cache_max_sessions"
         const val KEY_CACHE_TOTAL_MB = "cache_total_mb"
         const val KEY_CACHE_SESSION_MB = "cache_session_mb"
-        const val DEFAULT_CACHE_MAX_SESSIONS = 512
-        const val DEFAULT_CACHE_TOTAL_MB = 512
-        const val DEFAULT_CACHE_SESSION_MB = 64
+        // Stored user values always win; these defaults only apply to a fresh install.
+        const val DEFAULT_CACHE_MAX_SESSIONS = LiveDetailCacheLimits.DEFAULT_MAX_ENTRIES
+        const val DEFAULT_CACHE_TOTAL_MB = (LiveDetailCacheLimits.DEFAULT_MAX_TOTAL_BYTES / (1024 * 1024)).toInt()
+        const val DEFAULT_CACHE_SESSION_MB = (LiveDetailCacheLimits.DEFAULT_MAX_ENTRY_BYTES / (1024 * 1024)).toInt()
         const val KEY_VOICE_POLISH = "voice_polish"
         const val KEY_VOICE_POLISH_CONTEXT = "voice_polish_context"
         const val KEY_VOICE_ASR_CONTEXT = "voice_asr_context"

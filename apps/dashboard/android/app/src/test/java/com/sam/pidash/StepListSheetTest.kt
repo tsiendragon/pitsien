@@ -29,6 +29,8 @@ import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.ui.live.NativeActivityCard
 import com.sam.pidash.ui.live.StepListSheet
 import com.sam.pidash.ui.live.StepListTag
+import com.sam.pidash.ui.common.FailureGlyphTag
+import com.sam.pidash.ui.common.SuccessGlyphTag
 import com.sam.pidash.ui.theme.PiDashTheme
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -200,6 +202,10 @@ class StepListSheetTest {
         assertRowStatus(2, "进行中")
         assertRowStatus(3, "失败")
         assertRowStatus(4, "状态未确认")
+        // Four real states, four different marks: one failure cross, one breathing running dot,
+        // one quiet unknown dot and one settled success check — the check is on `s1` only.
+        compose.onAllNodesWithTag(FailureGlyphTag, useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithTag(SuccessGlyphTag, useUnmergedTree = true).assertCountEquals(1)
 
         // Nothing the protocol cannot source may appear: no per-step duration, exit code,
         // re-run action or sub-agent message body.

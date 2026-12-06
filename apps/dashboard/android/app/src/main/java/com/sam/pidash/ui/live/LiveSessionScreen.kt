@@ -12,9 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.horizontalScroll
@@ -44,7 +42,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.sam.pidash.ui.common.SegmentedTabs
 import com.sam.pidash.ui.common.rememberCopyText
 import com.sam.pidash.ui.common.PulsingDot
 import com.sam.pidash.ui.common.rememberAttachmentBitmap
@@ -93,13 +90,13 @@ import com.sam.pidash.domain.model.humanUsd
 import com.sam.pidash.domain.model.shiftMonth
 import com.sam.pidash.domain.model.topModels
 import com.sam.pidash.domain.model.topSessions
-import com.sam.pidash.domain.model.ActivityDetailRow
 import com.sam.pidash.domain.model.groupActivityDetail
 import com.sam.pidash.domain.model.sessionTreeLabel
 import com.sam.pidash.domain.model.sessionTreeRows
 import com.sam.pidash.domain.model.normalizeQuote
 import com.sam.pidash.domain.model.selectionLabel
 import com.sam.pidash.data.repo.PiDashRepository
+import com.sam.pidash.data.repo.LiveHistoryState
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.operationLabel
 import com.sam.pidash.domain.model.runningOperationStatus
@@ -119,6 +116,7 @@ private data class LiveScrollObservation(
     val scrolling: Boolean,
     val automatic: Boolean,
     val count: Int,
+    val firstKey: Any?,
     val lastIndex: Int?,
     val lastEnd: Int,
     val viewportEnd: Int,
@@ -130,6 +128,7 @@ private sealed interface LivePreviewState {
     data class Text(override val path: String, val content: String) : LivePreviewState
     data class Pdf(override val path: String, val bytes: ByteArray) : LivePreviewState
 }
+
 
 private val liveQuickPrompts = listOf(
     "交接存档" to "帮我把目前的进展更新到交接文档中，写一份 session-handoff 摘要",
@@ -152,6 +151,7 @@ fun LiveSessionScreen(
     val details by live.details.collectAsState()
     val cachedSnapshots by live.cachedSnapshots.collectAsState()
     val cachedSnapshot = cachedSnapshots[sessionKey]
+    val historyState = live.history.collectAsState().value[sessionKey]
     val leases by live.leases.collectAsState()
     val errors by live.errors.collectAsState()
     val backendStates by live.backendStates.collectAsState()
@@ -191,7 +191,7 @@ fun LiveSessionScreen(
     var showProofJobs by remember(sessionKey) { mutableStateOf(false) }
     var showSubagentWorkflow by remember(sessionKey) { mutableStateOf(false) }
     var backgroundSelected by remember(sessionKey) { mutableStateOf<String?>(null) }
-    // Read-only file preview: text (Markdown/plain) or rendered PDF pages.
+    // Read-only file preview: text (HTML/Markdown/plain) or rendered PDF pages.
     var preview by remember(sessionKey) { mutableStateOf<LivePreviewState?>(null) }
     var previewError by remember(sessionKey) { mutableStateOf<String?>(null) }
     var previewRequest by remember(sessionKey) { mutableIntStateOf(0) }
@@ -313,7 +313,7 @@ fun LiveSessionScreen(
         }
     }
     // Phone files are not on the agent's machine, so text is inlined and PDFs become
-    // image parts — both shapes the Live protocol already accepts. Word and Excel are uploaded
+    // image parts — both shapes the Live protocol already accepts. Word is uploaded
     // whole to the host, then the prompt carries the returned path.
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
@@ -444,14 +444,13 @@ fun LiveSessionScreen(
     val operationText = remember(currentOperation, operationDetail) {
         currentOperation?.let { operationLabel(it, operationDetail) }
     }
-    // Default is the activity view: a phone reads replies, not the whole transcript.
-    var viewMode by rememberSaveable(sessionKey.backendId, sessionKey.slotKey) { mutableStateOf("activity") }
-    // Each session and view starts at its own latest item, not a restored list offset.
-    val listState = remember(sessionKey, viewMode) { LazyListState() }
-    val scrollPolicy = remember(sessionKey, viewMode) { LiveScrollPolicy() }
-    var automaticScroll by remember(sessionKey, viewMode) { mutableStateOf(false) }
+    // One conversation, no view switch: the timeline is the page (see
+    // docs/conversation-unified-view-plan.md). Each session starts at its own latest item, not
+    // a restored list offset.
+    val listState = remember(sessionKey) { LazyListState() }
+    val scrollPolicy = remember(sessionKey) { LiveScrollPolicy() }
+    var automaticScroll by remember(sessionKey) { mutableStateOf(false) }
     val nearLatestThreshold = with(LocalDensity.current) { 96.dp.roundToPx() }
-    var openActivityId by remember(sessionKey) { mutableStateOf<String?>(null) }
     val background = remember(detail) { backgroundSnapshot(detail) }
     val schedules = remember(detail) { scheduleSummary(detail) }
     val proofJobList = remember(detail) { proofJobs(detail) }
@@ -465,16 +464,20 @@ fun LiveSessionScreen(
         proofJobs = proofJobList,
         subagentWorkflow = subagentWorkList,
     )
+    // The conversation line and the sheet read the same projection, reduced by the same "is this
+    // snapshot live" rule as the status bar: a cached or reconnecting session keeps its records
+    // but must not present them as current.
+    val visibleWork = workState.subagentWorkflow
+    val workStale = visibleWork != null && !workState.isLive
     val goalState = remember(goal) { goalSummary(goal) }
     val sessionPath = remember(summary?.canonicalCwd, summary?.cwd) {
         summary?.canonicalCwd?.takeIf { it.isNotBlank() } ?: summary?.cwd.orEmpty()
     }
     val copyText = rememberCopyText()
-    // The default activity view is one continuous conversation in projection order: user
-    // bubbles, card-less replies and one grey summary line per run of tool calls.
+    // The one conversation, in projection order: user bubbles, card-less replies and one grey
+    // summary line per run of tool calls.
     val conversationRows = remember(timeline) { groupConversation(timeline) }
-    // The complete view and the detail page share one grouping: consecutive thinking and
-    // tool calls fold into a single trace block instead of alternating cards and bare rows.
+    // The same grouping the detail page uses, kept only for the breadcrumb row count.
     val rows = remember(timeline) { groupActivityDetail(timeline) }
     val backendState = backendStates[sessionKey.backendId]
     val connectionState = when {
@@ -506,20 +509,35 @@ fun LiveSessionScreen(
         }
         if (!recorded) notice = "无法保存诊断记录（存储空间不足或不可写）"
     }
-    // Expansion lives above the list so scrolling a folded trace off screen does not forget it.
-    val traceExpansion = remember(sessionKey) { mutableStateMapOf<String, Boolean>() }
-    val showingActivities = viewMode == "activity" && activities.isNotEmpty()
-    // The activity view now reads the timeline, so its item count follows the conversation rows;
-    // it only falls back to the timeline list when the projection has no turns at all.
-    val visibleCount = when {
-        viewMode == "activity" && conversationRows.isNotEmpty() -> conversationRows.size
-        showingActivities -> activities.size
-        else -> rows.size
-    }
-    val visibleTail: Any? = when {
-        viewMode == "activity" && conversationRows.isNotEmpty() -> conversationRows.lastOrNull()
-        showingActivities -> activities.lastOrNull()
-        else -> rows.lastOrNull()
+    // Expansion used to live above the list for the "完整" view; the conversation's tool runs
+    // now open their own step sheet, so the reader's expansion state is gone with it.
+    // The real end of the conversation, appended as one list item: the agent's own current
+    // operation (only when no running tool summary already says it) and the background card.
+    val runningStepRows = conversationRows.count { it is ConversationRow.Tools && it.running > 0 }
+    val backgroundTail = remember(background) { backgroundSummary(background) }
+    val backgroundStale = backgroundTail != null && !workState.isLive
+    // The subagent line is rendered by ConversationTimeline itself (`work`/`workStale`), the one
+    // door for that snapshot; the tail must not repeat it.
+    val conversationTail = ConversationTail(
+        statusLine = conversationStatusLine(operationText, runningStepRows),
+        background = backgroundTail,
+        backgroundStale = backgroundStale,
+        proofJobs = workState.proofJobsLabel,
+    )
+    // One row per conversation row plus the top history item plus the single tail item — the
+    // same rule the timeline lays out, so the empty state and the scroll follower agree with the
+    // list.
+    val historyHeader = conversationHistoryHeader(
+        state = historyState,
+        offline = cachedSnapshot != null,
+        retained = detail?.entriesTruncated == true,
+    )
+    val visibleCount = conversationItemCount(conversationRows, visibleWork, conversationTail, historyHeader)
+    val visibleTail: Any? = if (conversationTail.isEmpty) {
+        conversationRows.lastOrNull()
+    } else conversationTail
+    fun loadOlder() {
+        if (historyHeader.canLoad) scope.launch { live.loadOlder(sessionKey) }
     }
 
     // Opening/subscribing is strictly read-only. Repository owns foreground handling
@@ -534,17 +552,24 @@ fun LiveSessionScreen(
     LaunchedEffect(listState, scrollPolicy, nearLatestThreshold) {
         snapshotFlow {
             val layout = listState.layoutInfo
+            val first = layout.visibleItemsInfo.firstOrNull()
             val last = layout.visibleItemsInfo.lastOrNull()
             LiveScrollObservation(
                 listState.isScrollInProgress, automaticScroll, layout.totalItemsCount,
+                first?.key,
                 last?.index, (last?.offset ?: 0) + (last?.size ?: 0), layout.viewportEndOffset,
             )
         }.collect { observation ->
             if (observation.scrolling && !observation.automatic && observation.count > 0) {
-                scrollPolicy.onUserScroll(isNearLatest(
-                    observation.count, observation.lastIndex, observation.lastEnd,
-                    observation.viewportEnd, nearLatestThreshold,
-                ))
+                // An older page filling in above the reader is not "the reader went back to the
+                // newest message"; only a position that really is near the tail re-enables
+                // following, so a prepend can never pull the list to the bottom.
+                scrollPolicy.onUserScroll(
+                    isNearLatest(
+                        observation.count, observation.lastIndex, observation.lastEnd,
+                        observation.viewportEnd, nearLatestThreshold,
+                    ) && !isHistoryPrepend(observation.firstKey),
+                )
             }
         }
     }
@@ -711,6 +736,8 @@ fun LiveSessionScreen(
                 val projectName = summary?.cwd?.trimEnd('/')?.substringAfterLast('/')?.ifBlank { summary.cwd } ?: "pi"
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val showHeaderActions = maxWidth >= 600.dp && LocalDensity.current.fontScale <= 1.3f
+                // Narrow screens and huge type drop the extra words, never the entry itself.
+                val compactGoalChip = maxWidth < 480.dp || LocalDensity.current.fontScale > 1.2f
                 Row(
                     Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -750,15 +777,12 @@ fun LiveSessionScreen(
                                     modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(
-                                    listOfNotNull(projectName, summary?.model?.id).joinToString(" · "),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = PiType.caption,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            SessionSubtitleRow(
+                                goal = goalState,
+                                subtitle = listOfNotNull(projectName, summary?.model?.id).joinToString(" · "),
+                                compactGoal = compactGoalChip,
+                                onOpenGoal = { notice = null; showGoal = true },
+                            )
                         }
                     }
                     // On narrow screens these remain available in the overflow menu.
@@ -793,14 +817,6 @@ fun LiveSessionScreen(
                         )
                     }
                     }
-                    SegmentedTabs(
-                        options = listOf("activity" to "活动", "full" to "完整"),
-                        selected = viewMode,
-                        onSelect = {
-                            viewMode = it
-                            if (it == "full") loadFullDetail()
-                        },
-                    )
                     Box {
                         IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Filled.MoreVert, "会话操作")
@@ -905,15 +921,6 @@ fun LiveSessionScreen(
                                 onClick = { menu = false; notice = null; showGoal = true },
                             )
                             DropdownMenuItem(
-                                text = {
-                                    Text(if (viewMode == "activity") "视图：完整记录" else "视图：活动")
-                                },
-                                onClick = {
-                                    menu = false
-                                    viewMode = if (viewMode == "activity") "full" else "activity"
-                                },
-                            )
-                            DropdownMenuItem(
                                 text = { Text("用量统计…") },
                                 onClick = {
                                     menu = false; notice = null
@@ -951,12 +958,6 @@ fun LiveSessionScreen(
                     }
                 }
                 }
-                LiveWorkStatusBar(workState, canOpenBackground = background != null, onOpenBackground = {
-                    backgroundSelected = background?.activeBackgroundTasks()?.lastOrNull()?.taskId
-                    showBackground = true
-                }, onOpenProofJobs = { showProofJobs = true }, onOpenSubagentWorkflow = {
-                    if (subagentWorkList != null) showSubagentWorkflow = true
-                })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = Tints.Hairline))
             }
         },
@@ -1368,27 +1369,6 @@ fun LiveSessionScreen(
             }
         },
     ) { padding ->
-        activities.firstOrNull { it.id == openActivityId }?.let { activity ->
-            ActivityDetailDialog(
-                activity = activity,
-                enabled = !busy && !heldElsewhere && cachedSnapshot == null,
-                onDismiss = { openActivityId = null },
-                onOpenPath = ::openPathPreview,
-                onOpenUrl = ::openExternalUrl,
-                onQuote = { item ->
-                    normalizeQuote(item.text)?.let { quoted ->
-                        if (quotes.size >= 4) notice = "一次最多引用 4 段"
-                        else quotes = quotes + AppQuote("q${item.id}", quoted, item.role, item.entryId)
-                    }
-                },
-                onAnnotate = { item ->
-                    val quoted = normalizeQuote(item.text).orEmpty()
-                    annotating = AppReviewItem("c${item.id}", selectionLabel(item.role), quoted.ifBlank { null }, "")
-                },
-                onFork = { entryId -> openActivityId = null; forkEntry = entryId; dialog = "fork" },
-                onLoadImages = ::loadFullDetail,
-            )
-        }
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (cachedSnapshot != null) {
                 Text(
@@ -1433,7 +1413,7 @@ fun LiveSessionScreen(
                 isRefreshing = pulling,
                 atBottom = { !listState.canScrollForward },
                 enabled = !busy,
-                gestureKey = sessionKey to viewMode,
+                gestureKey = sessionKey,
                 onRefresh = {
                     if (!pulling) {
                         pulling = true
@@ -1450,7 +1430,30 @@ fun LiveSessionScreen(
                 // instead of stretching a 900 dp line of prose across the screen.
                 BoxWithConstraints(Modifier.fillMaxSize()) {
                 val side = if (maxWidth > ProseMaxWidth) (maxWidth - ProseMaxWidth) / 2 else Spacing.md
-                if (viewMode == "activity" && conversationRows.isNotEmpty()) ConversationTimeline(
+                if (visibleCount == 0) {
+                    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = maxHeight), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        ) {
+                            if (detail == null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text(
+                                if (detail == null) "正在同步会话详情…" else "这段会话还没有消息。",
+                                style = PiType.footnote,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (detail == null) Text(
+                                "首次打开需要拉取完整记录，稍等片刻。",
+                                style = PiType.caption,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ) else Text(
+                                "在下方输入框发一条消息即可开始。",
+                                style = PiType.caption,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else ConversationTimeline(
                     rows = conversationRows,
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -1476,98 +1479,17 @@ fun LiveSessionScreen(
                     fullDetailLoading = fullDetailLoading,
                     fullDetailError = fullDetailError,
                     onLoadFullDetail = ::loadFullDetail,
-                ) else if (viewMode == "activity" && activities.isNotEmpty()) LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    // Extra bottom space keeps the "最新" pill off the last line when pinned.
-                    contentPadding = PaddingValues(
-                        start = side, end = side, top = Spacing.xs, bottom = 40.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-                ) {
-                    items(activities, key = { "activity:${it.id}" }) { activity ->
-                        NativeActivityCard(
-                            activity = activity,
-                            onOpen = { openActivityId = activity.id },
-                            onOpenPath = ::openPathPreview,
-                            onOpenUrl = ::openExternalUrl,
-                            onRequestFullDetail = ::loadFullDetail,
-                            fullDetailLoading = fullDetailLoading,
-                            fullDetailError = fullDetailError,
-                        )
-                    }
-                } else if (timeline.isEmpty()) {
-                    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = maxHeight), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-                        ) {
-                            if (detail == null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Text(
-                                if (detail == null) "正在同步会话详情…" else "这段会话还没有消息。",
-                                style = PiType.footnote,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            if (detail == null) Text(
-                                "首次打开需要拉取完整记录，稍等片刻。",
-                                style = PiType.caption,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            ) else Text(
-                                "在下方输入框发一条消息即可开始。",
-                                style = PiType.caption,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                } else LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    // Extra bottom space keeps the "最新" pill off the last line when pinned.
-                    contentPadding = PaddingValues(
-                        start = side, end = side, top = Spacing.xs, bottom = 40.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-                ) {
-                    items(rows, key = { it.id }) { row ->
-                        when (row) {
-                            is ActivityDetailRow.Trace -> {
-                                // Short and thinking-only traces open; long tool runs stay
-                                // folded so a full transcript reads as prose plus a few blocks.
-                                val defaultExpanded = row.items.size <= 4 || row.toolCount == 0
-                                val expanded = traceExpansion[row.id] ?: defaultExpanded
-                                DetailTraceBlock(
-                                    row = row,
-                                    expanded = expanded,
-                                    onToggle = { traceExpansion[row.id] = !expanded },
-                                    onOpenPath = ::openPathPreview,
-                                    onOpenUrl = ::openExternalUrl,
-                                    showArguments = false,
-                                    onLoadImages = ::loadFullDetail,
-                                )
-                            }
-                            is ActivityDetailRow.Message -> NativeTimelineRow(
-                                row = com.sam.pidash.domain.model.TranscriptRow.Single(row.item),
-                                onOpenPath = ::openPathPreview,
-                                onOpenUrl = ::openExternalUrl,
-                                compactUser = true,
-                                compactAssistant = true,
-                                enabled = !busy && !heldElsewhere && cachedSnapshot == null,
-                                onFork = { entryId -> notice = null; forkEntry = entryId; dialog = "fork" },
-                                onQuote = { item ->
-                                    normalizeQuote(item.text)?.let { quoted ->
-                                        if (quotes.size >= 4) notice = "一次最多引用 4 段"
-                                        else quotes = quotes + AppQuote("q${item.id}", quoted, item.role, item.entryId)
-                                    }
-                                },
-                                onAnnotate = { item ->
-                                    val quoted = normalizeQuote(item.text).orEmpty()
-                                    annotating = AppReviewItem("c${item.id}", selectionLabel(item.role), quoted.ifBlank { null }, "")
-                                },
-                                onLoadImages = ::loadFullDetail,
-                            )
-                        }
-                    }
-                }
+                    history = historyHeader,
+                    onLoadOlder = ::loadOlder,
+                    work = visibleWork,
+                    workStale = workStale,
+                    tail = conversationTail,
+                    onOpenBackground = {
+                        backgroundSelected = background?.activeBackgroundTasks()?.lastOrNull()?.taskId
+                        showBackground = true
+                    },
+                    onOpenProofJobs = { showProofJobs = true },
+                )
                 JumpToLatestPill(
                     visible = !atBottom && listState.layoutInfo.totalItemsCount > 0,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = Spacing.md, bottom = Spacing.sm),
@@ -1689,8 +1611,9 @@ fun LiveSessionScreen(
             ProofJobsDialog(proofJobList, stale = !workState.isLive, onDismiss = { showProofJobs = false })
         }
         if (showSubagentWorkflow && subagentWorkList != null) {
+            // Same sheet as the conversation's summary line and the status bar: one job, one view.
             SubagentWorkflowDialog(
-                work = subagentWorkList,
+                work = visibleWork ?: subagentWorkList,
                 stale = !workState.isLive,
                 onDismiss = { showSubagentWorkflow = false },
             )
@@ -1908,42 +1831,13 @@ fun LiveSessionScreen(
         preview?.let { current ->
             when (current) {
                 is LivePreviewState.Pdf -> PdfPreviewDialog(current.path, current.bytes, ::closePreview)
-                is LivePreviewState.Loading, is LivePreviewState.Text -> {
-                    val path = current.path
-                    val content = (current as? LivePreviewState.Text)?.content
-                    Dialog(onDismissRequest = ::closePreview, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-                        Surface(Modifier.fillMaxSize()) {
-                            Column(Modifier.fillMaxSize().padding(8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    SelectionContainer { Text(path, Modifier.weight(1f), style = PiType.action, maxLines = 2) }
-                                    TextButton(onClick = ::closePreview) { Text("关闭") }
-                                }
-                                HorizontalDivider()
-                                if (content == null) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("读取中…") }
-                                else if (FileLinkPath.isMarkdown(path)) {
-                                    SelectionContainer {
-                                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                                            MarkdownBody(content, onOpenPath = ::openPathPreview, onOpenUrl = ::openExternalUrl)
-                                        }
-                                    }
-                                } else {
-                                    // Plain files are shown verbatim: monospace, no markdown guessing.
-                                    SelectionContainer {
-                                        Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-                                            Text(
-                                                content.ifBlank { "（空文件）" },
-                                                style = PiType.subhead.copy(
-                                                    fontFamily = PiType.codeFamily,
-                                                    fontFeatureSettings = PiType.codeFeatureSettings,
-                                                ),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                is LivePreviewState.Loading, is LivePreviewState.Text -> FilePreviewDialog(
+                    path = current.path,
+                    content = (current as? LivePreviewState.Text)?.content,
+                    onOpenPath = ::openPathPreview,
+                    onOpenUrl = ::openExternalUrl,
+                    onDismiss = ::closePreview,
+                )
             }
         }
         if (queueSheet) QueuedPromptsSheet(

@@ -42,6 +42,7 @@ class MarkdownParserTest {
         val parsed = MarkdownParser.inline("a **b** *c* ~~d~~ `e` [f](https://x.test)")
         val kinds = parsed.mapNotNull {
             when (it) {
+                is MdInline.Math -> null
                 is MdInline.Text -> if (it.value.isBlank()) null else "text"
                 is MdInline.Strong -> "strong"
                 is MdInline.Em -> "em"

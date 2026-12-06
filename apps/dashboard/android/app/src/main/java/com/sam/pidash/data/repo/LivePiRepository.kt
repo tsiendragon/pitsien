@@ -58,6 +58,8 @@ class LivePiRepository(
     private val cacheWrites = mutableMapOf<SessionKey, Job>()
     private val mutationLocks = mutableMapOf<SessionKey, Mutex>()
     private val cacheWriteLocks = mutableMapOf<SessionKey, Mutex>()
+    /** One entry per session: a second "load older" tap returns instead of fetching again. */
+    private val historyLocks = mutableMapOf<SessionKey, Mutex>()
     private val prefetcher = DetailPrefetcher(
         fetch = { key ->
             if (backendStates.value[key.backendId]?.connected != true) null
@@ -116,6 +118,7 @@ class LivePiRepository(
     private val _machineNets = MutableStateFlow<Map<String, MachineNetState>>(emptyMap())
     private val _details = MutableStateFlow<Map<SessionKey, LiveDetail>>(emptyMap())
     private val _cacheSources = MutableStateFlow<Map<SessionKey, LiveDetailCacheSource>>(emptyMap())
+    private val _history = MutableStateFlow<Map<SessionKey, LiveHistoryState>>(emptyMap())
     private val _leases = MutableStateFlow<Map<SessionKey, LiveLease>>(emptyMap())
     private val _errors = MutableStateFlow<Map<SessionKey, String>>(emptyMap())
     val backendStates: StateFlow<Map<String, LiveBackendState>> = _states
@@ -130,6 +133,13 @@ class LivePiRepository(
      * mutation still revalidates with the server.
      */
     val cachedSnapshots: StateFlow<Map<SessionKey, LiveDetailCacheSource>> = _cacheSources
+    /**
+     * Page state of the open transcript's older history, per session.
+     *
+     * Present only for sessions where a page request ran or older rows were loaded; absent means
+     * "nothing loaded yet", so the screen can draw the first "load older" door without guessing.
+     */
+    val history: StateFlow<Map<SessionKey, LiveHistoryState>> = _history
     val leases: StateFlow<Map<SessionKey, LiveLease>> = _leases
     val errors: StateFlow<Map<SessionKey, String>> = _errors
     val sessions: StateFlow<List<AggregatedLiveSession>> = combine(backends, rows, metadata) { servers, lists, meta ->
@@ -224,6 +234,7 @@ class LivePiRepository(
         synchronized(detailStateLock) {
             _details.update { it.filterKeys { key -> key.backendId != id } }
             _cacheSources.update { it.filterKeys { key -> key.backendId != id } }
+            _history.update { it.filterKeys { key -> key.backendId != id } }
         }
         _leases.update { it.filterKeys { key -> key.backendId != id } }
         _errors.update { it.filterKeys { key -> key.backendId != id } }
@@ -243,6 +254,7 @@ class LivePiRepository(
             val cachedKeys = _cacheSources.value.keys.filter { it.backendId == id }.toSet()
             _details.update { it - cachedKeys }
             _cacheSources.update { it.filterKeys { key -> key.backendId != id } }
+            _history.update { it.filterKeys { key -> key.backendId != id } }
         }
         scope.launch {
             runCatching { detailCache.clearBackend(id) }
@@ -573,7 +585,7 @@ class LivePiRepository(
                     if (_cacheSources.value.containsKey(key)) refresh(key)
                     else {
                         val next = reduceLiveEvent(old, data)
-                        if (next == null) refresh(key) else acceptDetail(id, next)
+                        if (next == null) refresh(key) else acceptLiveEvent(id, next)
                     }
                 }
             }
@@ -608,25 +620,177 @@ class LivePiRepository(
         }
         rows.update { map -> map + (id to (map[id].orEmpty().filterNot { it.processInstanceId == summary.processInstanceId } + summary)) }
     }
-    private fun acceptDetail(id: String, detail: LiveDetail, reset: Boolean = false) {
+    private fun acceptDetail(id: String, detail: LiveDetail, reset: Boolean = false, applyHistory: Boolean = true) {
         val key = SessionKey(id, detail.summary.processInstanceId)
         if (key in closing.value) return
         val old = _details.value[key]
         if (!reset && !_cacheSources.value.containsKey(key) && old?.summary?.sessionId == detail.summary.sessionId &&
             detail.summary.revision <= old.summary.revision && detail.summary.eventSequence < old.summary.eventSequence) return
-        updateSummary(id, detail.summary)
         synchronized(detailStateLock) {
             if (focused == key) {
-                _details.value = _details.value + (key to detail)
+                val published = if (applyHistory) publishWithHistory(key, detail, old) else detail
+                _details.value = _details.value + (key to published)
                 // From now on this is an authoritative server snapshot, not a disk display.
                 _cacheSources.value = _cacheSources.value - key
             }
         }
         if (focused == key) {
-            scheduleCacheWrite(key, detail)
+            scheduleCacheWrite(key, _details.value[key] ?: detail)
             rememberOpenedSession(key)
         }
+        updateSummary(id, detail.summary)
     }
+
+    /**
+     * Applies one live delta on top of the published transcript.
+     *
+     * `reduceLiveEvent` folds into whatever entries it is given, so the rows the reader already
+     * loaded stay in front and only the delta is applied; loading a page while a turn streams
+     * therefore keeps both sides. The delta's own row is counted into the server's retained total,
+     * which is what keeps the next cursor correct: the server appends it to the same array it
+     * windows.
+     */
+    private fun acceptLiveEvent(id: String, reduced: LiveDetail) {
+        val key = SessionKey(id, reduced.summary.processInstanceId)
+        val previous = _details.value[key]
+        val appended = if (previous == null) 0 else (reduced.entries.size - previous.entries.size).coerceAtLeast(0)
+        val entries = reduced.entries.takeLast(MAX_TRANSCRIPT_ENTRIES)
+        val total = maxOf(previous?.totalEntries ?: 0, reduced.totalEntries) + appended
+        acceptDetail(
+            id,
+            reduced.copy(
+                entries = entries,
+                totalEntries = total,
+                entriesTruncated = if (total > 0) total > entries.size else reduced.entriesTruncated,
+            ),
+            applyHistory = false,
+        )
+    }
+
+    /**
+     * One authoritative window in front of the older rows this transcript already holds.
+     *
+     * A new snapshot or delta restates only the newest window, so the loaded pages are re-anchored
+     * on the earliest row the window repeats. Updated in place, so a streaming turn never clears
+     * history the reader scrolled to.
+     */
+    private fun publishWithHistory(key: SessionKey, window: LiveDetail, old: LiveDetail?): LiveDetail {
+        val previous = _history.value[key]
+        val sameSession = old != null && old.summary.sessionId == window.summary.sessionId &&
+            old.replayEpoch == window.replayEpoch
+        val loaded = if (sameSession && !_cacheSources.value.containsKey(key)) {
+            rebaseHistory(old.entries, window.entries)
+        } else emptyList()
+        val published = composeTranscript(window, loaded.orEmpty())
+        val retained = (published.totalEntries - published.entries.size).coerceAtLeast(0)
+        _history.value = _history.value + (key to LiveHistoryState(
+            loading = false,
+            error = null,
+            hasMore = retained > 0,
+            pages = previous?.pages ?: 0,
+            capped = false,
+            // Null means the old rows could not be anchored in the new window: the transcript
+            // is continuous from here on, but it no longer holds everything it had.
+            dropped = previous?.dropped == true || (loaded == null),
+        ))
+        return published
+    }
+
+    /**
+     * Loads one older page of the open transcript.
+     *
+     * Serial per session: a second tap while a request is in flight returns immediately instead of
+     * queueing another page, so a double tap cannot fetch the same cursor twice. A response that
+     * arrives after the reader switched session, after the session id changed (the slot was
+     * restarted) or after a resync epoch change is discarded rather than prepended into another
+     * transcript.
+     */
+    suspend fun loadOlder(key: SessionKey): Result<Unit> {
+        val mutex = synchronized(lock) { historyLocks.getOrPut(key) { Mutex() } }
+        if (!mutex.tryLock()) return Result.success(Unit)
+        try {
+            return loadOlderPage(key)
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    private fun historyFailure(key: SessionKey, message: String): Result<Unit> {
+        _history.update { current ->
+            current + (key to (current[key] ?: LiveHistoryState()).copy(loading = false, error = message))
+        }
+        return Result.failure(IOException(message))
+    }
+
+    private suspend fun loadOlderPage(key: SessionKey): Result<Unit> {
+        val published = _details.value[key] ?: return historyFailure(key, "会话详情尚未同步，请稍后再试")
+        if (key in closing.value) return historyFailure(key, "会话已关闭")
+        if (_cacheSources.value.containsKey(key)) return historyFailure(key, "当前是本机缓存，刷新后才能加载更早消息")
+        if (published.entries.size >= MAX_TRANSCRIPT_ENTRIES) {
+            _history.update { current ->
+                current + (key to (current[key] ?: LiveHistoryState()).copy(loading = false, hasMore = false, capped = true))
+            }
+            return historyFailure(key, "已达到本机保留上限，更早的消息不再加载")
+        }
+        val cursor = (published.totalEntries - published.entries.size).takeIf { it > 0 }
+        if (cursor == null) {
+            _history.update { current ->
+                current + (key to (current[key] ?: LiveHistoryState()).copy(loading = false, hasMore = false))
+            }
+            return Result.success(Unit)
+        }
+        val sessionId = published.summary.sessionId
+        val epoch = published.replayEpoch
+        _history.update { current ->
+            current + (key to (current[key] ?: LiveHistoryState()).copy(loading = true, error = null))
+        }
+        val api = try {
+            client(key.backendId)
+        } catch (error: Exception) {
+            return historyFailure(key, error.message ?: "机器未配置")
+        }
+        val page = try {
+            api.entries(key.slotKey, cursor, LIVE_HISTORY_PAGE_SIZE)
+        } catch (cancelled: CancellationException) {
+            _history.update { current -> current + (key to (current[key] ?: LiveHistoryState()).copy(loading = false)) }
+            throw cancelled
+        } catch (error: Exception) {
+            return historyFailure(key, error.message ?: "更早的消息加载失败")
+        }
+        // The machine may have been reconfigured, the slot restarted or the reader moved on while
+        // the request was on the wire; those pages belong to nothing this list can show.
+        if (!isCurrentClient(key.backendId, api)) return historyFailure(key, "机器配置已更改，请刷新会话")
+        val current = _details.value[key] ?: return historyFailure(key, "会话已关闭")
+        if (key in closing.value) return historyFailure(key, "会话已关闭")
+        // The reader moved to another transcript while the page was on the wire. The rows are
+        // dropped for real, so the caller must see a failure instead of an accepted page.
+        if (focused != key) return historyFailure(key, "会话已切换，更早的消息不再加载")
+        if (current.summary.sessionId != sessionId || current.replayEpoch != epoch) {
+            return historyFailure(key, "会话已重新同步，请重新加载更早消息")
+        }
+        val merged = prependOlder(current.entries, page.entries)
+        val rows = merged.takeLast(MAX_TRANSCRIPT_ENTRIES)
+        val total = maxOf(current.totalEntries, rows.size)
+        val next = current.copy(
+            entries = rows,
+            totalEntries = total,
+            entriesTruncated = total > rows.size,
+        )
+        val state = _history.value[key] ?: LiveHistoryState()
+        synchronized(detailStateLock) {
+            _details.value = _details.value + (key to next)
+            _history.value = _history.value + (key to state.copy(
+                loading = false,
+                error = null,
+                pages = state.pages + 1,
+                capped = rows.size < merged.size || rows.size >= MAX_TRANSCRIPT_ENTRIES,
+                hasMore = rows.size == merged.size && nextHistoryCursor(page) != null,
+            ))
+        }
+        scheduleCacheWrite(key, next)
+        return Result.success(Unit)
+    }
+
     private suspend fun applySessionList(id: String, list: List<LiveSummary>) {
         val byProcess = list.associateBy { it.processInstanceId }
         val previous = rows.value[id].orEmpty()

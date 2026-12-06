@@ -49,11 +49,24 @@ data class LiveDetailCacheSource(
     val truncated: Boolean,
 )
 
+/**
+ * Budget of the encrypted snapshot store.
+ *
+ * 64 sessions / 128 MiB total / 16 MiB per session is the shipped default: a long transcript keeps
+ * far more than one server window, while the total stays bounded. The settings page may pick another
+ * value, and a stored user value always wins over these defaults.
+ */
 data class LiveDetailCacheLimits(
-    val maxEntries: Int = 32,
-    val maxTotalBytes: Long = 8L * 1024 * 1024,
-    val maxEntryBytes: Int = 1536 * 1024,
-)
+    val maxEntries: Int = DEFAULT_MAX_ENTRIES,
+    val maxTotalBytes: Long = DEFAULT_MAX_TOTAL_BYTES,
+    val maxEntryBytes: Int = DEFAULT_MAX_ENTRY_BYTES,
+) {
+    companion object {
+        const val DEFAULT_MAX_ENTRIES = 64
+        const val DEFAULT_MAX_TOTAL_BYTES = 128L * 1024 * 1024
+        const val DEFAULT_MAX_ENTRY_BYTES = 16 * 1024 * 1024
+    }
+}
 
 /** What the settings page may show about the encrypted snapshot store. Never includes content. */
 data class LiveDetailCacheStats(val bytes: Long = 0, val entries: Int = 0, val lastSavedAt: Long? = null)

@@ -14,8 +14,8 @@ android {
         applicationId = "com.sam.pidash"
         minSdk = 26
         targetSdk = 35
-        versionCode = 124
-        versionName = "5.93"
+        versionCode = 128
+        versionName = "5.97"
     }
 
     buildTypes {
@@ -45,6 +45,9 @@ android {
     testOptions {
         // Compose screenshot tests need real resources and a themed context.
         unitTests.isIncludeAndroidResources = true
+        // 200 % font-scale screenshots allocate a full-page ARGB buffer; the default test heap
+        // dies in DataBufferInt.<init> before Roborazzi can write the image.
+        unitTests.all { it.maxHeapSize = "1g" }
     }
 }
 
