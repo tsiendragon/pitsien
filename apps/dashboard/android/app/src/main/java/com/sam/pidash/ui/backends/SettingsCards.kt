@@ -243,7 +243,8 @@ internal fun CacheCard(prefs: SettingsPrefs, cache: LiveDetailCache, repo: PiDas
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             SegmentedTabs(
-                options = listOf(128, 256, 512, 1024, 2048).map { it.toString() to it.toString() },
+                // 64 sessions remains a selectable step even though it is now the default.
+                options = listOf(64, 128, 256, 512, 1024, 2048).map { it.toString() to it.toString() },
                 selected = maxSessions.toString(),
                 onSelect = { prefs.setCacheMaxSessions(it.toInt()) },
             )

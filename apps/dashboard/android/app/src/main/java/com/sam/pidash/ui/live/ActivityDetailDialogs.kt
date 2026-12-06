@@ -31,6 +31,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.ui.common.CopyTextAction
+import com.sam.pidash.ui.common.FailureGlyph
 import com.sam.pidash.ui.common.MetaAction
 import com.sam.pidash.ui.theme.Hairline
 import com.sam.pidash.ui.theme.PiType
@@ -117,7 +118,13 @@ internal fun StepDetailDialog(
         subtitle = listOfNotNull(name, status).joinToString(" · "),
         onDismiss = onDismiss,
     ) {
-        if (status != null) {
+        if (status != null) Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        ) {
+            // Same red cross as the step list and the tool-run summary: one step never reads as
+            // a failure in the list and as plain red text in its own detail.
+            if (item.isError || item.status == "error") FailureGlyph(size = 12.dp)
             Text(
                 "执行状态：$status",
                 style = PiType.footnote,

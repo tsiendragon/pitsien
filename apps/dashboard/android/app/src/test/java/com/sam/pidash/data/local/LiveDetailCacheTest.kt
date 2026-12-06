@@ -29,6 +29,27 @@ class LiveDetailCacheTest {
     private val token = "edge-fixture-token-not-real"
     private val backend = Backend("backend-fixture", "fixture", "https://fixture.invalid", token)
 
+    @Test fun defaultLimitsAreSixtyFourSessionsAnd128MiBTotal16MiBEach() {
+        val limits = LiveDetailCacheLimits()
+        assertEquals(64, limits.maxEntries)
+        assertEquals(128L * 1024 * 1024, limits.maxTotalBytes)
+        assertEquals(16 * 1024 * 1024, limits.maxEntryBytes)
+        assertEquals(LiveDetailCacheLimits.DEFAULT_MAX_ENTRIES, limits.maxEntries)
+        assertEquals(LiveDetailCacheLimits.DEFAULT_MAX_TOTAL_BYTES, limits.maxTotalBytes)
+        assertEquals(LiveDetailCacheLimits.DEFAULT_MAX_ENTRY_BYTES, limits.maxEntryBytes)
+        // The provider-less constructor used by EncryptedLiveDetailCache must agree.
+        assertEquals(limits, LiveDetailCacheLimits(maxEntries = 64, maxTotalBytes = 134_217_728L, maxEntryBytes = 16_777_216))
+    }
+
+    @Test fun theDefaultPerSessionBudgetKeepsAnOrdinaryTranscriptWhole() {
+        // prepareLiveDetailForCache defaults to the shipped per-session budget minus the envelope.
+        val entries = (1..40).map { "body-$it-" + "x".repeat(200) }
+        val prepared = prepareLiveDetailForCache(detail(entries = entries))
+        assertFalse(prepared.truncated)
+        assertEquals(entries, prepared.detail.entries.map { it.text() })
+        assertTrue(LiveDetailCacheLimits.DEFAULT_MAX_ENTRY_BYTES - ENVELOPE_RESERVE_BYTES > 0)
+    }
+
     @Before fun setup() { directory = Files.createTempDirectory("pidash-live-cache") }
     @After fun teardown() { directory.toFile().deleteRecursively() }
 
@@ -148,7 +169,7 @@ class LiveDetailCacheTest {
     @Test fun storedSnapshotKeepsTheNewestEntriesWithinItsEntryBudget() = runBlocking {
         val limits = LiveDetailCacheLimits(
             maxEntries = 4,
-            maxTotalBytes = 64 * 1024,
+            maxTotalBytes = LiveDetailCacheLimits.DEFAULT_MAX_TOTAL_BYTES,
             maxEntryBytes = 5_000,
         )
         val cache = cache(limits)

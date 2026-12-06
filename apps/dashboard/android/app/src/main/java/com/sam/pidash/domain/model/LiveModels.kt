@@ -70,6 +70,27 @@ data class LiveDetail(
     /** Server sent the compact projection; full tool detail is optional. */
     val compact: Boolean = false,
     val replayEpoch: String? = null,
+    /**
+     * How many entries the server still retains for this session. The snapshot carries only
+     * the newest window, so `totalEntries > entries.size` is exactly the older history the
+     * reader has not loaded yet. Zero means an older dashboard that does not report it.
+     */
+    val totalEntries: Int = 0,
+    /** The server window cut off older retained entries; there is more to fetch. */
+    val entriesTruncated: Boolean = false,
+)
+
+/**
+ * One page of older transcript entries from `/entries`.
+ *
+ * `before` is an exclusive index in the server's current retained timeline, so
+ * `nextBefore` is the cursor for the next page; null means the retained start was reached.
+ */
+@Serializable
+data class LiveEntryPage(
+    val entries: List<JsonElement> = emptyList(),
+    val hasMore: Boolean = false,
+    val nextBefore: Int? = null,
 )
 /** One decision recorded by the dashboard: who settled what, and when. */
 @Serializable
@@ -235,6 +256,15 @@ data class LiveOrganization(
 
 @Serializable
 data class LiveLease(val leaseId: String, val expiresAt: Long? = null)
+
+/**
+ * Ceiling for one in-memory transcript, older pages included.
+ *
+ * The server retains at most 1000 entries per session, so this only ever bites when the
+ * client keeps several sessions' worth of loaded pages alive; reached, the oldest loaded
+ * rows are dropped and the UI says so instead of silently claiming a complete history.
+ */
+const val MAX_TRANSCRIPT_ENTRIES = 4_000
 
 data class AggregatedLiveSession(
     val key: SessionKey,

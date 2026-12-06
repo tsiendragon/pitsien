@@ -142,6 +142,8 @@ class WorkSummarySheetTest {
         // work-a is already listed as an agent row, so the completed count stays one per job:
         // work-a settles the agent row, work-b is the one completion not listed above.
         assertEquals(1, liveWorkSummary(work(withBody = true)).completed)
+        assertEquals("核对登录流程 · 运行中", liveWorkSummary(work(withBody = true)).primaryLine)
+        assertEquals("2 项结果记录", liveWorkSummary(work(settledOnly = true)).primaryLine)
     }
 
     @Test

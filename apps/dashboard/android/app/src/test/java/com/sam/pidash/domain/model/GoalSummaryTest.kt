@@ -1,6 +1,7 @@
 package com.sam.pidash.domain.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -71,5 +72,47 @@ class GoalSummaryTest {
 
     @Test fun noGoalProducesNoSummary() {
         assertNull(goalSummary(null))
+    }
+
+    @Test fun attentionNeedsAUserBlockerOrAStaleAnchor() {
+        assertFalse(goalSummary(goal())!!.needsAttention)
+        assertTrue(goalSummary(goal(messagesSinceUpdate = GOAL_STALE_MESSAGE_THRESHOLD))!!.needsAttention)
+        // A complete anchor that still has open work items is stale by definition.
+        assertTrue(goalSummary(goal(status = "complete"))!!.needsAttention)
+        assertTrue(
+            goalSummary(goal(blockers = listOf(LiveGoalBlocker("a", disposition = "needs_user"))))!!.needsAttention,
+        )
+        assertFalse(
+            goalSummary(goal(blockers = listOf(LiveGoalBlocker("a", disposition = "external_wait"))))!!.needsAttention,
+        )
+    }
+
+    @Test fun theCompactLabelCarriesTheStateWordAndNeverTheObjective() {
+        val active = goalSummary(goal())!!
+        assertEquals("目标 · 进行中", goalChipLabel(active, withPending = true))
+        assertEquals("目标 · 已暂停", goalChipLabel(goalSummary(goal(status = "paused"))!!, withPending = true))
+        // A finished goal whose items are all done is quiet; open items would add 待处理.
+        val complete = goalSummary(goal(status = "complete", items = listOf("done", "done")))!!
+        assertNull(complete.stale)
+        assertEquals("目标 · 已完成", goalChipLabel(complete, withPending = true))
+        assertEquals("目标 · 未标注", goalChipLabel(goalSummary(goal(status = null))!!, withPending = true))
+        val pending = goalSummary(goal(blockers = listOf(LiveGoalBlocker("a", disposition = "needs_user"))))!!
+        assertEquals("目标 · 进行中 · 待处理", goalChipLabel(pending, withPending = true))
+        assertEquals("目标 · 进行中", goalChipLabel(pending, withPending = false))
+        assertFalse(pending.let { summary -> goalChipLabel(summary, true) }.contains(goal().objective))
+    }
+
+    @Test fun theSpokenDescriptionNamesTheStateAndTheReason() {
+        val pending = goalSummary(
+            goal(blockers = listOf(LiveGoalBlocker("a", disposition = "needs_user")))
+        )!!
+        val said = goalChipDescription(pending)
+        assertTrue(said.contains("目标，进行中"))
+        assertTrue(said.contains("1/3 项已完成"))
+        assertTrue(said.contains("1 项待你决定"))
+        assertTrue(said.contains("打开目标详情"))
+        assertTrue(goalChipDescription(goalSummary(goal(messagesSinceUpdate = GOAL_STALE_MESSAGE_THRESHOLD))!!)
+            .contains("超过 $GOAL_STALE_MESSAGE_THRESHOLD 条消息未更新"))
+        assertFalse(goalChipDescription(goalSummary(goal())!!).contains("待你决定"))
     }
 }

@@ -29,6 +29,9 @@ data class GoalSummary(
 
     val percent: Int get() = if (total <= 0) 0 else ((done * 100.0) / total).toInt().coerceIn(0, 100)
 
+    /** A blocker waits on the user, or the anchor fell behind the conversation. */
+    val needsAttention: Boolean get() = needsUser > 0 || stale != null
+
     val staleMessage: String
         get() = when (stale) {
             GoalStaleness.COMPLETE_WITH_OPEN_ITEMS -> "目标标记为已完成，但仍有未完成的工作项。"
@@ -36,6 +39,28 @@ data class GoalSummary(
             null -> ""
         }
 }
+
+/**
+ * Label of the compact entry in the session title. Only the state word, never the objective
+ * text; `withPending` is false where the width is short and the warning mark carries it.
+ */
+fun goalChipLabel(summary: GoalSummary, withPending: Boolean): String = when {
+    withPending && summary.needsAttention -> "目标 · ${summary.statusLabel} · 待处理"
+    else -> "目标 · ${summary.statusLabel}"
+}
+
+/** TalkBack line for the compact entry, including why it asks for attention. */
+fun goalChipDescription(summary: GoalSummary): String = buildList {
+    add("目标，${summary.statusLabel}")
+    if (summary.total > 0) add("${summary.done}/${summary.total} 项已完成")
+    if (summary.needsUser > 0) add("${summary.needsUser} 项待你决定")
+    when (summary.stale) {
+        GoalStaleness.COMPLETE_WITH_OPEN_ITEMS -> add("仍有未完成的工作项")
+        GoalStaleness.NO_RECENT_UPDATE -> add("超过 $GOAL_STALE_MESSAGE_THRESHOLD 条消息未更新")
+        null -> Unit
+    }
+    add("打开目标详情")
+}.joinToString("，")
 
 fun goalSummary(goal: LiveGoalAnchor?): GoalSummary? {
     if (goal == null) return null

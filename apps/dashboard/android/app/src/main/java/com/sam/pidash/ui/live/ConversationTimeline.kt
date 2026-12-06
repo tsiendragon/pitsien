@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -42,8 +41,10 @@ import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.isDetailThinking
 import com.sam.pidash.domain.model.isDetailTool
 import com.sam.pidash.domain.model.thinkingBadge
+import com.sam.pidash.ui.common.FailureGlyph
 import com.sam.pidash.ui.common.PulsingDot
 import com.sam.pidash.ui.common.StatusDot
+import com.sam.pidash.ui.common.SuccessGlyph
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Radii
 import com.sam.pidash.ui.theme.Spacing
@@ -64,9 +65,13 @@ import kotlinx.serialization.json.jsonObject
  * - an assistant turn keeps the existing card-less Markdown body,
  * - a run of tool calls becomes one grey summary line that opens the existing
  *   [StepListSheet] → [StepDetailDialog] drill-down,
- * - the end of the conversation (the agent's own status line and the real background card)
- *   is one appended item, and real subagent/workflow work is one pinned line above the
- *   transcript.
+ * - the end of the conversation (the agent's own status line, real subagent/workflow work and
+ *   the real background card) is one appended item at the current tail of the transcript.
+ *
+ * Subagent/workflow work used to be pinned above the transcript. In a long conversation that
+ * header sits a thousand rows away from where the reader is, which is why real screenshots
+ * showed no delegation at all: the work has to end the conversation, next to the main agent's
+ * own status line, not start it.
  *
  * Thinking prose is never retained by the protocol, so a thinking-only block collapses to the
  * existing badge. Counts in the summary come from the items themselves; nothing is invented
@@ -149,6 +154,21 @@ internal fun groupConversation(items: List<LiveTimelineItem>): List<Conversation
 
 /** Tag on the timeline list so tests can read it like a reader would. */
 internal const val ConversationListTag = "conversation-timeline"
+
+/**
+ * Tag on the conversation's work summary line, so the tail order can be read by a test.
+ *
+ * The work line lives inside the appended tail item (after the transcript, next to the agent's
+ * status line), not pinned above it: in a long conversation a header sits a thousand rows away
+ * from where the reader is. It carries no key of its own anymore — there is one tail key.
+ */
+internal const val WorkSummaryRowTag = "work-summary-row"
+
+/**
+ * Tag on the summary line's breathing dot, so a test can assert the motion exists without
+ * looking at colour: the state is written beside it in words, and this only marks "running".
+ */
+internal const val WorkSummaryRunningTag = "work-summary-running"
 
 /**
  * Identity of one tool step: its call id, else the projected row id. Nothing that changes while
@@ -260,6 +280,12 @@ internal fun ConversationTimeline(
     tail: ConversationTail = ConversationTail(),
     onOpenBackground: () -> Unit = {},
     onOpenProofJobs: () -> Unit = {},
+    /**
+     * Older-history row in front of the transcript: "load earlier", its spinner or its failure,
+     * and the offline/capped/dropped statements. Null or invisible draws no item at all.
+     */
+    history: ConversationHistoryHeader? = null,
+    onLoadOlder: () -> Unit = {},
 ) {
     // Which tool run has its step list open, by that run's stable identity — never by position
     // and never keyed on the snapshot itself. `remember(rows)` used to compare whole rows, so any
@@ -294,20 +320,37 @@ internal fun ConversationTimeline(
         if (workSummaryOpen && !showWorkSummary) workSummaryOpen = false
     }
 
+    // Where the reader was before older history was asked for. Recorded on the tap (while the
+    // header is still the first visible item) and applied once the rows really were prepended,
+    // so the row being read stays under the thumb instead of the list jumping to the new rows
+    // or to the newest message.
+    var pendingAnchor by remember { mutableStateOf<ConversationScrollAnchor?>(null) }
+    val showHistory = history?.visible == true
+    val showTail = (work != null && showWorkSummary) || !tail.isEmpty
+    // Non-null exactly when the top item is laid out, so the builder below reads one value.
+    val historyHeader = history?.takeIf { it.visible }
+    LaunchedEffect(rowKeys, showHistory, showTail) {
+        val anchor = pendingAnchor ?: return@LaunchedEffect
+        pendingAnchor = null
+        val keys = conversationItemKeys(rowKeys, showHistory, showTail)
+        val index = restoredConversationIndex(anchor, keys) ?: return@LaunchedEffect
+        state.scrollToItem(index, -anchor.offset)
+    }
+
     LazyColumn(
         state = state,
         modifier = modifier.fillMaxWidth().testTag(ConversationListTag),
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
-        if (showWorkSummary && work != null) {
-            // Pinned first, not a row of its own: work that changes while the reader is writing
-            // must not move their list, and the line always sits above the transcript.
-            item(key = WorkSummaryKey) {
-                WorkSummaryRow(
-                    summary = workSummary,
-                    stale = workStale,
-                    onOpen = { workSummaryOpen = true },
+        if (historyHeader != null) {
+            item(key = ConversationHistoryKey) {
+                ConversationHistoryHeaderRow(
+                    header = historyHeader,
+                    onLoadOlder = {
+                        pendingAnchor = captureConversationAnchor(state)
+                        onLoadOlder()
+                    },
                 )
             }
         }
@@ -345,15 +388,22 @@ internal fun ConversationTimeline(
                 )
             }
         }
-        // The real end of the conversation: one item, so the screen's item count is
-        // `rows.size + workItems + if (tail.isEmpty) 0 else 1` — see [conversationItemCount].
-        if (!tail.isEmpty) {
+        // The tail of the conversation, in reading order: what the main agent is doing now, the
+        // real subagent/workflow work it delegated, then background commands and proof jobs.
+        // One item, so the screen's count is `rows.size + (0 or 1)` — see
+        // [conversationItemCount].
+        if (showTail) {
             item(key = ConversationTailKey) {
                 Column(
                     Modifier.fillMaxWidth().padding(top = Spacing.xs),
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
                     tail.statusLine?.let { ConversationStatusLine(it) }
+                    if (work != null && showWorkSummary) WorkSummaryRow(
+                        summary = workSummary,
+                        stale = workStale,
+                        onOpen = { workSummaryOpen = true },
+                    )
                     tail.background?.let { background ->
                         ConversationBackgroundCard(
                             summary = background,
@@ -397,28 +447,28 @@ internal fun ConversationTimeline(
     }
 }
 
-/** Key of the pinned work line; distinct from every `conv-*` row identity. */
-internal const val WorkSummaryKey = "conv-work-summary"
-
-/** Key of the single appended end-of-conversation item (status line, background card). */
+/** Key of the single appended end-of-conversation item (status line, work, background). */
 internal const val ConversationTailKey = "conv-tail"
 
 /**
  * Exact number of `LazyColumn` items [ConversationTimeline] will lay out for one snapshot.
  *
- * The pinned subagent/workflow line and the appended tail are real items of their own, so the
- * scroll follower and the empty-state guard must count them too; otherwise a session with only
- * subagent work would show the "no messages" placeholder, or the follower would anchor on the
- * wrong row. Same rule as the list body, tested without Compose.
+ * The subagent/workflow summary lives inside the appended tail item, so it never adds an item
+ * of its own: that is what keeps the empty-state guard and the scroll follower in step with the
+ * list. A snapshot with work but no other tail row still counts as one item, so a session whose
+ * transcript is empty does not show the "no messages" placeholder next to real work.
  */
 internal fun conversationItemCount(
     rows: List<ConversationRow>,
     work: LiveSubagentWorkflow?,
     tail: ConversationTail,
+    /** The top history item counts too: it is one `LazyColumn` item in front of the rows. */
+    history: ConversationHistoryHeader? = null,
 ): Int {
-    val workItems = if (work != null && liveWorkSummary(work).hasAny) 1 else 0
-    val tailItems = if (tail.isEmpty) 0 else 1
-    return rows.size + workItems + tailItems
+    val workShown = work != null && liveWorkSummary(work).hasAny
+    val tailItems = if (workShown || !tail.isEmpty) 1 else 0
+    val historyItems = if (history?.visible == true) 1 else 0
+    return historyItems + rows.size + tailItems
 }
 
 /**
@@ -450,14 +500,11 @@ private fun ConversationToolSummary(row: ConversationRow.Tools, onOpen: () -> Un
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
         when {
-            row.failed > 0 -> StatusDot(scheme.error, size = 6.dp)
+            // A failure is a red cross, and the same line says `N 失败` in words: shape and
+            // text both carry the state, so colour is never the only signal.
+            row.failed > 0 -> FailureGlyph()
             row.running > 0 -> PulsingDot(scheme.primary)
-            row.allDone -> Icon(
-                Icons.Filled.Check,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = scheme.primary,
-            )
+            row.allDone -> SuccessGlyph()
             else -> StatusDot(scheme.onSurfaceVariant, size = 6.dp)
         }
         Text(

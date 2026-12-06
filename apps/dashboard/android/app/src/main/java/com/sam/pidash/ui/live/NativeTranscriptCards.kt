@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -265,6 +267,9 @@ internal fun NativeMessageCard(
     val preview = remember(item.text, expanded) { transcriptPreview(item.text, expanded) }
     val long = preview.long
     val visible = preview.visible
+    // A block that was withheld is named instead of silently vanishing: a table or a fence is
+    // either whole in the preview or not there, and the reader is told which one it is.
+    val omission = remember(preview) { transcriptPreviewOmission(preview.omitted) }
     val user = item.role == "user"
 
     if (user && compactUser) {
@@ -284,8 +289,9 @@ internal fun NativeMessageCard(
                 ) {
                     TimelineImages(item, onLoadImages)
                     if (item.text.isNotBlank()) SelectionContainer {
-                        Text(visible + if (long && !expanded) "…" else "",
-                            style = PiType.userMessage, color = scheme.onPrimaryContainer)
+                        // No trailing "…": the preview ends on a block boundary, and an ellipsis
+                        // after a fence would read as part of the code.
+                        Text(visible, style = PiType.userMessage, color = scheme.onPrimaryContainer)
                     }
                 }
                 if (hasActions) Box {
@@ -376,14 +382,15 @@ internal fun NativeMessageCard(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                         TimelineImages(item, onLoadImages)
                         if (item.text.isNotBlank()) MarkdownBody(
-                            // Clipped at the same 12 lines as the WebUI. No trailing "…": the
-                            // door below is the way to the rest, so the ellipsis is neither the
-                            // only signal nor something a reader has to hit.
+                            // Clipped on block boundaries: a table or a fence is either whole or
+                            // absent. No trailing "…": the door below is the way to the rest, so
+                            // the ellipsis is neither the only signal nor something to hit.
                             visible,
                             onOpenPath = onOpenPath,
                             onOpenUrl = onOpenUrl,
                             style = PiType.body.copy(color = if (item.isError) scheme.error else scheme.onSurface),
                         )
+                        if (omission != null) OmittedBlockNotice(omission) { sheetItemId = item.id }
                         // Outside the MoreVert menu and beside the clipped body: a long reply
                         // always says in words how to read all of it.
                         if (long && !expanded) MessageExpandAction(
@@ -444,6 +451,7 @@ internal fun NativeMessageCard(
                 onOpenUrl = onOpenUrl,
                 style = PiType.body.copy(color = if (item.isError) scheme.error else scheme.onSurface),
             )
+            if (omission != null) OmittedBlockNotice(omission) { expanded = true }
             if (long) MetaAction(if (expanded) "收起" else "展开全部（${preview.lineCount} 行）", { expanded = !expanded })
         }
         if (item.isError && item.text.isBlank()) Text("出错了", style = PiType.meta, color = scheme.error)
@@ -455,6 +463,40 @@ internal fun NativeMessageCard(
                 if (onAnnotate != null) MetaAction("批注", { onAnnotate(item) }, enabled)
             }
         }
+    }
+}
+
+/**
+ * "表格较长，展开全文查看" — the stand-in for a table or fence the preview dropped whole.
+ *
+ * A partial grid or an unterminated fence is worse than a sentence: the reader cannot tell a
+ * clipped table from a one-row one. The row is a real 48 dp target in the primary colour, so
+ * it reads as a door, not as disabled text.
+ */
+@Composable
+private fun OmittedBlockNotice(text: String, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.heightIn(min = 48.dp)
+            .clip(Radii.chip)
+            .clickable(onClickLabel = "展开全文", role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = "$text，点按打开完整回复" }
+            .wrapContentHeight(Alignment.CenterVertically),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xxs),
+    ) {
+        Text(
+            text,
+            style = PiType.caption.copy(fontWeight = FontWeight.SemiBold),
+            color = scheme.primary,
+            maxLines = 2,
+        )
+        Icon(
+            Icons.Filled.KeyboardArrowDown,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = scheme.primary,
+        )
     }
 }
 

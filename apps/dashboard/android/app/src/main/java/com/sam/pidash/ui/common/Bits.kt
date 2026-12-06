@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Icon
@@ -32,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sam.pidash.ui.theme.Hairline
@@ -53,6 +56,44 @@ import com.sam.pidash.ui.theme.Spacing
 @Composable
 fun StatusDot(color: Color, size: Dp = 5.dp) {
     Box(Modifier.size(size).background(color, CircleShape))
+}
+
+/**
+ * Tag on the shared failure mark, so a test can prove a failure never renders as a check or as a
+ * plain dot anywhere in the app (rows merge their semantics, so read it unmerged).
+ */
+const val FailureGlyphTag = "failure-glyph"
+
+/** Tag on a settled-success check, the counterpart of [FailureGlyphTag]. */
+const val SuccessGlyphTag = "success-glyph"
+
+/**
+ * The one failure mark: a red cross.
+ *
+ * A failure used to be a red dot next to a check mark that meant "done", which read as one more
+ * state of the same kind. A cross is the shape a reader already understands from every other
+ * list on the phone, and the row beside it still writes the state out in words so colour is
+ * never the only carrier.
+ */
+@Composable
+fun FailureGlyph(modifier: Modifier = Modifier, size: Dp = 14.dp, tint: Color? = null) {
+    Icon(
+        Icons.Filled.Close,
+        contentDescription = null,
+        modifier = modifier.size(size).testTag(FailureGlyphTag),
+        tint = tint ?: MaterialTheme.colorScheme.error,
+    )
+}
+
+/** The settled-success check, tagged so a test can count it against [FailureGlyphTag]. */
+@Composable
+fun SuccessGlyph(modifier: Modifier = Modifier, size: Dp = 14.dp, tint: Color? = null) {
+    Icon(
+        Icons.Filled.Check,
+        contentDescription = null,
+        modifier = modifier.size(size).testTag(SuccessGlyphTag),
+        tint = tint ?: MaterialTheme.colorScheme.primary,
+    )
 }
 
 /** A muted fact. No background, no border — one line of 12 sp secondary text. */

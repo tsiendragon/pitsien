@@ -24,9 +24,22 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.sam.pidash.domain.model.LiveTimelineItem
+import com.sam.pidash.ui.live.ConversationHistoryHeader
+import com.sam.pidash.ui.live.ConversationScrollAnchor
+import com.sam.pidash.ui.live.ConversationHistoryHeaderTag
 import com.sam.pidash.ui.live.ConversationListTag
 import com.sam.pidash.ui.live.ConversationRow
+import com.sam.pidash.ui.live.ConversationTail
 import com.sam.pidash.ui.live.ConversationTimeline
+import com.sam.pidash.ui.live.conversationItemKeys
+import com.sam.pidash.ui.live.restoredConversationIndex
+import com.sam.pidash.ui.live.HistoryCappedNote
+import com.sam.pidash.ui.live.HistoryDroppedNote
+import com.sam.pidash.ui.live.HistoryLoadLabel
+import com.sam.pidash.ui.live.HistoryLoadingLabel
+import com.sam.pidash.ui.live.HistoryOfflineLabel
+import com.sam.pidash.ui.live.HistoryRetryLabel
+import com.sam.pidash.ui.live.conversationItemCount
 import com.sam.pidash.ui.live.MessageContentSheetTag
 import com.sam.pidash.ui.live.MessageContentTitle
 import com.sam.pidash.ui.live.StepListTag
@@ -147,10 +160,17 @@ class ConversationTimelineTest {
         openPath: (String) -> Unit = {},
         loading: Boolean = false,
         error: String? = null,
+        history: ConversationHistoryHeader? = null,
+        /** The same header as live state, for a test that walks several repository states. */
+        historyState: MutableState<ConversationHistoryHeader?>? = null,
+        /** Reading position of the list; pass one to read the real item count back. */
+        listState: LazyListState = LazyListState(),
+        onLoadOlder: () -> Unit = {},
     ) {
         val itemsState = mutableStateOf(items)
         setTimelineFixture(itemsState, dark, scale, onQuote, onAnnotate, onFork,
-            onLoadFullDetail, openUrl, loading, error, openPath)
+            onLoadFullDetail, openUrl, loading, error, openPath,
+            historyState ?: mutableStateOf(history), listState, onLoadOlder)
     }
 
     /**
@@ -169,9 +189,11 @@ class ConversationTimelineTest {
         loading: Boolean = false,
         error: String? = null,
         openPath: (String) -> Unit = {},
-    ) {
+        historyState: MutableState<ConversationHistoryHeader?>? = null,
         // One state for the whole test: the reader's position must survive new snapshots.
-        val listState = LazyListState()
+        listState: LazyListState = LazyListState(),
+        onLoadOlder: () -> Unit = {},
+    ) {
         compose.setContent {
             CompositionLocalProvider(
                 LocalDensity provides Density(LocalDensity.current.density, fontScale = scale),
@@ -190,6 +212,8 @@ class ConversationTimelineTest {
                             onLoadFullDetail = onLoadFullDetail,
                             fullDetailLoading = loading,
                             fullDetailError = error,
+                            history = historyState?.value,
+                            onLoadOlder = onLoadOlder,
                         )
                     }
                 }
@@ -829,6 +853,191 @@ class ConversationTimelineTest {
         // Same reply row, same sheet: the prepended history did not reset it.
         compose.onNodeWithTag(MessageContentSheetTag).assertExists()
         compose.onNode(hasText("第 60 行结论", substring = true)).assertExists()
+    }
+
+    /* ------------------------------------------------------------- history */
+
+    @Test
+    fun historyHeaderAppearsOnlyWhenThereIsSomethingToSay() {
+        // Nothing older retained: no row at all, so the reader is not told "all loaded".
+        val rows = groupConversation(conversation())
+        val listState = LazyListState()
+        // One composition: the header is a live state here, like the repository's paging state.
+        val history = mutableStateOf<ConversationHistoryHeader?>(ConversationHistoryHeader())
+        var loads = 0
+        fixture(historyState = history, listState = listState, onLoadOlder = { loads++ })
+        compose.onNodeWithTag(ConversationHistoryHeaderTag).assertDoesNotExist()
+        compose.onNodeWithText(HistoryLoadLabel).assertDoesNotExist()
+        // The list holds exactly the conversation rows: no item is reserved for a hidden header,
+        // and no tail item is laid out for this snapshot. Counted as items (the layout's own
+        // total), not as semantics leaves: a merged card is one item with many leaves.
+        assertEquals(
+            conversationItemCount(rows, null, ConversationTail(), ConversationHistoryHeader()),
+            listState.layoutInfo.totalItemsCount,
+        )
+        assertEquals(rows.size, listState.layoutInfo.totalItemsCount)
+
+        // The server still retains rows and the network is live: the door is there.
+        compose.runOnIdle { history.value = ConversationHistoryHeader(hasMore = true) }
+        compose.waitForIdle()
+        compose.onNodeWithTag(ConversationHistoryHeaderTag).assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithText(HistoryLoadLabel).assertIsDisplayed()
+        // One more item, the header, and no other change to the rows underneath.
+        assertEquals(
+            conversationItemCount(rows, null, ConversationTail(), history.value),
+            listState.layoutInfo.totalItemsCount,
+        )
+        assertEquals(rows.size + 1, listState.layoutInfo.totalItemsCount)
+        capture("conversation-history-header.png")
+
+        // Back to nothing to say: the row goes away and takes its item with it.
+        compose.runOnIdle { history.value = null }
+        compose.waitForIdle()
+        compose.onNodeWithTag(ConversationHistoryHeaderTag).assertDoesNotExist()
+        assertEquals(rows.size, listState.layoutInfo.totalItemsCount)
+    }
+
+    @Test
+    fun loadingHeaderShowsASpinnerAndIgnoresTaps() {
+        var loads = 0
+        fixture(history = ConversationHistoryHeader(hasMore = true, loading = true), onLoadOlder = { loads++ })
+        compose.onNodeWithText(HistoryLoadingLabel).assertIsDisplayed()
+        // No second request while one is in flight, and no stale retry/door label next to it.
+        compose.onNodeWithText(HistoryLoadLabel).assertDoesNotExist()
+        compose.onNodeWithTag(ConversationHistoryHeaderTag).performClick()
+        compose.runOnIdle { assertEquals(0, loads) }
+        capture("conversation-history-loading.png")
+    }
+
+    @Test
+    fun failedPageShowsTheRealErrorAndOneRetry() {
+        var loads = 0
+        fixture(
+            history = ConversationHistoryHeader(hasMore = true, error = "更早的消息加载失败"),
+            onLoadOlder = { loads++ },
+        )
+        compose.onNodeWithText("更早的消息加载失败").assertIsDisplayed()
+        compose.onNodeWithText(HistoryRetryLabel).performClick()
+        compose.runOnIdle { assertEquals(1, loads) }
+        // Tapping the row itself retries too: it is one door, not two.
+        compose.onNodeWithTag(ConversationHistoryHeaderTag).performClick()
+        compose.runOnIdle { assertEquals(2, loads) }
+        capture("conversation-history-error.png")
+    }
+
+    @Test
+    fun staleCappedAndDroppedHistoryAreStatedNotHidden() {
+        // One composition, three repository states: offline, capped, dropped.
+        val history = mutableStateOf<ConversationHistoryHeader?>(null)
+        var loads = 0
+        fixture(historyState = history, onLoadOlder = { loads++ })
+        // Offline: the cache is readable, older rows need the server, and no request is offered.
+        compose.runOnIdle { history.value = ConversationHistoryHeader(hasMore = true, offline = true) }
+        compose.waitForIdle()
+        compose.onNodeWithText(HistoryOfflineLabel).assertIsDisplayed()
+        compose.onNodeWithTag(ConversationHistoryHeaderTag).performClick()
+        compose.runOnIdle { assertEquals(0, loads) }
+        capture("conversation-history-offline.png")
+
+        // The local ceiling was reached: the row says so instead of claiming the start.
+        compose.runOnIdle { history.value = ConversationHistoryHeader(capped = true, hasMore = true) }
+        compose.waitForIdle()
+        compose.onNodeWithText(HistoryCappedNote).assertIsDisplayed()
+        compose.onNodeWithTag(ConversationHistoryHeaderTag).performClick()
+        compose.runOnIdle { assertEquals(0, loads) }
+        capture("conversation-history-capped.png")
+
+        // A resync dropped loaded rows: the transcript is continuous, the history is not.
+        compose.runOnIdle { history.value = ConversationHistoryHeader(dropped = true) }
+        compose.waitForIdle()
+        compose.onNodeWithText(HistoryDroppedNote).assertIsDisplayed()
+    }
+
+    @Test
+    fun prependingAPageKeepsTheRowUnderTheThumb() {
+        // Twenty loaded rows: the reader is at the top of them, where the header and the
+        // earliest loaded row are on screen together.
+        val base = (1..20).map { user("u$it", "第 $it 条已加载") }
+        val older = (1..12).map { user("old$it", "更早的第 $it 条") }
+        val items = mutableStateOf(base)
+        val history = mutableStateOf<ConversationHistoryHeader?>(ConversationHistoryHeader(hasMore = true))
+        setTimelineFixture(items, historyState = history)
+
+        scrollTo(hasTestTag(ConversationHistoryHeaderTag))
+        val list = compose.onNodeWithTag(ConversationListTag).fetchSemanticsNode()
+        fun offsetOf(text: String) =
+            compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.top - list.boundsInRoot.top
+        val before = offsetOf("第 1 条已加载")
+
+        // The header is the door; the page arrives in front of the rows already loaded.
+        compose.onNodeWithTag(ConversationHistoryHeaderTag).performClick()
+        compose.waitForIdle()
+        compose.runOnIdle {
+            items.value = older + base
+            history.value = ConversationHistoryHeader(hasMore = true)
+        }
+        compose.waitForIdle()
+
+        // The same row stays where the reader left it: not pushed a page down, not scrolled to
+        // the prepended rows, not thrown back to the newest message.
+        val after = offsetOf("第 1 条已加载")
+        assertTrue(
+            "前插后阅读位置跳了：$before -> $after",
+            kotlin.math.abs(after - before) <= 24f,
+        )
+        compose.onAllNodesWithText("第 20 条已加载").assertCountEquals(0)
+
+        // Recording the anchor is what makes that possible: it names the first visible
+        // conversation row with the absolute index it had, so a prepend can be undone exactly.
+        // The keys below are the ones this case really builds: one older row in front of the
+        // header, so `u1` sits at 1 (header) + 1 (old12) = 2. A real page of 12 lands it at 13;
+        // both are the same rule, and the anchor keeps working after the list has been rewritten.
+        val oneOlder = listOf("conv-message:old12") + base.map { "conv-message:u${base.indexOf(it) + 1}" }
+        assertEquals(
+            2,
+            restoredConversationIndex(
+                ConversationScrollAnchor("conv-message:u1", 1, before.toInt()),
+                conversationItemKeys(oneOlder, true, false),
+            ),
+        )
+        // The real page: every older row arrives in front, so the same row moves by 12.
+        val wholePage = older.map { "conv-message:${it.id}" } + base.map { "conv-message:u${base.indexOf(it) + 1}" }
+        assertEquals(
+            13,
+            restoredConversationIndex(
+                ConversationScrollAnchor("conv-message:u1", 1, before.toInt()),
+                conversationItemKeys(wholePage, true, false),
+            ),
+        )
+        // A row that did not move (nothing was prepended) is not restored, so the list keeps
+        // whatever position it already has instead of being rewritten.
+        assertEquals(
+            null,
+            restoredConversationIndex(
+                ConversationScrollAnchor("conv-message:u1", 1, 0),
+                conversationItemKeys(listOf("conv-message:u1", "conv-message:u2"), true, false),
+            ),
+        )
+    }
+
+    @Test
+    fun tappingTheHeaderAsksForOnePageAndCountsIt() {
+        var loads = 0
+        val history = ConversationHistoryHeader(hasMore = true)
+        fixture(history = history, onLoadOlder = { loads++ })
+        compose.onNodeWithTag(ConversationHistoryHeaderTag).performClick()
+        compose.runOnIdle { assertEquals(1, loads) }
+        // The row is one item of the list, so the screen's count is one larger than the rows.
+        assertEquals(
+            groupConversation(conversation()).size + 1,
+            conversationItemCount(groupConversation(conversation()), null, ConversationTail(), history),
+        )
+        // Without it the count is exactly the rows.
+        assertEquals(
+            groupConversation(conversation()).size,
+            conversationItemCount(groupConversation(conversation()), null, ConversationTail(), ConversationHistoryHeader()),
+        )
     }
 
     /* --------------------------------------------------------- adaptation */

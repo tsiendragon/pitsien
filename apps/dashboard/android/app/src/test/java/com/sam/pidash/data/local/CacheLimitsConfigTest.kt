@@ -29,8 +29,8 @@ class CacheLimitsConfigTest {
     @Test fun changingProviderTakesEffectOnNextSaveWithoutRebuild() = runBlocking {
         var limits = LiveDetailCacheLimits(
             maxEntries = 2,
-            maxTotalBytes = 64 * 1024 * 1024,
-            maxEntryBytes = 1536 * 1024,
+            maxTotalBytes = LiveDetailCacheLimits.DEFAULT_MAX_TOTAL_BYTES,
+            maxEntryBytes = LiveDetailCacheLimits.DEFAULT_MAX_ENTRY_BYTES,
         )
         val cache = EncryptedLiveDetailCache(directory.toFile(), AesGcmLiveDetailCipher { aesKey }) { limits }
 

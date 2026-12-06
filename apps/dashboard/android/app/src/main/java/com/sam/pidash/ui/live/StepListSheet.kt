@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,9 +42,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sam.pidash.domain.model.LiveTimelineItem
+import com.sam.pidash.ui.common.FailureGlyph
 import com.sam.pidash.ui.common.MetaAction
 import com.sam.pidash.ui.common.PulsingDot
 import com.sam.pidash.ui.common.StatusDot
+import com.sam.pidash.ui.common.SuccessGlyph
 import com.sam.pidash.ui.theme.Hairline
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Radii
@@ -280,19 +281,20 @@ private fun StepListRow(index: Int, step: LiveTimelineItem, onOpen: () -> Unit) 
     }
 }
 
+/**
+ * The row's one state mark. A failure is the shared red cross — the same shape the conversation's
+ * tool summary uses — and the row writes `失败` beside it, so neither list nor colour carries the
+ * state alone. Running breathes, an unknown state stays a quiet dot, and only a settled step gets
+ * the check.
+ */
 @Composable
 private fun StepStatusGlyph(step: LiveTimelineItem) {
     val scheme = MaterialTheme.colorScheme
     when {
-        step.isError || step.status == "error" -> StatusDot(scheme.error, size = 6.dp)
+        step.isError || step.status == "error" -> FailureGlyph()
         step.status == "running" -> PulsingDot(scheme.primary)
         stepStatusLabel(step) == UNKNOWN_LABEL -> StatusDot(scheme.onSurfaceVariant, size = 6.dp)
-        else -> Icon(
-            Icons.Filled.Check,
-            contentDescription = null,
-            modifier = Modifier.size(14.dp),
-            tint = scheme.primary,
-        )
+        else -> SuccessGlyph()
     }
 }
 

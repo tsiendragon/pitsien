@@ -27,6 +27,14 @@ import com.sam.pidash.ui.theme.PiType
 import java.text.DateFormat
 import java.util.Date
 
+/**
+ * What the session really published about ongoing work, plus whether it is current.
+ *
+ * A cached or reconnecting session keeps its real `subagentWorkflow` snapshot instead of having
+ * it thrown away: dropping it is what made a long conversation look like nothing was ever
+ * delegated. The snapshot is not evidence of work *now*, so every "is it running" answer is
+ * gated on [isLive] and the UI marks the kept record as the last sync ([isStale]).
+ */
 internal data class LiveWorkState(
     val isLive: Boolean,
     val agentRunning: Boolean,
@@ -36,12 +44,18 @@ internal data class LiveWorkState(
     val proofJobs: LiveProofJobs? = null,
     val subagentWorkflow: LiveSubagentWorkflow? = null,
 ) {
-    val isExecuting: Boolean get() = agentRunning || (backgroundCount ?: 0) > 0 ||
-        (proofJobs?.running ?: 0) > 0 || (subagentWorkflow?.isExecuting ?: false)
+    /** Last known snapshot, already labelled: callers must not present it as current work. */
+    val isStale: Boolean get() = !isLive
+    val isExecuting: Boolean get() = isLive && (
+        agentRunning || (backgroundCount ?: 0) > 0 ||
+            (proofJobs?.running ?: 0) > 0 || (subagentWorkflow?.isExecuting ?: false)
+        )
     val isWorking: Boolean get() = isExecuting || schedule != null || (proofJobs?.active ?: 0) > 0 ||
-        (subagentWorkflow?.isWorking ?: false)
-    val hasAttention: Boolean get() = subagentWorkflow?.hasAttention == true
-    val subagentWorkflowLabel: String? get() = subagentWorkflow?.summaryLabel
+        (isLive && subagentWorkflow?.isWorking == true)
+    val hasAttention: Boolean get() = isLive && subagentWorkflow?.hasAttention == true
+
+    /** Live activity only; a kept snapshot is described by its own stale marker instead. */
+    val subagentWorkflowLabel: String? get() = if (isLive) subagentWorkflow?.summaryLabel else null
     /** Shown only once the session has published proof jobs; settled-only lists stay quiet. */
     val proofJobsLabel: String? get() = proofJobs?.takeIf { it.jobs.isNotEmpty() }?.let { jobs ->
         val parts = buildList {
@@ -82,7 +96,10 @@ internal fun liveWorkState(
         schedule = schedule?.takeIf { fresh },
         needsInput = needsInput && fresh,
         proofJobs = proofJobs?.takeIf { fresh },
-        subagentWorkflow = subagentWorkflow?.takeIf { fresh },
+        // Kept on purpose: a session that is briefly cached or reconnecting still has real
+        // subagent/workflow records, and the reader must find them instead of an empty tail.
+        // Nothing here claims they are current — see [LiveWorkState.isStale].
+        subagentWorkflow = subagentWorkflow,
     )
 }
 
@@ -124,7 +141,11 @@ internal fun LiveWorkStatusBar(
                 )
             }
         }
-        state.subagentWorkflow?.summaryParts?.takeIf { it.isNotEmpty() }?.let { parts ->
+        // Only a live snapshot may be described as running here. A cached/reconnecting session
+        // keeps its real records (see [LiveWorkState.subagentWorkflow]) but they are described by
+        // the conversation's stale-marked work row instead, so the same job is never shown twice
+        // and never as work that is happening now.
+        if (state.isLive) state.subagentWorkflow?.summaryParts?.takeIf { it.isNotEmpty() }?.let { parts ->
             FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()

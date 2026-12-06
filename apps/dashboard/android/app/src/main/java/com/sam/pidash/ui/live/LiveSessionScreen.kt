@@ -96,6 +96,7 @@ import com.sam.pidash.domain.model.sessionTreeRows
 import com.sam.pidash.domain.model.normalizeQuote
 import com.sam.pidash.domain.model.selectionLabel
 import com.sam.pidash.data.repo.PiDashRepository
+import com.sam.pidash.data.repo.LiveHistoryState
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.operationLabel
 import com.sam.pidash.domain.model.runningOperationStatus
@@ -115,6 +116,7 @@ private data class LiveScrollObservation(
     val scrolling: Boolean,
     val automatic: Boolean,
     val count: Int,
+    val firstKey: Any?,
     val lastIndex: Int?,
     val lastEnd: Int,
     val viewportEnd: Int,
@@ -149,6 +151,7 @@ fun LiveSessionScreen(
     val details by live.details.collectAsState()
     val cachedSnapshots by live.cachedSnapshots.collectAsState()
     val cachedSnapshot = cachedSnapshots[sessionKey]
+    val historyState = live.history.collectAsState().value[sessionKey]
     val leases by live.leases.collectAsState()
     val errors by live.errors.collectAsState()
     val backendStates by live.backendStates.collectAsState()
@@ -521,12 +524,21 @@ fun LiveSessionScreen(
         backgroundStale = backgroundStale,
         proofJobs = workState.proofJobsLabel,
     )
-    // One row per conversation row plus the pinned work line plus the single tail item — the same
-    // rule the timeline lays out, so the empty state and the scroll follower agree with the list.
-    val visibleCount = conversationItemCount(conversationRows, visibleWork, conversationTail)
+    // One row per conversation row plus the top history item plus the single tail item — the
+    // same rule the timeline lays out, so the empty state and the scroll follower agree with the
+    // list.
+    val historyHeader = conversationHistoryHeader(
+        state = historyState,
+        offline = cachedSnapshot != null,
+        retained = detail?.entriesTruncated == true,
+    )
+    val visibleCount = conversationItemCount(conversationRows, visibleWork, conversationTail, historyHeader)
     val visibleTail: Any? = if (conversationTail.isEmpty) {
         conversationRows.lastOrNull()
     } else conversationTail
+    fun loadOlder() {
+        if (historyHeader.canLoad) scope.launch { live.loadOlder(sessionKey) }
+    }
 
     // Opening/subscribing is strictly read-only. Repository owns foreground handling
     // and releasing our lease when the focused screen is disposed.
@@ -540,17 +552,24 @@ fun LiveSessionScreen(
     LaunchedEffect(listState, scrollPolicy, nearLatestThreshold) {
         snapshotFlow {
             val layout = listState.layoutInfo
+            val first = layout.visibleItemsInfo.firstOrNull()
             val last = layout.visibleItemsInfo.lastOrNull()
             LiveScrollObservation(
                 listState.isScrollInProgress, automaticScroll, layout.totalItemsCount,
+                first?.key,
                 last?.index, (last?.offset ?: 0) + (last?.size ?: 0), layout.viewportEndOffset,
             )
         }.collect { observation ->
             if (observation.scrolling && !observation.automatic && observation.count > 0) {
-                scrollPolicy.onUserScroll(isNearLatest(
-                    observation.count, observation.lastIndex, observation.lastEnd,
-                    observation.viewportEnd, nearLatestThreshold,
-                ))
+                // An older page filling in above the reader is not "the reader went back to the
+                // newest message"; only a position that really is near the tail re-enables
+                // following, so a prepend can never pull the list to the bottom.
+                scrollPolicy.onUserScroll(
+                    isNearLatest(
+                        observation.count, observation.lastIndex, observation.lastEnd,
+                        observation.viewportEnd, nearLatestThreshold,
+                    ) && !isHistoryPrepend(observation.firstKey),
+                )
             }
         }
     }
@@ -717,6 +736,8 @@ fun LiveSessionScreen(
                 val projectName = summary?.cwd?.trimEnd('/')?.substringAfterLast('/')?.ifBlank { summary.cwd } ?: "pi"
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val showHeaderActions = maxWidth >= 600.dp && LocalDensity.current.fontScale <= 1.3f
+                // Narrow screens and huge type drop the extra words, never the entry itself.
+                val compactGoalChip = maxWidth < 480.dp || LocalDensity.current.fontScale > 1.2f
                 Row(
                     Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -756,15 +777,12 @@ fun LiveSessionScreen(
                                     modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(
-                                    listOfNotNull(projectName, summary?.model?.id).joinToString(" · "),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = PiType.caption,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            SessionSubtitleRow(
+                                goal = goalState,
+                                subtitle = listOfNotNull(projectName, summary?.model?.id).joinToString(" · "),
+                                compactGoal = compactGoalChip,
+                                onOpenGoal = { notice = null; showGoal = true },
+                            )
                         }
                     }
                     // On narrow screens these remain available in the overflow menu.
@@ -1461,6 +1479,8 @@ fun LiveSessionScreen(
                     fullDetailLoading = fullDetailLoading,
                     fullDetailError = fullDetailError,
                     onLoadFullDetail = ::loadFullDetail,
+                    history = historyHeader,
+                    onLoadOlder = ::loadOlder,
                     work = visibleWork,
                     workStale = workStale,
                     tail = conversationTail,

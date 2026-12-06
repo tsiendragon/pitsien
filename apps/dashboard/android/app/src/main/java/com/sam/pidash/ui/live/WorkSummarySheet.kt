@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -45,8 +44,10 @@ import com.sam.pidash.data.remote.LiveSubagentWorkflow
 import com.sam.pidash.data.remote.LiveWorkCompletion
 import com.sam.pidash.data.remote.LiveWorkflowRecord
 import com.sam.pidash.data.remote.liveWorkStatusLabel
+import com.sam.pidash.ui.common.FailureGlyph
 import com.sam.pidash.ui.common.PulsingDot
 import com.sam.pidash.ui.common.StatusDot
+import com.sam.pidash.ui.common.SuccessGlyph
 import com.sam.pidash.ui.theme.Hairline
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Radii
@@ -81,6 +82,20 @@ private val WORK_SETTLED_STATUSES = setOf(
 )
 
 /**
+ * One real work item as the summary line may say it: the Workbench's own `label`, plus the
+ * workflow's own stage/task progress when it published one. [failed] is the record's own
+ * status, so the line can show the shared failure cross instead of a neutral dot.
+ */
+internal data class LiveWorkItem(
+    val label: String,
+    val progress: String? = null,
+    val failed: Boolean = false,
+)
+
+/** Longest result excerpt the one-line summary may show; the sheet has the whole body. */
+private const val WORK_RESULT_EXCERPT = 48
+
+/**
  * Real counts for one Workbench snapshot, derived once so the conversation line and the sheet
  * can never disagree.
  *
@@ -90,7 +105,9 @@ private val WORK_SETTLED_STATUSES = setOf(
  * - completed: records that already settled, where a `subagent-workbench-completion` record
  *   covers a job the current snapshot no longer lists.
  *
- * Nothing here is estimated: every number comes from a field the projection actually read.
+ * The labels behind the counts are kept too: a reader needs to know *which* job is running, not
+ * only how many. Nothing here is estimated — every value comes from a field the projection
+ * actually read, and a workflow's progress is its own `currentStage`/task counts.
  */
 internal data class LiveWorkSummary(
     val agentsRunning: Int = 0,
@@ -98,6 +115,12 @@ internal data class LiveWorkSummary(
     val workflowsActive: Int = 0,
     val workflowsPending: Int = 0,
     val completed: Int = 0,
+    /** Running work in the order the Workbench published it, labels and real progress only. */
+    val runningItems: List<LiveWorkItem> = emptyList(),
+    /** Work that needs a human, never overlapping [runningItems]. */
+    val pendingItems: List<LiveWorkItem> = emptyList(),
+    /** First line of the newest completion that really carried a result body. */
+    val latestResult: String? = null,
 ) {
     val running: Int get() = agentsRunning + workflowsActive
     val pending: Int get() = agentsPending + workflowsPending
@@ -113,6 +136,38 @@ internal data class LiveWorkSummary(
         }
 
     val headline: String? get() = parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+
+    /** The one item a reader needs first: running work, else the work waiting for them. */
+    val focus: LiveWorkItem? get() = runningItems.firstOrNull() ?: pendingItems.firstOrNull()
+
+    /**
+     * Whether the focused record really reported a failure. Only then may the summary line show
+     * the red cross: work that merely waits for a human (`待处理`) keeps the quiet dot, because a
+     * cross there would claim something broke when nothing did.
+     */
+    val focusFailed: Boolean get() = focus?.failed == true
+
+    /**
+     * The single line the conversation draws.
+     *
+     * Priority is what is happening *now*: the real label of the running work (one item names
+     * itself, several become `名称 等 N 项`), the state word, and a workflow's own progress. With
+     * nothing active, a settled snapshot collapses to how many results were recorded, so the
+     * door stays one line instead of listing history nobody asked for.
+     */
+    val primaryLine: String?
+        get() {
+            val first = focus
+            return when {
+                first != null -> listOfNotNull(
+                    if (active > 1) "${first.label} 等 $active 项" else first.label,
+                    if (runningItems.isNotEmpty()) "运行中" else "待处理",
+                    first.progress,
+                ).joinToString(" · ")
+                completed > 0 -> "$completed 项结果记录"
+                else -> null
+            }
+        }
 }
 
 internal fun liveWorkSummary(work: LiveSubagentWorkflow?): LiveWorkSummary {
@@ -131,6 +186,18 @@ internal fun liveWorkSummary(work: LiveSubagentWorkflow?): LiveWorkSummary {
         completed = work.agents.count { it.status in WORK_SETTLED_STATUSES } +
             work.workflows.count { it.status in WORK_SETTLED_STATUSES } +
             unlistedCompletions,
+        // A record that is active is listed as running even when it also needs attention;
+        // everything else that needs a human is pending. Neither list can hold a record twice.
+        runningItems = work.agents.filter { it.isActive }.map { LiveWorkItem(it.label) } +
+            work.workflows.filter { it.isActive }
+                .map { LiveWorkItem(it.label, it.progressLabel, it.hasFailed) },
+        pendingItems = work.agents.filter { it.hasAttention && !it.isActive }.map { LiveWorkItem(it.label) } +
+            work.workflows.filter { (it.hasFailed || it.isPaused) && !it.isActive }
+                .map { LiveWorkItem(it.label, it.progressLabel, it.hasFailed) },
+        latestResult = work.completions.lastOrNull { !it.output.isNullOrBlank() }?.output
+            ?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.let { line ->
+                if (line.length > WORK_RESULT_EXCERPT) line.take(WORK_RESULT_EXCERPT - 1) + "…" else line
+            },
     )
 }
 
@@ -140,6 +207,10 @@ internal fun liveWorkSummary(work: LiveSubagentWorkflow?): LiveWorkSummary {
  *
  * It exists only while the snapshot has something to say (see [liveWorkSummary]); a session
  * with no subagent/workflow record renders no row at all, so no empty chrome is added.
+ *
+ * The breathing dot is the only motion, and it never carries the state by itself: the line
+ * beside it names the real job and says `运行中` / `待处理` in words, so a screenshot, a greyscale
+ * render or TalkBack reads the same thing.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -152,12 +223,14 @@ internal fun WorkSummaryRow(
     val description = remember(summary, stale) {
         buildList {
             add("查看$WorkSummaryTitle")
-            addAll(summary.parts)
+            summary.primaryLine?.let(::add)
+            if (summary.primaryLine == null) addAll(summary.parts)
             if (stale) add("上次同步，只读")
         }.joinToString("，")
     }
     Row(
         Modifier.fillMaxWidth()
+            .testTag(WorkSummaryRowTag)
             .clip(Radii.chip)
             .background(scheme.surfaceVariant.copy(alpha = Tints.Block))
             .clickable(onClickLabel = "查看$WorkSummaryTitle", role = Role.Button, onClick = onOpen)
@@ -168,39 +241,59 @@ internal fun WorkSummaryRow(
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
         when {
-            summary.pending > 0 -> StatusDot(scheme.error, size = 6.dp)
-            summary.running > 0 -> PulsingDot(scheme.primary)
-            else -> Icon(
-                Icons.Filled.Check,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = scheme.primary,
-            )
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                Text(
-                    WorkSummaryTitle,
-                    style = PiType.footnote.copy(fontWeight = FontWeight.SemiBold),
-                    color = scheme.onSurface,
-                )
-                if (summary.running > 0) Text(
-                    "${summary.running} 项进行中",
-                    style = PiType.micro.copy(fontWeight = FontWeight.SemiBold),
-                    color = scheme.primary,
-                )
-                if (summary.pending > 0) Text(
-                    "${summary.pending} 项待处理",
-                    style = PiType.micro.copy(fontWeight = FontWeight.SemiBold),
-                    color = scheme.error,
+            // Something is happening: breathe, whatever else the snapshot also reports. The tag
+            // is the motion's test hook — the state word beside it carries the meaning.
+            // A kept (stale) snapshot is real history, so it stays visible, but motion is the one
+            // signal that reads as "now": it gets the quiet dot and the line below says
+            // 上次同步 · 只读 instead of claiming the work is running.
+            summary.running > 0 -> if (stale) {
+                StatusDot(scheme.onSurfaceVariant, size = 6.dp)
+            } else {
+                PulsingDot(
+                    scheme.primary,
+                    modifier = Modifier.testTag(WorkSummaryRunningTag),
                 )
             }
+            // A record that really reported a failure gets the shared red cross, exactly like a
+            // failed tool run; work that merely waits keeps the quiet dot.
+            summary.focusFailed -> FailureGlyph()
+            summary.pending > 0 -> StatusDot(scheme.error, size = 6.dp)
+            else -> SuccessGlyph()
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
             Text(
-                if (stale) "上次同步 · 只读" else summary.headline ?: "只读记录",
-                style = PiType.monoMicro,
+                WorkSummaryTitle,
+                style = PiType.footnote.copy(fontWeight = FontWeight.SemiBold),
+                color = scheme.onSurface,
+            )
+            summary.primaryLine?.let { line ->
+                Text(
+                    line,
+                    style = PiType.caption,
+                    color = when {
+                        summary.running > 0 -> scheme.onSurfaceVariant
+                        summary.pending > 0 -> scheme.error
+                        else -> scheme.onSurfaceVariant
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            // Only a settled snapshot has room for the result itself, and only when the record
+            // really carried a body; the sheet still holds the whole text.
+            if (summary.active == 0) summary.latestResult?.let { result ->
+                Text(
+                    "最近结果：$result",
+                    style = PiType.monoMicro,
+                    color = scheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (stale) Text(
+                "上次同步 · 只读",
+                style = PiType.micro.copy(fontWeight = FontWeight.SemiBold),
                 color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         Icon(
@@ -400,18 +493,19 @@ private fun WorkStatusText(status: String, attention: Boolean, running: Boolean)
     )
 }
 
+/**
+ * The row glyph follows the record's own state: something running breathes, a record that really
+ * failed gets the shared red cross, work that only waits for a human keeps the quiet dot, and a
+ * settled record gets the quiet check. The status word is always written beside it.
+ */
 @Composable
-private fun WorkGlyph(attention: Boolean, running: Boolean) {
+private fun WorkGlyph(failed: Boolean, attention: Boolean, running: Boolean) {
     val scheme = MaterialTheme.colorScheme
     when {
-        attention -> StatusDot(scheme.error, size = 6.dp)
         running -> PulsingDot(scheme.primary)
-        else -> Icon(
-            Icons.Filled.Check,
-            contentDescription = null,
-            modifier = Modifier.size(14.dp),
-            tint = scheme.onSurfaceVariant,
-        )
+        failed -> FailureGlyph()
+        attention -> StatusDot(scheme.error, size = 6.dp)
+        else -> SuccessGlyph(tint = scheme.onSurfaceVariant)
     }
 }
 
@@ -425,7 +519,7 @@ private fun AgentRow(agent: LiveSubagentRecord) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
-        WorkGlyph(attention = agent.hasAttention, running = agent.isActive)
+        WorkGlyph(failed = false, attention = agent.hasAttention, running = agent.isActive)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
             Text(
                 agent.label,
@@ -457,6 +551,7 @@ private fun WorkflowRow(workflow: LiveWorkflowRecord) {
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
         WorkGlyph(
+            failed = workflow.hasFailed,
             attention = workflow.hasFailed || workflow.isPaused,
             running = workflow.isActive,
         )
@@ -510,8 +605,8 @@ private fun CompletionRow(completion: LiveWorkCompletion, work: LiveSubagentWork
         completion.sessionId?.let { "会话 $it" },
         completion.runId?.let { "运行 $it" },
     ).joinToString(" · ")
-    // The glyph follows the status the record really reported: a failed job gets the error dot
-    // (with its "失败" text below), never the tick that means success.
+    // The glyph follows the status the record really reported: a failed job gets the shared red
+    // cross (with its "失败" text below), never the tick that means success.
     val failed = completion.status.lowercase() in FAILED_STATUSES
     Row(
         Modifier.fillMaxWidth()
@@ -525,12 +620,7 @@ private fun CompletionRow(completion: LiveWorkCompletion, work: LiveSubagentWork
                 .testTag(if (failed) CompletionGlyphFailedTag else CompletionGlyphDoneTag),
             contentAlignment = Alignment.Center,
         ) {
-            if (failed) StatusDot(scheme.error, size = 6.dp) else Icon(
-                Icons.Filled.Check,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = scheme.onSurfaceVariant,
-            )
+            if (failed) FailureGlyph() else SuccessGlyph(tint = scheme.onSurfaceVariant)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
             Text(

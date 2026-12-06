@@ -20,6 +20,17 @@ sealed interface MdBlock {
     data object Rule : MdBlock
 }
 
+/**
+ * One top-level block together with the source lines it came from.
+ *
+ * `endLine` is exclusive, so `lines.subList(startLine, endLine)` is the block exactly as the
+ * author wrote it — no trailing blank separator: the source between two blocks is precisely the
+ * gap the parser skipped. The transcript preview uses this to clip at block boundaries: a table
+ * or a fence is never cut in the middle, and a clipped preview can still be re-parsed as the
+ * same blocks. Block equality stays line-free (`parse` drops the spans), so nothing else changes.
+ */
+data class MdBlockSpan(val block: MdBlock, val startLine: Int, val endLine: Int)
+
 sealed interface MdInline {
     data class Text(val value: String) : MdInline
     data class Code(val value: String) : MdInline
@@ -35,15 +46,22 @@ object MarkdownParser {
     private val LIST_ITEM = Regex("^(\\s*)([-*+]|(\\d{1,9})[.)])\\s+(.*)$")
     private val TABLE_DIVIDER = Regex("^\\s*\\|?\\s*:?-{1,}:?\\s*(\\|\\s*:?-{1,}:?\\s*)*\\|?\\s*$")
 
-    fun parse(markdown: String): List<MdBlock> {
+    fun parse(markdown: String): List<MdBlock> = parseSpans(markdown).map { it.block }
+
+    /** The same blocks as [parse], each with the source lines it occupies. */
+    fun parseSpans(markdown: String): List<MdBlockSpan> {
         val lines = markdown.replace("\r\n", "\n").replace('\r', '\n').split('\n')
-        val out = mutableListOf<MdBlock>()
+        val out = mutableListOf<MdBlockSpan>()
         var i = 0
         while (i < lines.size) {
+            val start = i
             val raw = lines[i]
             val trimmed = raw.trim()
-            when {
-                trimmed.isEmpty() -> i++
+            if (trimmed.isEmpty()) {
+                i++
+                continue
+            }
+            val block: MdBlock = when {
                 trimmed.startsWith("```") -> {
                     val language = trimmed.removePrefix("```").trim().takeIf { it.isNotEmpty() }
                     val body = StringBuilder()
@@ -52,39 +70,49 @@ object MarkdownParser {
                         body.append(lines[i]).append('\n')
                         i++
                     }
-                    if (i < lines.size) i++ // closing fence
-                    out += MdBlock.Code(language, body.toString().trimEnd('\n'))
+                    // The closing fence belongs to the block: a kept fence is a closed fence.
+                    if (i < lines.size) i++
+                    MdBlock.Code(language, body.toString().trimEnd('\n'))
                 }
                 HEADING.matches(trimmed) -> {
                     val match = HEADING.matchEntire(trimmed)!!
-                    out += MdBlock.Heading(match.groupValues[1].length, match.groupValues[2].trim())
                     i++
+                    MdBlock.Heading(match.groupValues[1].length, match.groupValues[2].trim())
                 }
-                RULE.matches(trimmed) -> { out += MdBlock.Rule; i++ }
+                RULE.matches(trimmed) -> {
+                    i++
+                    MdBlock.Rule
+                }
                 trimmed.startsWith(">") -> {
                     val quoted = mutableListOf<String>()
                     while (i < lines.size && lines[i].trim().startsWith(">")) {
                         quoted += lines[i].trim().removePrefix(">").removePrefix(" ").trimEnd()
                         i++
                     }
-                    out += MdBlock.Quote(parse(quoted.joinToString("\n")))
+                    MdBlock.Quote(parse(quoted.joinToString("\n")))
                 }
                 isTableStart(lines, i) -> {
                     val header = splitRow(lines[i])
-                    val align = splitRow(lines[i + 1]).map {
+                    // Every row is normalized to the header's width: a short row gets empty
+                    // cells, a long one drops the extra cells. The renderer then has one
+                    // rectangular grid and cannot draw a row that is out of step.
+                    val markers = splitRow(lines[i + 1])
+                    val align = List(header.size) { column ->
+                        val marker = markers.getOrNull(column).orEmpty()
                         when {
-                            it.startsWith(":") && it.endsWith(":") -> "center"
-                            it.endsWith(":") -> "end"
+                            marker.startsWith(":") && marker.endsWith(":") -> "center"
+                            marker.endsWith(":") -> "end"
                             else -> "start"
                         }
                     }
                     i += 2
                     val rows = mutableListOf<List<String>>()
                     while (i < lines.size && lines[i].contains('|') && lines[i].isNotBlank()) {
-                        rows += splitRow(lines[i])
+                        val cells = splitRow(lines[i])
+                        rows += List(header.size) { column -> cells.getOrNull(column).orEmpty() }
                         i++
                     }
-                    out += MdBlock.Table(header, rows, align)
+                    MdBlock.Table(header, rows, align)
                 }
                 LIST_ITEM.matches(raw) -> {
                     val ordered = LIST_ITEM.matchEntire(raw)!!.groupValues[2].first().isDigit()
@@ -103,7 +131,7 @@ object MarkdownParser {
                             i++
                         }
                     }
-                    out += MdBlock.Bullets(ordered, start, items)
+                    MdBlock.Bullets(ordered, start, items)
                 }
                 else -> {
                     val paragraph = mutableListOf<String>()
@@ -111,9 +139,10 @@ object MarkdownParser {
                         paragraph += lines[i].trim()
                         i++
                     }
-                    if (paragraph.isNotEmpty()) out += MdBlock.Paragraph(paragraph.joinToString("\n"))
+                    MdBlock.Paragraph(paragraph.joinToString("\n"))
                 }
             }
+            out += MdBlockSpan(block, start, i)
         }
         return out
     }
@@ -134,7 +163,60 @@ object MarkdownParser {
         return head.contains('|') && divider.contains('-') && divider.contains('|') && TABLE_DIVIDER.matches(divider)
     }
 
-    private fun splitRow(line: String): List<String> = line.trim().trim('|').split('|').map { it.trim() }
+    /**
+     * One table row split into raw cell text.
+     *
+     * A `|` is only a separator when it is outside a code span and not escaped: cells like
+     * `` `a|b` `` (an inline command) and `--flag\|other` stay in one piece instead of being
+     * torn into two columns and shifting the whole row.
+     *
+     * The border pipes are borders, not columns: the leading row of `|| a | b ||` is the same
+     * two columns as `| a | b |`, and `|` on its own is one empty cell. The trimming happens
+     * after the scan, on the cell list: an empty cell between two pipes stays (it is a real
+     * empty column), only the holes opened by the closing border are dropped.
+     */
+    internal fun splitRow(line: String): List<String> {
+        val row = line.trim()
+        val cells = mutableListOf<String>()
+        val cell = StringBuilder()
+        var i = 0
+        var codeFence = 0
+        while (i < row.length) {
+            val ch = row[i]
+            when {
+                ch == '\\' && i + 1 < row.length && row[i + 1] == '|' -> {
+                    cell.append('|')
+                    i += 2
+                }
+                ch == '`' -> {
+                    val run = row.substring(i).takeWhile { it == '`' }.length
+                    if (codeFence == 0) codeFence = run else if (codeFence == run) codeFence = 0
+                    repeat(run) { cell.append('`') }
+                    i += run
+                }
+                ch == '|' && codeFence == 0 -> {
+                    cells += cell.toString().trim()
+                    cell.setLength(0)
+                    i++
+                }
+                else -> {
+                    cell.append(ch)
+                    i++
+                }
+            }
+        }
+        cells += cell.toString().trim()
+        // Border pipes are borders, not columns. A *run* of them is still one border per side
+        // (`|| a | b ||` is the same two columns as `| a | b |`), so as many leading/trailing
+        // empty cells as there were consecutive pipes are dropped — but no more: in `| | b |`
+        // the first cell really is an empty column, because the pipes are not adjacent.
+        // A row that is nothing but pipes collapses to a single empty cell instead of nothing.
+        val leadingPipes = row.takeWhile { it == '|' }.length
+        val trailingPipes = row.takeLastWhile { it == '|' }.length
+        repeat(leadingPipes) { if (cells.size > 1 && cells.first().isEmpty()) cells.removeAt(0) }
+        repeat(trailingPipes) { if (cells.size > 1 && cells.last().isEmpty()) cells.removeAt(cells.lastIndex) }
+        return cells
+    }
 
     /**
      * Inline parsing with the small superset the answers use. Backticks win over
