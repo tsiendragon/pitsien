@@ -105,7 +105,68 @@ class LiveFeaturesTest {
         assertFalse(work.agents.any { it.id == "child" })
         val workflow = work.workflows.first { it.id == "wf-1" }
         assertEquals("阶段 2/2 · 任务 1/2 完成", workflow.progressLabel)
+        assertTrue(workflow.launches.isEmpty())
+        assertEquals(listOf("s1", "s2"), workflow.stages.map { it.id })
+        assertEquals("running", workflow.stages[1].status)
+        assertEquals("t2", workflow.stages[1].tasks.single().id)
         assertEquals("需处理", liveWorkStatusLabel("blocked"))
+    }
+
+    @Test fun publishedWorkflowLaunchMatchesOnlyItsExactWorkflowId() {
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-w","toolName":"subagent_workflow","details":{"status":"running","background":true,"workId":"work-w","workflowId":"wf-1"}}}}"""
+        val snapshot = event("subagent-workflow", """{
+            "conversations":{"items":[{"id":"other-agent","label":"独立 Agent","status":"running"}]},
+            "workflows":{"items":[
+                {"id":"wf-1","label":"发布流程","status":"running","currentStage":1,"stages":[
+                    {"id":"stage-a","label":"准备","status":"completed","tasks":[
+                        {"id":"task-a","label":"检查输入","status":"completed","sessionId":"session-a","runId":"run-a"}
+                    ]},
+                    {"id":"stage-b","label":"执行","status":"running","tasks":[
+                        {"id":"task-b","label":"运行检查","status":"failed","sessionId":"session-b","runId":"run-b","error":"真实错误"}
+                    ]}
+                ]},
+                {"id":"wf-other","label":"未关联流程","status":"running","stages":[]}
+            ]}
+        }""")
+        val work = subagentWorkflow(detail(start, snapshot))!!
+        val workflow = work.workflows.first { it.id == "wf-1" }
+        assertEquals(listOf(LiveWorkflowLaunch("call-w", "work-w", "wf-1")), workflow.launches)
+        assertTrue(work.workflows.first { it.id == "wf-other" }.launches.isEmpty())
+        assertEquals("准备", workflow.stages[0].label)
+        val task = workflow.stages[1].tasks.single()
+        assertEquals("运行检查", task.label)
+        assertEquals("failed", task.status)
+        assertEquals("session-b", task.sessionId)
+        assertEquals("run-b", task.runId)
+        assertEquals("真实错误", task.error)
+
+        val mismatch = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-other","toolName":"subagent_workflow","details":{"workId":"work-w","workflowId":"different-wf"}}}}"""
+        assertTrue(subagentWorkflow(detail(mismatch, snapshot))!!.workflows.all { it.launches.isEmpty() })
+    }
+
+    @Test fun workflowLaunchRequiresExactIdsAndNeverUsesTitleOrOrder() {
+        val call = """{"type":"message_end","data":{"message":{"role":"assistant","content":[{"type":"toolCall","id":"call-w","name":"subagent_workflow","arguments":{"label":"同名流程"}}]}}}"""
+        val noWorkflowId = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-w","toolName":"subagent_workflow","details":{"workId":"work-w","status":"running"}}}}"""
+        val noCallId = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_workflow","details":{"workId":"work-w","workflowId":"wf-1","status":"running"}}}}"""
+        val snapshot = event("subagent-workflow", """{"conversations":{"items":[]},"workflows":{"items":[{"id":"wf-1","label":"同名流程","status":"running","stages":[]}]}}""")
+        assertTrue(subagentWorkflow(detail(call, noWorkflowId, snapshot))!!.workflows.single().launches.isEmpty())
+        assertTrue(subagentWorkflow(detail(call, noCallId, snapshot))!!.workflows.single().launches.isEmpty())
+
+        // Old transcript fallback still retains the unassociated workflow record, without a row.
+        val fallback = subagentWorkflow(detail(call, noCallId))!!.workflows.single()
+        assertEquals("wf-1", fallback.id)
+        assertTrue(fallback.launches.isEmpty())
+    }
+
+    @Test fun workflowFallbackRetainsItsExactLaunchAndRealTaskDetails() {
+        val call = """{"type":"message_end","data":{"message":{"role":"assistant","content":[{"type":"toolCall","id":"call-w","name":"subagent_workflow","arguments":{"label":"发布检查"}}]}}}"""
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-w","toolName":"subagent_workflow","details":{"status":"queued","background":true,"workId":"work-w","workflowId":"wf-1","stages":[{"id":"s1","label":"唯一阶段","status":"queued","tasks":[{"id":"t1","label":"子任务","status":"queued","sessionId":"session-1","runId":"run-1","error":"保留的原错误"}]}]}}}}"""
+        val workflow = subagentWorkflow(detail(call, start))!!.workflows.single()
+        assertEquals(listOf(LiveWorkflowLaunch("call-w", "work-w", "wf-1")), workflow.launches)
+        assertEquals("唯一阶段", workflow.stages.single().label)
+        assertEquals("子任务", workflow.stages.single().tasks.single().label)
+        assertEquals("run-1", workflow.stages.single().tasks.single().runId)
+        assertEquals("保留的原错误", workflow.stages.single().tasks.single().error)
     }
 
     @Test fun subagentWorkflowFallsBackToCountsWhenItemsAreAbsent() {
@@ -164,6 +225,7 @@ class LiveFeaturesTest {
         val running = subagentWorkflow(detail(call, start))!!
         assertEquals(1, running.workflowsActive)
         assertEquals("发布检查", running.workflows.single().label)
+        assertEquals("call-w", running.workflows.single().launches.single().toolCallId)
         assertEquals("1 个工作流进行中", running.summaryLabel)
 
         val done = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_results","details":{"status":"completed","mode":"status","pending":[],"completed":[{"workId":"work-w","kind":"workflow","status":"completed"}]},"content":[{"type":"text","text":"work-w · workflow · completed · 发布检查"}]}}}"""

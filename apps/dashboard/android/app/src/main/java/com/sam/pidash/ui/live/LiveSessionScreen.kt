@@ -479,7 +479,9 @@ fun LiveSessionScreen(
     val copyText = rememberCopyText()
     // The one conversation, in projection order: user bubbles, card-less replies and one grey
     // summary line per run of tool calls.
-    val conversationRows = remember(timeline) { groupConversation(timeline) }
+    val conversationRows = remember(timeline, subagentWorkList) {
+        groupConversation(timeline, subagentWorkList?.workflows.orEmpty())
+    }
     // The same grouping the detail page uses, kept only for the breadcrumb row count.
     val rows = remember(timeline) { groupActivityDetail(timeline) }
     val backendState = backendStates[sessionKey.backendId]
@@ -535,7 +537,12 @@ fun LiveSessionScreen(
         offline = cachedSnapshot != null,
         retained = detail?.entriesTruncated == true,
     )
-    val visibleCount = conversationItemCount(conversationRows, visibleWork, conversationTail, historyHeader)
+    val visibleCount = conversationItemCount(
+        conversationRows,
+        visibleWork?.takeIf { liveWorkSummary(workOutsideTimeline(it, conversationRows)).hasAny },
+        conversationTail,
+        historyHeader,
+    )
     val visibleTail: Any? = if (conversationTail.isEmpty) {
         conversationRows.lastOrNull()
     } else conversationTail
@@ -1397,24 +1404,6 @@ fun LiveSessionScreen(
                     style = PiType.footnote,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-            if (detail?.compact == true) {
-                Row(
-                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text("精简同步：图片、思考与命令输出按需加载", style = PiType.caption, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        fullDetailError?.let { Text(it, style = PiType.micro, color = MaterialTheme.colorScheme.error) }
-                    }
-                    if (fullDetailLoading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    else TextButton(
-                        enabled = !fullDetailLoading,
-                        onClick = ::loadFullDetail,
-                    ) { Text("加载完整记录") }
-                }
             }
             val backend = backendStates[sessionKey.backendId]
             // A disk snapshot can outlive the reconnect: say so instead of letting a stale

@@ -23,6 +23,13 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import com.sam.pidash.data.remote.LiveSubagentRecord
+import com.sam.pidash.data.remote.LiveSubagentWorkflow
+import com.sam.pidash.data.remote.LiveWorkCompletion
+import com.sam.pidash.data.remote.LiveWorkflowLaunch
+import com.sam.pidash.data.remote.LiveWorkflowRecord
+import com.sam.pidash.data.remote.LiveWorkflowStage
+import com.sam.pidash.data.remote.LiveWorkflowTask
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.ui.live.ConversationHistoryHeader
 import com.sam.pidash.ui.live.ConversationScrollAnchor
@@ -43,10 +50,17 @@ import com.sam.pidash.ui.live.conversationItemCount
 import com.sam.pidash.ui.live.MessageContentSheetTag
 import com.sam.pidash.ui.live.MessageContentTitle
 import com.sam.pidash.ui.live.StepListTag
+import com.sam.pidash.ui.live.WorkSummaryRowTag
+import com.sam.pidash.ui.live.WorkSummaryTitle
+import com.sam.pidash.ui.live.WorkflowDetailSheetTag
+import com.sam.pidash.ui.live.WorkflowRowRunningTag
+import com.sam.pidash.ui.live.WorkflowRowTag
 import com.sam.pidash.ui.live.conversationRowKeys
 import com.sam.pidash.ui.live.groupConversation
 import com.sam.pidash.ui.live.toolArgumentPreview
 import com.sam.pidash.ui.live.toolOperationSummary
+import com.sam.pidash.ui.live.workOutsideTimeline
+import com.sam.pidash.ui.live.workflowTimelineStatus
 import com.sam.pidash.ui.markdown.charIndexOf
 import com.sam.pidash.ui.markdown.tapCharAt
 import com.sam.pidash.ui.markdown.textLayoutResult
@@ -119,6 +133,29 @@ class ConversationTimelineTest {
         reply("a2", "构建通过，测试有一处失败。"),
         user("u2", "再跑一次"),
         step("s4", "bash", """{"command":"npm test"}""", "执行中…", status = "running"),
+    )
+
+    private fun workflow(
+        callId: String = "call-wf",
+        id: String = "wf-1",
+        status: String = "running",
+    ) = LiveWorkflowRecord(
+        id = id,
+        label = "发布检查",
+        status = status,
+        currentStage = 1,
+        stageCount = 2,
+        taskTotal = 2,
+        taskDone = 1,
+        launches = listOf(LiveWorkflowLaunch(callId, "work-wf", id)),
+        stages = listOf(
+            LiveWorkflowStage("stage-1", "准备", "completed", listOf(
+                LiveWorkflowTask("task-1", "检查输入", "completed", "session-1", "run-1"),
+            )),
+            LiveWorkflowStage("stage-2", "执行", "running", listOf(
+                LiveWorkflowTask("task-2", "运行检查", "failed", "session-2", "run-2", "断言失败"),
+            )),
+        ),
     )
 
     private fun manySteps(count: Int = 24) = listOf(user("u", "扫一遍仓库")) + (1..count).map { n ->
@@ -237,6 +274,101 @@ class ConversationTimelineTest {
 
     private fun copied() = clipboard().primaryClip?.getItemAt(0)?.text?.toString()
 
+    @Test
+    fun exactWorkflowLaunchReplacesOnlyItsCallAtTheOriginalPosition() {
+        val before = step("before", "bash", "", "ok")
+        val launch = step("wf", "subagent_workflow", "", "accepted")
+        val after = step("after", "read", "", "ok")
+        val unrelated = workflow(callId = "call-other", id = "wf-other")
+        val rows = groupConversation(listOf(before, launch, after), listOf(workflow(), unrelated))
+
+        assertEquals(
+            listOf(ConversationRow.Tools::class.java, ConversationRow.Workflow::class.java, ConversationRow.Tools::class.java),
+            rows.map { it.javaClass },
+        )
+        assertEquals("before", (rows[0] as ConversationRow.Tools).items.single().id)
+        assertEquals("wf", (rows[1] as ConversationRow.Workflow).item.id)
+        assertEquals("wf-1", (rows[1] as ConversationRow.Workflow).workflow.id)
+        assertEquals("after", (rows[2] as ConversationRow.Tools).items.single().id)
+        assertEquals(listOf("conv-tools:call-before", "conv-workflow:call-wf", "conv-tools:call-after"), conversationRowKeys(rows))
+
+        // Missing/mismatched call IDs cannot turn the launch into a workflow by list order.
+        assertTrue(groupConversation(listOf(launch), listOf(unrelated)).none { it is ConversationRow.Workflow })
+        assertTrue(groupConversation(listOf(launch.copy(toolCallId = null)), listOf(workflow())).none { it is ConversationRow.Workflow })
+    }
+
+    @Test
+    fun representedWorkflowAndItsCompletionLeaveOnlyTheBottomSummary() {
+        val represented = workflow()
+        val unassociated = workflow(callId = "call-none", id = "wf-other").copy(label = "独立流程", launches = emptyList())
+        val agent = LiveSubagentRecord("agent-1", "独立 Agent", "running")
+        val work = LiveSubagentWorkflow(
+            agents = listOf(agent),
+            workflows = listOf(represented, unassociated),
+            agentsTotal = 1,
+            agentsRunning = 1,
+            workflowsTotal = 2,
+            workflowsActive = 2,
+            completions = listOf(
+                LiveWorkCompletion("work-wf", "workflow", "completed"),
+                LiveWorkCompletion("work-other", "workflow", "completed"),
+            ),
+        )
+        val rows = groupConversation(listOf(step("wf", "subagent_workflow", "", "accepted")), listOf(represented))
+        val remaining = workOutsideTimeline(work, rows)!!
+        assertEquals(listOf("wf-other"), remaining.workflows.map { it.id })
+        assertEquals(listOf("agent-1"), remaining.agents.map { it.id })
+        assertEquals(listOf("work-other"), remaining.completions.map { it.workId })
+        assertEquals(1, remaining.workflowsTotal)
+        assertEquals(1, remaining.workflowsActive)
+        // No actual row means no removal, even if an association exists elsewhere in the projection.
+        assertEquals(work, workOutsideTimeline(work, groupConversation(conversation())))
+    }
+
+    @Test
+    fun everyLaunchOfOneWorkflowKeepsItsOwnPositionAndPartialHistoryKeepsSummary() {
+        val repeated = workflow().copy(launches = listOf(
+            LiveWorkflowLaunch("call-wf", "work-first", "wf-1"),
+            LiveWorkflowLaunch("call-retry", "work-retry", "wf-1"),
+        ))
+        val items = listOf(
+            step("wf", "subagent_workflow", "", "accepted"),
+            step("retry", "subagent_workflow", "", "accepted").copy(toolCallId = "call-retry"),
+        )
+        val rows = groupConversation(items, listOf(repeated))
+        assertEquals(listOf("call-wf", "call-retry"), rows.filterIsInstance<ConversationRow.Workflow>().map { it.launch.toolCallId })
+        assertEquals(listOf("work-first", "work-retry"), rows.filterIsInstance<ConversationRow.Workflow>().map { it.launch.workId })
+        val allRepresented = workOutsideTimeline(LiveSubagentWorkflow(workflows = listOf(repeated), workflowsTotal = 1), rows)!!
+        assertTrue(allRepresented.workflows.isEmpty())
+        val partial = workOutsideTimeline(
+            LiveSubagentWorkflow(workflows = listOf(repeated), workflowsTotal = 1),
+            groupConversation(items.take(1), listOf(repeated)),
+        )!!
+        assertEquals(listOf("wf-1"), partial.workflows.map { it.id })
+    }
+
+    @Test
+    fun repeatedWorkflowLaunchOpensOnlyThatLaunchIdentity() {
+        val repeated = workflow().copy(launches = listOf(
+            LiveWorkflowLaunch("call-wf", "work-first", "wf-1"),
+            LiveWorkflowLaunch("call-retry", "work-retry", "wf-1"),
+        ))
+        val rows = groupConversation(
+            listOf(step("wf", "subagent_workflow", "", "accepted"), step("retry", "subagent_workflow", "", "accepted").copy(toolCallId = "call-retry")),
+            listOf(repeated),
+        )
+        compose.setContent {
+            PiDashTheme { ConversationTimeline(rows = rows) }
+        }
+        compose.onNodeWithContentDescription("调用 call-retry", substring = true).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(WorkflowDetailSheetTag).assertExists()
+        compose.onNodeWithText("调用 call-retry", substring = true).assertExists()
+        compose.onNodeWithText("工作 work-retry", substring = true).assertExists()
+        compose.onAllNodesWithText("调用 call-wf", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("工作 work-first", substring = true).assertCountEquals(0)
+    }
+
     /* ------------------------------------------------- pure grouping rules */
 
     @Test
@@ -354,6 +486,58 @@ class ConversationTimelineTest {
         assertEquals(listOf("s2"), tools[1].items.map { it.id })
     }
 
+    @Test
+    fun workflowRowOpensFocusedStageAndTaskDetailWithoutBottomDuplicate() {
+        val launch = step("wf", "subagent_workflow", "", "accepted")
+        val rows = groupConversation(listOf(user("u", "发布"), launch, reply("a", "已启动")), listOf(workflow()))
+        val work = LiveSubagentWorkflow(
+            workflows = listOf(workflow()),
+            workflowsTotal = 1,
+            workflowsActive = 1,
+            completions = listOf(LiveWorkCompletion("work-wf", "workflow", "completed")),
+        )
+        compose.setContent {
+            PiDashTheme {
+                Surface(Modifier.fillMaxSize()) {
+                    ConversationTimeline(rows = rows, work = work)
+                }
+            }
+        }
+        compose.onNodeWithTag(WorkflowRowTag).assertIsDisplayed()
+        compose.onNodeWithContentDescription("查看工作流详情：发布检查", substring = true).assertExists()
+        compose.onNodeWithTag(WorkSummaryRowTag).assertDoesNotExist()
+        compose.onAllNodesWithText("subagent_workflow", substring = true).assertCountEquals(0)
+
+        compose.onNodeWithTag(WorkflowRowTag).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(WorkflowDetailSheetTag).assertExists()
+        compose.onNodeWithText("工作流详情").assertExists()
+        compose.onNodeWithText("检查输入").assertExists()
+        compose.onNodeWithTag(WorkflowDetailSheetTag).performScrollToNode(hasText("运行检查"))
+        compose.onNodeWithText("运行检查").assertExists()
+        compose.onNodeWithText("失败").assertExists()
+        compose.onNodeWithText("会话 session-2 · 运行 run-2").assertExists()
+        compose.onNodeWithText("错误：断言失败").assertExists()
+        compose.onAllNodesWithText(WorkSummaryTitle).assertCountEquals(0)
+    }
+
+    @Test
+    fun staleWorkflowRowAndDetailNeverImplyCurrentExecution() {
+        val rows = groupConversation(listOf(step("wf", "subagent_workflow", "", "accepted")), listOf(workflow()))
+        assertTrue(workflowTimelineStatus(workflow(), stale = true).contains("上次同步"))
+        compose.setContent {
+            PiDashTheme {
+                ConversationTimeline(rows = rows, workStale = true)
+            }
+        }
+        compose.onNodeWithContentDescription("上次同步：运行中（状态可能已变化）", substring = true).assertExists()
+        compose.onNodeWithTag(WorkflowRowRunningTag, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag(WorkflowRowTag).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("上次同步 · 只读：状态可能已经变化；重新连接后自动更新。").assertExists()
+        compose.onNodeWithTag(WorkflowDetailSheetTag).assertExists()
+    }
+
     /* ---------------------------------------------------- rendered surface */
 
     @Test
@@ -436,7 +620,7 @@ class ConversationTimelineTest {
 
         compose.onNodeWithText("2 步").performClick()
         compose.waitForIdle()
-        // Opening on a compact snapshot asks for the full record once, like the session chrome.
+        // Opening on a compact snapshot asks for the full record once; the sheet keeps the door.
         compose.runOnIdle { assertEquals(1, loads) }
         compose.onNodeWithText("精简同步：命令参数与输出按需加载").assertExists()
         capture("conversation-steps-compact.png")

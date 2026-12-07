@@ -37,6 +37,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sam.pidash.data.remote.LiveSubagentWorkflow
+import com.sam.pidash.data.remote.LiveWorkflowLaunch
+import com.sam.pidash.data.remote.LiveWorkflowRecord
+import com.sam.pidash.data.remote.liveWorkStatusLabel
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.isDetailThinking
 import com.sam.pidash.domain.model.isDetailTool
@@ -59,19 +62,19 @@ import kotlinx.serialization.json.jsonObject
  *
  * Reading order is the projection's real order (`projectLiveTimeline`), so a message that
  * arrives between two tool calls stays between them instead of being hoisted into a card
- * header. Four shapes only:
+ * header. Five shapes only:
  *
  * - a user turn keeps the existing compact bubble,
  * - an assistant turn keeps the existing card-less Markdown body,
  * - a run of tool calls becomes one grey summary line that opens the existing
  *   [StepListSheet] → [StepDetailDialog] drill-down,
- * - the end of the conversation (the agent's own status line, real subagent/workflow work and
- *   the real background card) is one appended item at the current tail of the transcript.
+ * - an exactly associated workflow launch replaces its generic tool row in place and opens
+ *   [WorkflowDetailSheet],
+ * - the end of the conversation (the agent's own status line, unrepresented work and the real
+ *   background card) is one appended item at the current tail of the transcript.
  *
- * Subagent/workflow work used to be pinned above the transcript. In a long conversation that
- * header sits a thousand rows away from where the reader is, which is why real screenshots
- * showed no delegation at all: the work has to end the conversation, next to the main agent's
- * own status line, not start it.
+ * Workflows with a real launch row no longer need the persistent summary. Work without such a
+ * row remains at the end of the conversation, next to the main agent's own status line.
  *
  * Thinking prose is never retained by the protocol, so a thinking-only block collapses to the
  * existing badge. Counts in the summary come from the items themselves; nothing is invented
@@ -89,6 +92,15 @@ internal sealed interface ConversationRow {
     data class Thinking(val items: List<LiveTimelineItem>) : ConversationRow {
         override val id: String get() = "conv-thinking:${items.first().id}"
         val count: Int get() = items.sumOf { it.thinkingCount }
+    }
+
+    /** One exactly associated workflow launch, replacing its generic tool-call row in place. */
+    data class Workflow(
+        val item: LiveTimelineItem,
+        val workflow: LiveWorkflowRecord,
+        val launch: LiveWorkflowLaunch,
+    ) : ConversationRow {
+        override val id: String get() = "conv-workflow:${item.toolCallId ?: item.id}"
     }
 
     data class Tools(val items: List<LiveTimelineItem>) : ConversationRow {
@@ -114,10 +126,16 @@ internal sealed interface ConversationRow {
  * line a reader taps; a thinking-only run never splits a tool run in two, and neither run is
  * merged across a message, so turns cannot bleed into each other.
  */
-internal fun groupConversation(items: List<LiveTimelineItem>): List<ConversationRow> {
+internal fun groupConversation(
+    items: List<LiveTimelineItem>,
+    workflows: List<LiveWorkflowRecord> = emptyList(),
+): List<ConversationRow> {
     val rows = mutableListOf<ConversationRow>()
     val tools = mutableListOf<LiveTimelineItem>()
     val thoughts = mutableListOf<LiveTimelineItem>()
+    val workflowsByCall = workflows.flatMap { workflow ->
+        workflow.launches.map { launch -> launch.toolCallId to (workflow to launch) }
+    }.toMap()
     fun flush() {
         if (tools.isNotEmpty()) {
             rows += ConversationRow.Tools(tools.toList())
@@ -131,8 +149,16 @@ internal fun groupConversation(items: List<LiveTimelineItem>): List<Conversation
     items.forEach { item ->
         when {
             isDetailTool(item) -> {
-                if (thoughts.isNotEmpty()) flush()
-                tools += item
+                val match = item.toolCallId?.let(workflowsByCall::get)
+                if (match != null) {
+                    // The exact launch gets its own row, even between other consecutive tools.
+                    // Its position is the projection's original call/result position.
+                    flush()
+                    rows += ConversationRow.Workflow(item, match.first, match.second)
+                } else {
+                    if (thoughts.isNotEmpty()) flush()
+                    tools += item
+                }
             }
             isDetailThinking(item) -> {
                 if (tools.isNotEmpty()) flush()
@@ -150,6 +176,36 @@ internal fun groupConversation(items: List<LiveTimelineItem>): List<Conversation
     }
     flush()
     return rows
+}
+
+/** Only a workflow with a row actually in this timeline leaves the persistent bottom summary. */
+internal fun workOutsideTimeline(
+    work: LiveSubagentWorkflow?,
+    rows: List<ConversationRow>,
+): LiveSubagentWorkflow? {
+    if (work == null) return null
+    val represented = rows.filterIsInstance<ConversationRow.Workflow>()
+    if (represented.isEmpty()) return work
+    // One workflow can have several exact launches. It is represented only when every launch
+    // is present; a partial/truncated transcript must not hide the rest in the bottom summary.
+    val fullyRepresented = work.workflows.filter { workflow ->
+        workflow.launches.isNotEmpty() && workflow.launches.all { launch ->
+            represented.any { it.workflow.id == workflow.id && it.launch == launch }
+        }
+    }
+    val representedIds = fullyRepresented.mapTo(HashSet<String>()) { it.id }
+    val workIds = fullyRepresented.flatMapTo(HashSet<String>()) { workflow ->
+        workflow.launches.mapNotNull { launch -> launch.workId }
+    }
+    val workflows = work.workflows.filter { it.id !in representedIds }
+    return work.copy(
+        workflows = workflows,
+        workflowsTotal = workflows.size,
+        workflowsActive = workflows.count { it.isActive },
+        workflowsFailed = workflows.count { it.hasFailed },
+        workflowsPaused = workflows.count { it.isPaused },
+        completions = work.completions.filter { it.workId !in workIds },
+    )
 }
 
 /** Tag on the timeline list so tests can read it like a reader would. */
@@ -197,6 +253,8 @@ internal fun conversationRowKeys(rows: List<ConversationRow>): List<String> {
             is ConversationRow.Message -> "conv-message:${row.item.id.ifBlank { "message" }}"
             is ConversationRow.Thinking ->
                 "conv-thinking:${row.items.firstOrNull()?.id.orEmpty().ifBlank { "thinking" }}"
+            is ConversationRow.Workflow ->
+                "conv-workflow:${row.item.toolCallId?.takeIf { it.isNotBlank() } ?: row.item.id.ifBlank { "workflow" }}"
             is ConversationRow.Tools ->
                 "conv-tools:${row.items.firstOrNull()?.let(::stepKeyOf) ?: "tool"}"
         }
@@ -309,10 +367,23 @@ internal fun ConversationTimeline(
         if (openGroupKey != null && openTarget == null) openGroupKey = null
     }
 
+    // The detail sheet follows the same stable launch identity across streaming snapshots.
+    var openWorkflowKey by remember { mutableStateOf<String?>(null) }
+    val openWorkflowTarget = openWorkflowKey?.let { key ->
+        val index = rowKeys.indexOf(key)
+        (rows.getOrNull(index) as? ConversationRow.Workflow)
+    }
+    LaunchedEffect(openWorkflowKey, openWorkflowTarget == null) {
+        if (openWorkflowKey != null && openWorkflowTarget == null) openWorkflowKey = null
+    }
+
+    // Remove only rows that really were created by exact association. The screen's overall
+    // work menu intentionally keeps its separate, unfiltered projection.
+    val summaryWork = remember(work, rows) { workOutsideTimeline(work, rows) }
     // Only content-stable identities take part, so a cache refresh that adds no row keeps the
     // list (and its scroll anchor) untouched.
-    val workSummary = remember(work) { liveWorkSummary(work) }
-    val showWorkSummary = work != null && workSummary.hasAny
+    val workSummary = remember(summaryWork) { liveWorkSummary(summaryWork) }
+    val showWorkSummary = summaryWork != null && workSummary.hasAny
     // The open sheet is anchored on the snapshot it was opened for, never on the row: streaming
     // work keeps it open and updates it, and it only closes when nothing is left to show.
     var workSummaryOpen by remember { mutableStateOf(false) }
@@ -326,7 +397,7 @@ internal fun ConversationTimeline(
     // or to the newest message.
     var pendingAnchor by remember { mutableStateOf<ConversationScrollAnchor?>(null) }
     val showHistory = history?.visible == true
-    val showTail = (work != null && showWorkSummary) || !tail.isEmpty
+    val showTail = (summaryWork != null && showWorkSummary) || !tail.isEmpty
     // Non-null exactly when the top item is laid out, so the builder below reads one value.
     val historyHeader = history?.takeIf { it.visible }
     LaunchedEffect(rowKeys, showHistory, showTail) {
@@ -375,6 +446,11 @@ internal fun ConversationTimeline(
                     modifier = Modifier.fillMaxWidth()
                         .semantics { contentDescription = "思考 ${row.count} 次" },
                 )
+                is ConversationRow.Workflow -> ConversationWorkflowRow(
+                    row = row,
+                    stale = workStale,
+                    onOpen = { openWorkflowKey = rowKeys[index] },
+                )
                 is ConversationRow.Tools -> ConversationToolSummary(
                     row = row,
                     onOpen = {
@@ -399,7 +475,7 @@ internal fun ConversationTimeline(
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
                     tail.statusLine?.let { ConversationStatusLine(it) }
-                    if (work != null && showWorkSummary) WorkSummaryRow(
+                    if (summaryWork != null && showWorkSummary) WorkSummaryRow(
                         summary = workSummary,
                         stale = workStale,
                         onOpen = { workSummaryOpen = true },
@@ -438,9 +514,18 @@ internal fun ConversationTimeline(
         )
     }
 
-    if (workSummaryOpen && work != null) {
+    openWorkflowTarget?.let { row ->
+        WorkflowDetailSheet(
+            workflow = row.workflow,
+            launch = row.launch,
+            stale = workStale,
+            onDismiss = { openWorkflowKey = null },
+        )
+    }
+
+    if (workSummaryOpen && summaryWork != null) {
         WorkSummarySheet(
-            work = work,
+            work = summaryWork,
             stale = workStale,
             onDismiss = { workSummaryOpen = false },
         )
@@ -470,6 +555,82 @@ internal fun conversationItemCount(
     val historyItems = if (history?.visible == true) 1 else 0
     return historyItems + rows.size + tailItems
 }
+
+/** Written status for a live snapshot, or an explicitly historical status for cached data. */
+internal fun workflowTimelineStatus(workflow: LiveWorkflowRecord, stale: Boolean): String =
+    if (stale) "上次同步：${liveWorkStatusLabel(workflow.status)}（状态可能已变化）"
+    else liveWorkStatusLabel(workflow.status)
+
+/** One launch in its original transcript position; the only action is opening read-only detail. */
+@Composable
+private fun ConversationWorkflowRow(
+    row: ConversationRow.Workflow,
+    stale: Boolean,
+    onOpen: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val workflow = row.workflow
+    val status = workflowTimelineStatus(workflow, stale)
+    val description = listOfNotNull(
+        "查看工作流详情：${workflow.label}",
+        "调用 ${row.launch.toolCallId}",
+        status,
+        workflow.progressLabel,
+        if (stale) "只读" else null,
+    ).joinToString("，")
+    Row(
+        Modifier.fillMaxWidth()
+            .testTag(WorkflowRowTag)
+            .clip(Radii.chip)
+            .background(scheme.surfaceVariant.copy(alpha = Tints.Block))
+            .clickable(onClickLabel = "查看工作流 ${workflow.label}", role = Role.Button, onClick = onOpen)
+            .semantics(mergeDescendants = true) { contentDescription = description }
+            .heightIn(min = 48.dp)
+            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+    ) {
+        when {
+            workflow.hasFailed -> FailureGlyph()
+            workflow.isActive && !stale -> PulsingDot(
+                scheme.primary,
+                modifier = Modifier.testTag(WorkflowRowRunningTag),
+            )
+            workflow.isActive || workflow.isPaused -> StatusDot(scheme.onSurfaceVariant, size = 6.dp)
+            else -> SuccessGlyph(tint = scheme.onSurfaceVariant)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
+            Text(
+                workflow.label,
+                style = PiType.footnote.copy(fontWeight = FontWeight.SemiBold),
+                color = if (workflow.hasFailed) scheme.error else scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                listOfNotNull("工作流", status, workflow.progressLabel).joinToString(" · "),
+                style = PiType.caption,
+                color = if (workflow.hasFailed) scheme.error else scheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (stale) Text(
+                "上次同步 · 只读",
+                style = PiType.micro,
+                color = scheme.onSurfaceVariant,
+            )
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = scheme.onSurfaceVariant,
+        )
+    }
+}
+
+internal const val WorkflowRowTag = "conversation-workflow-row"
+internal const val WorkflowRowRunningTag = "conversation-workflow-running"
 
 /**
  * A block of consecutive tool calls as one grey line — the shape Claude Code's phone app uses

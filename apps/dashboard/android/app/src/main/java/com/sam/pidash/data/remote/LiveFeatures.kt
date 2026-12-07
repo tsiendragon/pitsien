@@ -283,6 +283,29 @@ internal data class LiveSubagentRecord(
     val hasAttention: Boolean get() = needsAttention || stalled || status in LIVE_WORK_ATTENTION_STATUSES
 }
 
+/** Exact transcript launch association. Both IDs come from one tool result, never inference. */
+internal data class LiveWorkflowLaunch(
+    val toolCallId: String,
+    val workId: String? = null,
+    val workflowId: String? = null,
+)
+
+internal data class LiveWorkflowTask(
+    val id: String,
+    val label: String,
+    val status: String,
+    val sessionId: String? = null,
+    val runId: String? = null,
+    val error: String? = null,
+)
+
+internal data class LiveWorkflowStage(
+    val id: String,
+    val label: String,
+    val status: String,
+    val tasks: List<LiveWorkflowTask> = emptyList(),
+)
+
 internal data class LiveWorkflowRecord(
     val id: String,
     val label: String,
@@ -292,6 +315,9 @@ internal data class LiveWorkflowRecord(
     val taskTotal: Int = 0,
     val taskDone: Int = 0,
     val taskFailed: Int = 0,
+    /** Exact transcript launches for this same session/detail; a retried workflow may have several. */
+    val launches: List<LiveWorkflowLaunch> = emptyList(),
+    val stages: List<LiveWorkflowStage> = emptyList(),
 ) {
     val isActive: Boolean get() = status in LIVE_WORKFLOW_ACTIVE_STATUSES
     val hasFailed: Boolean get() = status in LIVE_WORK_ATTENTION_STATUSES
@@ -461,22 +487,91 @@ private fun decodeSubagentRecord(value: JsonObject): LiveSubagentRecord? {
     )
 }
 
+private fun JsonObject.workText(key: String): String? =
+    str(key)?.trim()?.takeIf { it.isNotEmpty() }
+
+private fun decodeWorkflowTask(value: JsonObject): LiveWorkflowTask? {
+    val id = value.workText("id") ?: return null
+    return LiveWorkflowTask(
+        id = id,
+        label = value.workText("label") ?: value.workText("task") ?: id,
+        status = liveWorkStatus(value),
+        sessionId = value.workText("sessionId"),
+        runId = value.workText("runId"),
+        error = value.workText("error"),
+    )
+}
+
+private fun decodeWorkflowStage(value: JsonObject): LiveWorkflowStage? {
+    val id = value.workText("id") ?: return null
+    return LiveWorkflowStage(
+        id = id,
+        label = value.workText("label") ?: id,
+        status = liveWorkStatus(value),
+        tasks = (value["tasks"] as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonObject)?.let(::decodeWorkflowTask) },
+    )
+}
+
 private fun decodeWorkflowRecord(value: JsonObject): LiveWorkflowRecord? {
-    val id = value.str("id")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    val label = value.str("label")?.trim()?.takeIf { it.isNotEmpty() } ?: id
-    val stages = value["stages"] as? JsonArray
-    val tasks = stages.orEmpty().mapNotNull { it as? JsonObject }
-        .flatMap { stage -> (stage["tasks"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject } }
+    val id = value.workText("id") ?: return null
+    val label = value.workText("label") ?: id
+    val stageValues = (value["stages"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+    val stages = stageValues.mapNotNull(::decodeWorkflowStage)
+    val tasks = stageValues.flatMap { stage ->
+        (stage["tasks"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+    }
     return LiveWorkflowRecord(
         id = id,
         label = label,
         status = value.str("status")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "unknown",
         currentStage = value.int("currentStage"),
-        stageCount = stages?.size ?: 0,
+        stageCount = stages.size,
         taskTotal = tasks.size,
         taskDone = tasks.count { liveWorkStatus(it) in LIVE_WORK_COMPLETED_STATUSES },
         taskFailed = tasks.count { liveWorkStatus(it) in LIVE_WORK_ATTENTION_STATUSES },
+        stages = stages,
     )
+}
+
+/** One accepted background workflow launch, anchored only by its exact result call ID. */
+private data class WorkflowLaunchResult(
+    val toolCallId: String,
+    val workId: String?,
+    val workflowId: String?,
+)
+
+private fun workflowLaunchResults(detail: LiveDetail): List<WorkflowLaunchResult> {
+    return detail.entries.mapNotNull { raw ->
+        val message = liveEntryMessage(raw) ?: return@mapNotNull null
+        if (message.str("role") != "toolResult" || message.str("toolName") != "subagent_workflow") {
+            return@mapNotNull null
+        }
+        val values = message["details"] as? JsonObject ?: return@mapNotNull null
+        val toolCallId = message.workText("toolCallId") ?: return@mapNotNull null
+        val workId = values.workText("workId")
+        val workflowId = values.workText("workflowId")
+        // Background accepted results carry both IDs. A completed synchronous result has no
+        // accepted launch, and missing IDs must never fall back to title/time/order matching.
+        if (workId == null && workflowId == null) return@mapNotNull null
+        WorkflowLaunchResult(toolCallId, workId, workflowId)
+    }
+}
+
+private fun associatePublishedWorkflows(
+    detail: LiveDetail,
+    work: LiveSubagentWorkflow,
+): LiveSubagentWorkflow {
+    val launches = workflowLaunchResults(detail)
+    if (launches.isEmpty() || work.workflows.isEmpty()) return work
+    // The workflow ID in this one result must equal the published workflow ID. Work ID alone
+    // is deliberately not enough: it is not the published record's identity.
+    return work.copy(workflows = work.workflows.map { workflow ->
+        val exact = launches.filter { it.workflowId == workflow.id }
+            .map { LiveWorkflowLaunch(it.toolCallId, it.workId, it.workflowId) }
+            .distinctBy { it.toolCallId }
+        if (exact.isEmpty()) workflow else workflow.copy(launches = exact)
+    })
 }
 
 internal fun decodeSubagentWorkflow(snapshot: JsonObject): LiveSubagentWorkflow? {
@@ -532,9 +627,16 @@ private fun fallbackSubagentWorkflow(
         )
     }
 
-    fun workflow(id: String, label: String?, status: String?, details: JsonObject? = null) {
+    fun workflow(
+        id: String,
+        label: String?,
+        status: String?,
+        details: JsonObject? = null,
+        launch: LiveWorkflowLaunch? = null,
+    ) {
         val previous = workflows[id]
         val stages = details?.get("stages") as? JsonArray
+        val stageDetails = stages?.mapNotNull { (it as? JsonObject)?.let(::decodeWorkflowStage) }
         val tasks = stages.orEmpty().mapNotNull { it as? JsonObject }
             .flatMap { stage -> (stage["tasks"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject } }
         val currentStage = stages?.let { list ->
@@ -555,6 +657,11 @@ private fun fallbackSubagentWorkflow(
                 .takeIf { tasks.isNotEmpty() } ?: previous?.taskDone ?: 0,
             taskFailed = tasks.count { it.str("status")?.trim()?.lowercase() in LIVE_WORK_ATTENTION_STATUSES }
                 .takeIf { tasks.isNotEmpty() } ?: previous?.taskFailed ?: 0,
+            launches = previous?.launches.orEmpty().let { existing ->
+                if (launch == null) existing
+                else existing.filterNot { it.toolCallId == launch.toolCallId } + launch
+            },
+            stages = stageDetails ?: previous?.stages.orEmpty(),
         )
     }
 
@@ -595,9 +702,16 @@ private fun fallbackSubagentWorkflow(
             "subagent_workflow" -> {
                 val workId = details.str("workId")?.trim()?.takeIf { it.isNotEmpty() }
                 val workflowId = details.str("workflowId")?.trim()?.takeIf { it.isNotEmpty() } ?: workId
+                val toolCallId = message.workText("toolCallId")
                 if (workflowId != null) {
                     if (workId != null) workflowByWorkId[workId] = workflowId
-                    workflow(workflowId, details.str("label") ?: callLabel, details.str("status"), details)
+                    workflow(
+                        workflowId,
+                        details.str("label") ?: callLabel,
+                        details.str("status"),
+                        details,
+                        toolCallId?.let { LiveWorkflowLaunch(it, workId, workflowId) },
+                    )
                 }
             }
             "subagent_results" -> {
@@ -700,7 +814,8 @@ internal fun subagentWorkflow(detail: LiveDetail?): LiveSubagentWorkflow? {
         // A published snapshot (including an explicit clear) is authoritative;
         // transcript fallback is only for sessions that never had the feature.
         val snapshot = entry["snapshot"] as? JsonObject ?: return null
-        return decodeSubagentWorkflow(snapshot)?.copy(completions = completions)
+        val work = decodeSubagentWorkflow(snapshot)?.copy(completions = completions) ?: return null
+        return detail?.let { associatePublishedWorkflows(it, work) } ?: work
     }
     return fallbackSubagentWorkflow(detail, completions)
 }
