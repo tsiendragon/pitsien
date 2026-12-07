@@ -5,6 +5,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.runtime.CompositionLocalProvider
 import com.sam.pidash.domain.model.AppTheme
 import androidx.core.view.WindowCompat
@@ -15,11 +20,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import com.sam.pidash.domain.model.SessionKey
+import com.sam.pidash.ui.markdown.CachingMathRenderer
+import com.sam.pidash.ui.markdown.LocalMathRenderer
+import com.sam.pidash.ui.markdown.WebViewMathRenderer
 import com.sam.pidash.ui.nav.AppNav
 import com.sam.pidash.ui.theme.PiDashTheme
 
 /** Single-activity Compose host. */
 class MainActivity : ComponentActivity() {
+    internal lateinit var mathRenderer: WebViewMathRenderer
+        private set
+
+    override fun onDestroy() {
+        mathRenderer.dispose()
+        super.onDestroy()
+    }
+
     override fun onStart() {
         super.onStart()
         (application as PiDashApp).repository.live.setForeground(true)
@@ -61,6 +77,8 @@ class MainActivity : ComponentActivity() {
         val repo = (application as PiDashApp).repository
         val displayPrefs = (application as PiDashApp).displayPrefs
         val settingsPrefs = (application as PiDashApp).settingsPrefs
+        mathRenderer = WebViewMathRenderer(this)
+        val cachedMath = CachingMathRenderer(mathRenderer)
         setContent {
             val fontScale by displayPrefs.fontScale.collectAsState()
             val theme by displayPrefs.theme.collectAsState()
@@ -84,10 +102,14 @@ class MainActivity : ComponentActivity() {
             )
             CompositionLocalProvider(
                 LocalDensity provides adjustedDensity,
+                LocalMathRenderer provides cachedMath,
                 com.sam.pidash.ui.theme.LocalCodeScale provides codeScale.multiplier,
             ) {
                 PiDashTheme(darkTheme = dark) {
-                    AppNav(repo)
+                    Box {
+                        AndroidView(factory = { mathRenderer.host }, modifier = Modifier.size(1.dp))
+                        AppNav(repo)
+                    }
                 }
             }
         }

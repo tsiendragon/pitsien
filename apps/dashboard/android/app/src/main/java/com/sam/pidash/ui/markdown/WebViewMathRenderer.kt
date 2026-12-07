@@ -8,7 +8,10 @@ import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceError
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -19,7 +22,7 @@ import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 import kotlin.math.max
-import kotlin.math.roundToInt
+
 
 /** Where KaTeX lives inside the APK. Nothing outside this prefix may ever be loaded. */
 internal const val MathAssetPrefix = "file:///android_asset/katex/"
@@ -38,24 +41,8 @@ internal fun mathAssetRequestAllowed(url: String?): Boolean {
     return !clean.removePrefix(MathAssetPrefix).contains("..")
 }
 
-/**
- * The document the math WebView loads: KaTeX from the APK, one inline-block target, nothing else.
- *
- * Kept as a function so the "assets only, no storage, no bridge" contract is inspectable in a
- * test instead of living in a comment.
- */
-internal fun mathDocument(): String = """
-    <!doctype html>
-    <html><head><meta charset="utf-8">
-    <link rel="stylesheet" href="${MathAssetPrefix}katex.min.css">
-    <script src="${MathAssetPrefix}katex.min.js"></script>
-    <style>
-      html,body{margin:0;padding:0;border:0;background:transparent;overflow:hidden}
-      #out{display:inline-block;line-height:1.2}
-      #out .katex{white-space:nowrap}
-    </style></head>
-    <body><span id="out"></span></body></html>
-""".trimIndent()
+/** The self-contained math document is an APK asset, so the main request is allowlisted too. */
+internal const val MathDocumentUrl = MathAssetPrefix + "index.html"
 
 /**
  * Typesetting call run inside the page. Returns JSON `{ok:true,w,h}` in CSS pixels or `{ok:false}`.
@@ -66,21 +53,43 @@ internal fun mathDocument(): String = """
 internal fun mathTypesetScript(tex: String, display: Boolean, color: String, fontSizeCssPx: Float): String {
     return """
         (function(){
+          var resources = performance.getEntriesByType('resource').map(function(r) {
+            return {name:r.name, duration:r.duration, bytes:r.transferSize};
+          });
           var out = document.getElementById('out');
-          if (!window.katex) { return JSON.stringify({ok:false, reason:'no-katex'}); }
+          var fonts = {status:document.fonts.status, size:document.fonts.size};
+          if (!window.katex) {
+            return JSON.stringify({ok:false, reason:'no-katex', resources:resources, fonts:fonts,
+              html:document.documentElement.outerHTML});
+          }
           out.style.color = ${jsString(color)};
           out.style.fontSize = ${jsString("${fontSizeCssPx}px")};
           try {
             katex.render(${jsString(tex)}, out, {displayMode: $display, throwOnError: true, strict: false});
           } catch (e) {
             out.textContent = '';
-            return JSON.stringify({ok:false, reason: String((e && e.message) || e)});
+            return JSON.stringify({ok:false, reason: String((e && e.message) || e),
+              resources:resources, fonts:fonts});
           }
           var r = out.getBoundingClientRect();
-          return JSON.stringify({ok:true, w: r.width, h: r.height});
+          window.mathFontsReady = false;
+          document.fonts.ready.then(function(){ window.mathFontsReady = true; });
+          fonts = {status:document.fonts.status, size:document.fonts.size};
+          return JSON.stringify({ok:true, w: r.width, h: r.height,
+            resources:resources, fonts:fonts, katexVersion:katex.version});
         })()
     """.trimIndent()
 }
+
+private const val SettledBoxScript = """
+    (function(){
+      if (!window.mathFontsReady || document.fonts.status !== 'loaded') return JSON.stringify({ready:false});
+      var r = document.getElementById('out').getBoundingClientRect();
+      return JSON.stringify({ready:true,w:r.width,h:r.height,fonts:{status:document.fonts.status,
+        size:document.fonts.size,loaded:Array.from(document.fonts).filter(f => f.status === 'loaded').length},
+        documentUrl:location.href, scriptUrl:document.scripts[0].src, styleUrl:document.styleSheets[0].href});
+    })()
+"""
 
 /** A JS string literal, escaped. Formula text reaches JS as data only, never as source. */
 internal fun jsString(value: String): String = buildString {
@@ -116,7 +125,12 @@ internal fun configureMathSettings(settings: WebSettings) {
     settings.apply {
         javaScriptEnabled = true
         javaScriptCanOpenWindowsAutomatically = false
-        allowFileAccess = false
+        // The KaTeX script, stylesheet and fonts are file:///android_asset resources. Disabling
+        // file access prevents all three subresource loads; the URL allowlist below still denies
+        // every file outside assets/katex and every network/content URL.
+        allowFileAccess = true
+        allowFileAccessFromFileURLs = false
+        allowUniversalAccessFromFileURLs = false
         allowContentAccess = false
         domStorageEnabled = false
         databaseEnabled = false
@@ -153,10 +167,11 @@ internal fun configureMathSettings(settings: WebSettings) {
  */
 class WebViewMathRenderer(context: Context) : MathRenderer {
 
-    private val appContext = context.applicationContext
+    private val context = context
     private val main = Handler(Looper.getMainLooper())
 
     private val results = ConcurrentHashMap<String, MathLayout>()
+    private val diagnostics = ConcurrentHashMap<String, JSONObject>()
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
 
     /** Null until the page exists; only touched on the main thread. */
@@ -171,23 +186,42 @@ class WebViewMathRenderer(context: Context) : MathRenderer {
 
     private val queued = ArrayDeque<MathRequest>()
 
-    init {
-        // Rendering may be asked for from a background thread (a preview pipeline); the WebView
-        // still has to be born on the main one.
-        main.post { if (!destroyed) createPage() }
+    // The Activity inserts this once at the root, behind navigation. Only the parent is tiny:
+    // Chromium needs a real viewport to lay out and paint, even for an explicit bitmap draw.
+    internal val host: FrameLayout by lazy {
+        FrameLayout(context).apply {
+            clipChildren = true
+            alpha = 0f
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            val metrics = resources.displayMetrics
+            addView(createPage(), FrameLayout.LayoutParams(metrics.widthPixels, metrics.heightPixels))
+        }
     }
+
+    private var active: MathRequest? = null
 
     override fun render(request: MathRequest): MathLayout {
         val key = request.cacheKey
         results[key]?.let { return it }
         if (destroyed) return failedLayout(request)
         // Asking twice for the same formula must not typeset it twice.
-        if (inFlight.add(key)) main.post { typeset(request) }
+        if (inFlight.add(key)) main.post {
+            if (!destroyed) {
+                queued.addLast(request)
+                drain()
+            }
+        }
         return pendingLayout(request)
     }
 
     /** Diagnostics: true once the KaTeX page finished loading. */
     val isPageReady: Boolean get() = pageReady
+
+    /** The last KaTeX payload for a formula, including version, fonts and requested assets. */
+    internal fun diagnostics(request: MathRequest): JSONObject? = diagnostics[request.cacheKey]
 
     fun dispose() {
         if (destroyed) return
@@ -196,11 +230,13 @@ class WebViewMathRenderer(context: Context) : MathRenderer {
             webView?.let {
                 runCatching { it.stopLoading() }
                 runCatching { it.webViewClient = WebViewClient() }
+                (it.parent as? ViewGroup)?.removeView(it)
                 runCatching { it.destroy() }
             }
             webView = null
             pageReady = false
             results.clear()
+            diagnostics.clear()
             queued.clear()
             inFlight.clear()
         }
@@ -208,9 +244,11 @@ class WebViewMathRenderer(context: Context) : MathRenderer {
 
     /* ------------------------------------------------------------------ main thread */
 
-    private fun createPage() {
-        if (destroyed) return
-        val view = WebView(appContext)
+    private fun createPage(): WebView {
+        val view = WebView(context)
+        view.isFocusable = false
+        view.isClickable = false
+        view.settings.offscreenPreRaster = true
         view.setBackgroundColor(Color.TRANSPARENT)
         configureMathSettings(view.settings)
         view.webViewClient = object : WebViewClient() {
@@ -218,88 +256,115 @@ class WebViewMathRenderer(context: Context) : MathRenderer {
                 if (mathAssetRequestAllowed(request.url?.toString())) null else blocked()
 
             // The page never navigates: formulas are text, not links.
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = true
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                request.url?.toString() != MathDocumentUrl
+
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError,
+            ) {
+                android.util.Log.e("MathRenderer", "asset error ${request.url}: ${error.errorCode} ${error.description}")
+            }
 
             override fun onPageFinished(view: WebView, url: String) {
-                if (destroyed) return
+                if (destroyed || url != MathDocumentUrl) return
                 pageReady = true
-                // Formulas asked for while the page was still loading now get their answer.
-                val waiting = queued.toList()
-                queued.clear()
-                waiting.forEach { typeset(it) }
+                drain()
             }
         }
         webView = view
-        // The base URL is the KaTeX directory itself, so a relative `fonts/…` request in the
-        // stylesheet resolves inside the APK and nowhere else.
-        view.loadDataWithBaseURL(MathAssetPrefix, mathDocument(), "text/html", "utf-8", null)
+        // A real file document, rather than loadDataWithBaseURL's synthetic data: navigation,
+        // means the main document and all relative script/CSS/font requests share the allowlist.
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) { main.post { drain() } }
+            override fun onViewDetachedFromWindow(v: View) {
+                // Retry the whole transaction on reattachment, not a partially painted DOM.
+                active?.let { queued.addFirst(it.copy()) }
+                active = null
+            }
+        })
+        view.loadUrl(MathDocumentUrl)
+        return view
     }
 
-    private fun typeset(request: MathRequest) {
-        val view = webView
-        if (destroyed || view == null) {
-            inFlight.remove(request.cacheKey)
-            return
-        }
-        if (!pageReady) {
-            // Load not finished: keep the job; the caller keeps seeing `pending` meanwhile.
-            if (request !in queued) queued.addLast(request)
-            return
-        }
-        val density = appContext.resources.displayMetrics.density
-        // The page is laid out in CSS pixels; the caller asks for device pixels so the formula
-        // matches the surrounding text at any density and any font scale.
+    // All callbacks run on main. A single owner keeps formula B from replacing A's DOM while
+    // its fonts are loading or its visual-state callback is waiting for a frame.
+    private fun drain() {
+        val view = webView ?: return
+        if (destroyed || !pageReady || !view.isAttachedToWindow || active != null) return
+        val request = queued.removeFirstOrNull() ?: return
+        active = request
+        val density = view.resources.displayMetrics.density
         val cssSize = (request.fontSizePx / density).coerceAtLeast(1f)
-        val color = String.format("#%08X", request.color)
-        val script = mathTypesetScript(request.tex, request.display, color, cssSize)
+        val c = request.color
+        val color = "rgba(${Color.red(c)},${Color.green(c)},${Color.blue(c)},${Color.alpha(c) / 255f})"
+        evaluate(view, request, mathTypesetScript(request.tex, request.display, color, cssSize)) { initial ->
+            if (!initial.optBoolean("ok")) finish(failedLayout(request, "katex", initial.toString()))
+            else measureAfterFonts(view, request, density, initial)
+        }
+    }
+
+    private fun measureAfterFonts(view: WebView, request: MathRequest, density: Float, initial: JSONObject) {
+        // The typeset script forced layout (and thereby font discovery). evaluateJavascript
+        // cannot await a Promise; read a synchronous result once document.fonts.ready settles.
+        evaluate(view, request, SettledBoxScript) { box ->
+            if (!box.optBoolean("ready")) {
+                main.postDelayed({
+                    if (!destroyed && active === request) measureAfterFonts(view, request, density, initial)
+                }, 16)
+            } else {
+                val width = ceil(box.getDouble("w") * density).toInt()
+                val height = ceil(box.getDouble("h") * density).toInt()
+                if (width <= 0 || height <= 0) {
+                    finish(failedLayout(request, "bbox", box.toString()))
+                    return@evaluate
+                }
+                initial.put("settledBox", box).put("fonts", box.getJSONObject("fonts"))
+                diagnostics[request.cacheKey] = initial
+                // Keep the page at least viewport-sized, expanding for wide display formulas.
+                if (width > view.width || height > view.height) {
+                    val params = view.layoutParams
+                    params.width = maxOf(params.width, width)
+                    params.height = maxOf(params.height, height)
+                    view.layoutParams = params
+                    view.measure(View.MeasureSpec.makeMeasureSpec(params.width, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(params.height, View.MeasureSpec.EXACTLY))
+                    view.layout(0, 0, params.width, params.height)
+                }
+                view.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        if (destroyed || active !== request || !view.isAttachedToWindow) return
+                        finish(runCatching {
+                            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                            view.draw(Canvas(bitmap))
+                            MathLayout(request, width, height, bitmap)
+                        }.getOrElse { failedLayout(request, "rasterise", it.toString()) })
+                    }
+                })
+            }
+        }
+    }
+
+    private fun evaluate(view: WebView, request: MathRequest, script: String, consume: (JSONObject) -> Unit) {
         runCatching {
             view.evaluateJavascript(script) { raw ->
+                // View.post is attach-dependent. Keep the Handler handoff even for an attached
+                // host: a window can be detached between evaluation and delivery.
                 main.post {
-                    inFlight.remove(request.cacheKey)
-                    if (!destroyed) results[request.cacheKey] = toLayout(request, raw, density)
+                    if (destroyed || active !== request) return@post
+                    runCatching { consume(JSONObject(JSONTokener(raw).nextValue() as String)) }
+                        .onFailure { finish(failedLayout(request, "javascriptResult", it.toString())) }
                 }
             }
-        }.onFailure { inFlight.remove(request.cacheKey) }
+        }.onFailure { finish(failedLayout(request, "evaluateJavascript", it.toString())) }
     }
 
-    /**
-     * `evaluateJavascript` hands back the *JS* result: a JSON string whose content is the JSON we
-     * asked for. It is decoded with a real JSON reader rather than by trimming quotes, because a
-     * formula's tex may contain quotes and backslashes of its own.
-     */
-    private fun toLayout(request: MathRequest, raw: String?, density: Float): MathLayout {
-        val payload = raw ?: return failedLayout(request)
-        val inner = runCatching {
-            (JSONTokener(payload).nextValue() as? String)?.let { JSONObject(it) }
-        }.getOrNull() ?: return failedLayout(request)
-        if (!inner.optBoolean("ok", false)) return failedLayout(request)
-        val width = inner.optDouble("w", -1.0).takeIf { it > 0.0 }?.toFloat() ?: return failedLayout(request)
-        val height = inner.optDouble("h", -1.0).takeIf { it > 0.0 }?.toFloat() ?: return failedLayout(request)
-        val widthPx = (width * density).roundToInt().coerceAtLeast(1)
-        val heightPx = (height * density).roundToInt().coerceAtLeast(1)
-        val bitmap = rasterise(widthPx, heightPx) ?: return failedLayout(request)
-        return MathLayout(request, widthPx, heightPx, bitmap)
-    }
-
-    /**
-     * Rasterise the page at exactly [widthPx] × [heightPx] device pixels.
-     *
-     * The page was measured in CSS pixels, which are device pixels / density, so laying the
-     * WebView out at the device size and drawing it 1:1 reproduces the measurement at full
-     * resolution instead of blowing up a low-res screenshot.
-     */
-    private fun rasterise(widthPx: Int, heightPx: Int): Bitmap? {
-        val view = webView ?: return null
-        return runCatching {
-            val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
-            view.measure(
-                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY),
-            )
-            view.layout(0, 0, widthPx, heightPx)
-            view.draw(Canvas(bitmap))
-            bitmap
-        }.getOrNull()
+    private fun finish(layout: MathLayout) {
+        results[layout.key] = layout
+        inFlight.remove(layout.key)
+        active = null
+        drain()
     }
 
     private fun blocked(): WebResourceResponse = WebResourceResponse(
@@ -327,11 +392,17 @@ internal fun pendingLayout(request: MathRequest): MathLayout = MathLayout(
 )
 
 /** The box a formula falls back to when KaTeX rejects it: the raw tex is drawn there instead. */
-internal fun failedLayout(request: MathRequest): MathLayout = MathLayout(
+internal fun failedLayout(
+    request: MathRequest,
+    stage: String = "unavailable",
+    reason: String = "no typesetting result",
+): MathLayout = MathLayout(
     request = request,
     widthPx = estimateWidth(request),
     heightPx = estimateHeight(request),
     failed = true,
+    failureStage = stage,
+    failureReason = reason,
 )
 
 /**

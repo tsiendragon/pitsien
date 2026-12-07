@@ -27,7 +27,6 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ScrollAxisRange
@@ -45,13 +44,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-/**
- * The typesetter the current composition uses.
- *
- * `null` means "use the app's one shared renderer". Tests provide their own through this local
- * instead of touching a singleton; that is also why the real WebView implementation never has to
- * run under Robolectric for the layout, cache and fallback contracts to be tested.
- */
+/** Activity-owned typesetter. Standalone compositions without a host show the raw tex. */
 val LocalMathRenderer = compositionLocalOf<MathRenderer?> { null }
 
 /** Tag on a display formula's viewport, and on the formula itself: the two prove the centring. */
@@ -79,13 +72,11 @@ private const val MaxPendingFrames = 240
  */
 @Composable
 private fun rememberMathLayout(request: MathRequest): MathLayout {
-    val injected = LocalMathRenderer.current
-    val context = LocalContext.current
-    val renderer = remember(injected, context) { injected ?: MathRenderers.shared(context) }
-    var attempt by remember(request) { mutableIntStateOf(0) }
-    var layout by remember(request) { mutableStateOf(renderer.render(request)) }
+    val renderer = LocalMathRenderer.current ?: return failedLayout(request)
+    var attempt by remember(renderer, request) { mutableIntStateOf(0) }
+    var layout by remember(renderer, request) { mutableStateOf(renderer.render(request)) }
     if (layout.pending && attempt < MaxPendingFrames) {
-        LaunchedEffect(request, attempt) {
+        LaunchedEffect(renderer, request, attempt) {
             delay(16)
             layout = renderer.render(request)
             attempt++

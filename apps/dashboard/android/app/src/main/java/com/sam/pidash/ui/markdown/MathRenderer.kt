@@ -53,6 +53,9 @@ data class MathLayout(
     val bitmap: Bitmap? = null,
     val failed: Boolean = false,
     val pending: Boolean = false,
+    /** The first failed renderer stage and its original cause; retained for fallback diagnostics. */
+    val failureStage: String? = null,
+    val failureReason: String? = null,
 ) {
     val key: String get() = request.cacheKey
 }
@@ -66,7 +69,7 @@ interface MathRenderer {
 const val DefaultMathCacheSize = 128
 
 /**
- * One typeset per distinct formula, kept for the life of the process.
+ * One typeset per distinct formula, kept for the life of the renderer.
  *
  * Typesetting is the expensive step (a WebView round-trip), and a transcript re-composes on every
  * scroll tick, so the cache is not an optimisation but what makes scrolling possible: a formula
@@ -107,26 +110,5 @@ class CachingMathRenderer(
 
     fun clear() {
         synchronized(entries) { entries.clear() }
-    }
-}
-
-/**
- * The renderer the app uses, one per process.
- *
- * A WebView is heavyweight and its KaTeX bundle is already in memory, so the renderer — and its
- * cache — outlive any single message. Compositions that need a specific typesetter (tests) inject
- * one through [LocalMathRenderer] instead of touching this singleton.
- */
-object MathRenderers {
-    @Volatile
-    private var shared: MathRenderer? = null
-
-    fun shared(context: android.content.Context): MathRenderer = shared ?: synchronized(this) {
-        shared ?: CachingMathRenderer(WebViewMathRenderer(context.applicationContext)).also { shared = it }
-    }
-
-    /** Test hook: forget the singleton so a Robolectric test never shares state with the next. */
-    internal fun reset() {
-        synchronized(this) { shared = null }
     }
 }
