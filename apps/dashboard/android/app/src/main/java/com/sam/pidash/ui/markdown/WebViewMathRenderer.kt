@@ -84,8 +84,18 @@ internal fun mathTypesetScript(tex: String, display: Boolean, color: String, fon
 private const val SettledBoxScript = """
     (function(){
       if (!window.mathFontsReady || document.fonts.status !== 'loaded') return JSON.stringify({ready:false});
-      var r = document.getElementById('out').getBoundingClientRect();
-      return JSON.stringify({ready:true,w:r.width,h:r.height,fonts:{status:document.fonts.status,
+      var out = document.getElementById('out');
+      var r = out.getBoundingClientRect();
+      var baseline = null;
+      if (!out.querySelector('.katex-display')) {
+        // An empty inline-block has its bottom edge on the surrounding CSS baseline.
+        var marker = document.createElement('span');
+        marker.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+        out.after(marker);
+        baseline = marker.getBoundingClientRect().bottom;
+        marker.remove();
+      }
+      return JSON.stringify({ready:true,w:r.width,h:r.height,top:r.top,baseline:baseline,fonts:{status:document.fonts.status,
         size:document.fonts.size,loaded:Array.from(document.fonts).filter(f => f.status === 'loaded').length},
         documentUrl:location.href, scriptUrl:document.scripts[0].src, styleUrl:document.styleSheets[0].href});
     })()
@@ -123,6 +133,9 @@ internal fun jsString(value: String): String = buildString {
 @SuppressLint("SetJavaScriptEnabled")
 internal fun configureMathSettings(settings: WebSettings) {
     settings.apply {
+        // The request already includes Android font scaling; a second WebView text zoom
+        // enlarges the glyphs independently of the requested size and can clip tall fractions.
+        textZoom = 100
         javaScriptEnabled = true
         javaScriptCanOpenWindowsAutomatically = false
         // The KaTeX script, stylesheet and fonts are file:///android_asset resources. Disabling
@@ -338,7 +351,8 @@ class WebViewMathRenderer(context: Context) : MathRenderer {
                         finish(runCatching {
                             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                             view.draw(Canvas(bitmap))
-                            MathLayout(request, width, height, bitmap)
+                            MathLayout(request, width, height, bitmap, inlineBaselinePx =
+                                if (request.display) null else (box.getDouble("baseline") * density).toFloat())
                         }.getOrElse { failedLayout(request, "rasterise", it.toString()) })
                     }
                 })
