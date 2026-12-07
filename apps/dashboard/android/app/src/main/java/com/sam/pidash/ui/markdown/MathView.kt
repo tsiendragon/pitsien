@@ -1,11 +1,14 @@
 package com.sam.pidash.ui.markdown
 
+import android.graphics.Paint
+import android.graphics.Typeface
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
@@ -27,6 +30,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ScrollAxisRange
@@ -38,10 +42,15 @@ import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Activity-owned typesetter. Standalone compositions without a host show the raw tex. */
@@ -143,9 +152,8 @@ private fun Color.luminance(): Float = 0.299f * red + 0.587f * green + 0.114f * 
  * One inline formula, sized as a text placeholder.
  *
  * The placeholder is what ties a formula to the surrounding line: it occupies real advance width,
- * and [PlaceholderVerticalAlign.AboveBaseline] sits its bottom on the text baseline — where a
- * formula is read from. Both dimensions come from the same device pixels the typesetter produced,
- * so a 2.0 font scale enlarges the formula with the prose instead of clipping it.
+ * and reserves both the ascent and the descent of the raster. AboveBaseline alone puts the
+ * bottom of the bitmap (including its descent) where its internal CSS baseline should be.
  *
  * The paragraph leaves its line height unspecified when this placeholder is present, allowing
  * Android to grow that line around the formula rather than drawing it over neighbouring prose.
@@ -155,20 +163,38 @@ internal fun InlineMathContent(tex: String, style: TextStyle, density: Density):
     val fontSizePx = with(density) { style.fontSize.toPx() }
     val request = rememberMathRequest(tex, display = false, fontSizePx = fontSizePx, color = MaterialTheme.colorScheme.onSurface)
     val layout = rememberMathLayout(request)
-    val width = with(density) { layout.widthPx.toSp() }
-    val height = with(density) { layout.heightPx.toSp() }
+    val baseline = layout.inlineBaselinePx
+    // TextCenter is anchored to the span font's (integer ascent + descent)/2, NOT the
+    // centre of the whole line. Pad the shorter side until the raster's CSS baseline
+    // lands on that font's baseline. The padding participates in line breaking/metrics.
+    val shift = if (baseline == null) 0 else {
+        val typeface = LocalFontFamilyResolver.current.resolve(style.fontFamily,
+            style.fontWeight ?: FontWeight.Normal,
+            style.fontStyle ?: FontStyle.Normal).value as Typeface
+        val textCenter = remember(typeface, fontSizePx) {
+            val fm = Paint().apply { this.typeface = typeface; textSize = fontSizePx }.fontMetricsInt
+            (fm.ascent + fm.descent) / 2f
+        }
+        (layout.heightPx / 2f - baseline - textCenter).roundToInt()
+    }
+    // Android PlaceholderSpan converts sp linearly even when TextStyle uses Android 14's
+    // nonlinear font scaling. em uses the actual span paint size in both directions.
+    val width = (layout.widthPx / fontSizePx).em
+    val height = ((layout.heightPx + 2 * abs(shift)) / fontSizePx).em
     val widthDp = with(density) { layout.widthPx.toDp() }
     val heightDp = with(density) { layout.heightPx.toDp() }
-    val content = InlineTextContent(
+    return InlineTextContent(
         Placeholder(
             width = width,
             height = height,
-            placeholderVerticalAlign = PlaceholderVerticalAlign.AboveBaseline,
+            placeholderVerticalAlign = if (baseline == null) PlaceholderVerticalAlign.AboveBaseline
+                else PlaceholderVerticalAlign.TextCenter,
         ),
     ) {
-        Box(Modifier.testTag(MathInlineTag).size(widthDp, heightDp).clipToBounds()) { MathContent(layout, style) }
+        Box(Modifier.testTag(MathInlineTag).clipToBounds()) {
+            MathContent(layout, style, Modifier.offset { IntOffset(0, 2 * shift.coerceAtLeast(0)) }.size(widthDp, heightDp))
+        }
     }
-    return content
 }
 
 /**

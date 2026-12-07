@@ -56,6 +56,8 @@ data class MathLayout(
     /** The first failed renderer stage and its original cause; retained for fallback diagnostics. */
     val failureStage: String? = null,
     val failureReason: String? = null,
+    /** CSS text baseline measured from the raster origin, in device pixels (inline bitmaps only). */
+    val inlineBaselinePx: Float? = null,
 ) {
     val key: String get() = request.cacheKey
 }
