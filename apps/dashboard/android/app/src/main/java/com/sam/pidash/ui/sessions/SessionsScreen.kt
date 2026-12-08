@@ -47,6 +47,7 @@ import com.sam.pidash.domain.model.ConnectionState
 import com.sam.pidash.domain.model.SessionKey
 import com.sam.pidash.ui.common.InsetSeparator
 import com.sam.pidash.ui.common.StatusDot
+import com.sam.pidash.ui.common.TailPathText
 import com.sam.pidash.ui.common.relativeTime
 import com.sam.pidash.ui.common.CompactHeaderAction
 import com.sam.pidash.ui.common.CompactPageHeader
@@ -222,12 +223,10 @@ private fun SessionRow(
                     )
                 }
                 item.slot.cwd?.takeIf { it.isNotBlank() }?.let {
-                    Text(
-                        it,
+                    TailPathText(
+                        path = it,
                         style = PiType.monoMicro,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

@@ -10,6 +10,7 @@ import com.sam.pidash.ui.common.MetaAction
 import com.sam.pidash.ui.common.StatusDot
 import com.sam.pidash.ui.common.PulsingDot
 import com.sam.pidash.ui.common.rememberCopyText
+import com.sam.pidash.ui.common.TailPathText
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import com.sam.pidash.ui.theme.PiType
@@ -758,20 +759,16 @@ private fun SessionRow(
                     Text("📌", style = PiType.caption)
                 }
             }
-            Text(
-                row.summary.cwd,
+            TailPathText(
+                path = row.summary.cwd,
                 style = PiType.monoMicro,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             if (remoteUrl.isNotEmpty()) {
-                Text(
-                    remoteUrl,
+                TailPathText(
+                    path = remoteUrl,
                     style = PiType.monoMicro,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             MetaLine(
