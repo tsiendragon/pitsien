@@ -62,8 +62,8 @@ import org.robolectric.annotation.Config
  *   timed_out / cancelled / a newer producer's state), failures first, and never a duration or
  *   an exit code the protocol did not send;
  * - the status line disappears when a running tool summary already says the same thing;
- * - subagent/workflow work has exactly one door, the work row inside the appended tail item, so
- *   the tail never repeats it and the work line sits at the very end of the list;
+ * - subagent work has one door, the work row inside the appended tail item; workflows never
+ *   create that row and remain visible as timeline rows and in the status bar / session menu;
  * - the appended tail is one list item, and `conversationItemCount` counts exactly the items the
  *   list lays out (the transcript rows plus at most one tail item), so the screen's
  *   `visibleCount` — used by the empty state and the scroll follower — agrees with the list.
@@ -416,24 +416,22 @@ class ConversationTailTest {
     }
 
     @Test
-    fun aRunningWorkflowPrintsItsOwnStageAndTaskProgress() {
+    fun aRunningWorkflowDoesNotPrintItsProgressAtTheBottom() {
         val h = harness()
         h.push(work = progressiveWorkflow())
-        compose.onNodeWithTag(ConversationListTag, useUnmergedTree = true)
-            .performScrollToNode(hasTestTag(WorkSummaryRowTag))
-        // Stage and task counts are the Workbench's own numbers, printed verbatim on the line.
-        compose.onNodeWithText("阶段 1/3 · 任务 1/4 完成", substring = true).assertExists()
+        // Stage and task counts remain available in the workflow's own surfaces, not this tail.
+        compose.onNodeWithTag(WorkSummaryRowTag).assertDoesNotExist()
+        compose.onAllNodesWithText("阶段 1/3 · 任务 1/4 完成", substring = true).assertCountEquals(0)
+        assertListMatchesVisibleCount(h)
     }
 
     @Test
-    fun aReallyFailedWorkflowShowsTheCrossNotADot() {
+    fun aReallyFailedWorkflowDoesNotCreateABottomRow() {
         val h = harness()
         h.push(work = failedWorkflow())
-        compose.onNodeWithTag(ConversationListTag, useUnmergedTree = true)
-            .performScrollToNode(hasTestTag(WorkSummaryRowTag))
-        // The row merges its semantics, so the glyph is read unmerged.
-        compose.onAllNodesWithTag(FailureGlyphTag, useUnmergedTree = true).assertCountEquals(1)
-        compose.onNodeWithText("待处理", substring = true).assertExists()
+        compose.onNodeWithTag(WorkSummaryRowTag).assertDoesNotExist()
+        compose.onAllNodesWithTag(FailureGlyphTag, useUnmergedTree = true).assertCountEquals(0)
+        assertListMatchesVisibleCount(h)
     }
 
     @Test

@@ -70,11 +70,11 @@ import kotlinx.serialization.json.jsonObject
  *   [StepListSheet] → [StepDetailDialog] drill-down,
  * - an exactly associated workflow launch replaces its generic tool row in place and opens
  *   [WorkflowDetailSheet],
- * - the end of the conversation (the agent's own status line, unrepresented work and the real
+ * - the end of the conversation (the agent's own status line, subagent work and the real
  *   background card) is one appended item at the current tail of the transcript.
  *
- * Workflows with a real launch row no longer need the persistent summary. Work without such a
- * row remains at the end of the conversation, next to the main agent's own status line.
+ * The persistent summary is only for subagents and other non-workflow work. Workflows remain
+ * visible as their real launch rows and through the status bar and session menu.
  *
  * Thinking prose is never retained by the protocol, so a thinking-only block collapses to the
  * existing badge. Counts in the summary come from the items themselves; nothing is invented
@@ -178,7 +178,10 @@ internal fun groupConversation(
     return rows
 }
 
-/** Only a workflow with a row actually in this timeline leaves the persistent bottom summary. */
+/**
+ * Removes exactly associated workflows and their completions; other work remains untouched.
+ * The bottom summary additionally applies [workWithoutWorkflows] after this step.
+ */
 internal fun workOutsideTimeline(
     work: LiveSubagentWorkflow?,
     rows: List<ConversationRow>,
@@ -207,6 +210,22 @@ internal fun workOutsideTimeline(
         completions = work.completions.filter { it.workId !in workIds },
     )
 }
+
+/**
+ * The bottom summary's work projection: workflows never keep that card alive.
+ *
+ * Agent fields and completions are retained verbatim. Workflow rows, the status bar and the
+ * session menu still read the original snapshot, so this only removes one duplicate surface.
+ */
+internal fun workWithoutWorkflows(work: LiveSubagentWorkflow?): LiveSubagentWorkflow? =
+    work?.copy(
+        workflows = emptyList(),
+        workflowsTotal = 0,
+        workflowsActive = 0,
+        workflowsFailed = 0,
+        workflowsPaused = 0,
+        completions = work.completions.filter { it.kind != "workflow" },
+    )
 
 /** Tag on the timeline list so tests can read it like a reader would. */
 internal const val ConversationListTag = "conversation-timeline"
@@ -377,9 +396,9 @@ internal fun ConversationTimeline(
         if (openWorkflowKey != null && openWorkflowTarget == null) openWorkflowKey = null
     }
 
-    // Remove only rows that really were created by exact association. The screen's overall
-    // work menu intentionally keeps its separate, unfiltered projection.
-    val summaryWork = remember(work, rows) { workOutsideTimeline(work, rows) }
+    // Exact association is resolved first, then every workflow leaves the bottom projection.
+    // The timeline rows, status bar and session menu intentionally keep the original snapshot.
+    val summaryWork = remember(work, rows) { workWithoutWorkflows(workOutsideTimeline(work, rows)) }
     // Only content-stable identities take part, so a cache refresh that adds no row keeps the
     // list (and its scroll anchor) untouched.
     val workSummary = remember(summaryWork) { liveWorkSummary(summaryWork) }
@@ -465,7 +484,7 @@ internal fun ConversationTimeline(
             }
         }
         // The tail of the conversation, in reading order: what the main agent is doing now, the
-        // real subagent/workflow work it delegated, then background commands and proof jobs.
+        // real subagent work it delegated, then background commands and proof jobs.
         // One item, so the screen's count is `rows.size + (0 or 1)` — see
         // [conversationItemCount].
         if (showTail) {
@@ -538,10 +557,10 @@ internal const val ConversationTailKey = "conv-tail"
 /**
  * Exact number of `LazyColumn` items [ConversationTimeline] will lay out for one snapshot.
  *
- * The subagent/workflow summary lives inside the appended tail item, so it never adds an item
- * of its own: that is what keeps the empty-state guard and the scroll follower in step with the
- * list. A snapshot with work but no other tail row still counts as one item, so a session whose
- * transcript is empty does not show the "no messages" placeholder next to real work.
+ * The subagent summary lives inside the appended tail item, so it never adds an item of its
+ * own: that is what keeps the empty-state guard and the scroll follower in step with the list.
+ * This applies the same two-stage bottom projection as the timeline. Workflows alone therefore
+ * add no item; a snapshot with an agent still counts one even when the transcript is empty.
  */
 internal fun conversationItemCount(
     rows: List<ConversationRow>,
@@ -550,7 +569,8 @@ internal fun conversationItemCount(
     /** The top history item counts too: it is one `LazyColumn` item in front of the rows. */
     history: ConversationHistoryHeader? = null,
 ): Int {
-    val workShown = work != null && liveWorkSummary(work).hasAny
+    val summaryWork = workWithoutWorkflows(workOutsideTimeline(work, rows))
+    val workShown = summaryWork != null && liveWorkSummary(summaryWork).hasAny
     val tailItems = if (workShown || !tail.isEmpty) 1 else 0
     val historyItems = if (history?.visible == true) 1 else 0
     return historyItems + rows.size + tailItems

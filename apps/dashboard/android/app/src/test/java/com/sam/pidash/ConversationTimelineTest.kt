@@ -487,6 +487,74 @@ class ConversationTimelineTest {
     }
 
     @Test
+    fun workflowsNeverCreateTheBottomSummaryButAgentsStillDo() {
+        val launch = step("wf", "subagent_workflow", "", "accepted")
+        val rows = groupConversation(listOf(launch), listOf(workflow()))
+        val workflowOnly = LiveSubagentWorkflow(
+            workflows = listOf(workflow()),
+            workflowsTotal = 1,
+            workflowsActive = 1,
+            completions = listOf(LiveWorkCompletion("work-wf", "workflow", "completed")),
+        )
+        val agent = LiveSubagentRecord("agent-1", "核对登录流程", "running")
+        val mixed = workflowOnly.copy(
+            agents = listOf(agent),
+            agentsTotal = 1,
+            agentsRunning = 1,
+            completions = workflowOnly.completions +
+                LiveWorkCompletion("agent-result", "agent", "completed"),
+        )
+
+        val filtered = workOutsideTimeline(mixed, rows)!!
+        assertEquals(listOf(agent), filtered.agents)
+        assertEquals(1, filtered.agentsTotal)
+        assertEquals(1, filtered.agentsRunning)
+        assertTrue(filtered.workflows.isEmpty())
+        assertEquals(0, filtered.workflowsTotal)
+        assertEquals(0, filtered.workflowsActive)
+        assertEquals(0, filtered.workflowsFailed)
+        assertEquals(0, filtered.workflowsPaused)
+        assertEquals(listOf("agent-result"), filtered.completions.map { it.workId })
+
+        val listState = LazyListState()
+        val workState = mutableStateOf(workflowOnly)
+        compose.setContent {
+            PiDashTheme {
+                Surface(Modifier.fillMaxSize()) {
+                    ConversationTimeline(rows = rows, work = workState.value, state = listState)
+                }
+            }
+        }
+        // An unassociated workflow would previously have stayed at the bottom forever. Its real
+        // timeline row remains, but the work summary and the otherwise-empty tail do not exist.
+        compose.onNodeWithTag(WorkflowRowTag).assertExists()
+        compose.onNodeWithTag(WorkSummaryRowTag).assertDoesNotExist()
+        assertEquals(rows.size, listState.layoutInfo.totalItemsCount)
+        assertEquals(rows.size, conversationItemCount(rows, workState.value, ConversationTail()))
+
+        // Agents alone still own the bottom line; its merged TalkBack text contains no workflow.
+        compose.runOnIdle { workState.value = LiveSubagentWorkflow(
+            agents = listOf(agent),
+            agentsTotal = 1,
+            agentsRunning = 1,
+        ) }
+        compose.waitForIdle()
+        compose.onNodeWithTag(WorkSummaryRowTag).assertExists()
+        compose.onNodeWithContentDescription("核对登录流程 · 运行中", substring = true).assertExists()
+        assertEquals(rows.size + 1, listState.layoutInfo.totalItemsCount)
+        assertEquals(rows.size + 1, conversationItemCount(rows, workState.value, ConversationTail()))
+
+        // Mixed work counts only the agent and the agent's own completion, never the workflow.
+        compose.runOnIdle { workState.value = mixed }
+        compose.waitForIdle()
+        compose.onNodeWithTag(WorkflowRowTag).assertExists()
+        compose.onNodeWithContentDescription("查看$WorkSummaryTitle，核对登录流程 · 运行中").assertExists()
+        compose.onAllNodesWithText("发布检查 等", substring = true).assertCountEquals(0)
+        assertEquals(rows.size + 1, listState.layoutInfo.totalItemsCount)
+        assertEquals(rows.size + 1, conversationItemCount(rows, workState.value, ConversationTail()))
+    }
+
+    @Test
     fun workflowRowOpensFocusedStageAndTaskDetailWithoutBottomDuplicate() {
         val launch = step("wf", "subagent_workflow", "", "accepted")
         val rows = groupConversation(listOf(user("u", "发布"), launch, reply("a", "已启动")), listOf(workflow()))

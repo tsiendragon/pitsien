@@ -529,9 +529,8 @@ fun LiveSessionScreen(
         backgroundStale = backgroundStale,
         proofJobs = workState.proofJobsLabel,
     )
-    // One row per conversation row plus the top history item plus the single tail item — the
-    // same rule the timeline lays out, so the empty state and the scroll follower agree with the
-    // list.
+    // One row per conversation row plus the top history item plus the single tail item. The
+    // counter applies the timeline's own bottom-work projection, so scrolling agrees with it.
     val historyHeader = conversationHistoryHeader(
         state = historyState,
         offline = cachedSnapshot != null,
@@ -539,7 +538,7 @@ fun LiveSessionScreen(
     )
     val visibleCount = conversationItemCount(
         conversationRows,
-        visibleWork?.takeIf { liveWorkSummary(workOutsideTimeline(it, conversationRows)).hasAny },
+        visibleWork,
         conversationTail,
         historyHeader,
     )

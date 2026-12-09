@@ -138,9 +138,10 @@ internal fun conversationStatusLine(operationText: String?, runningStepRows: Int
 /**
  * Everything appended after the last conversation row, in reading order.
  *
- * Subagent/workflow work is not a field here: `ConversationTimeline` already renders it as its
- * single [WorkSummaryRow] door, and a second line for the same snapshot would describe one job
- * twice (docs/conversation-unified-view-plan.md).
+ * Subagent work is not a field here: `ConversationTimeline` renders its [WorkSummaryRow] door
+ * in this appended item, and a second line would describe one job twice. Workflows never make
+ * that bottom row appear; they remain in timeline rows, the status bar and the session menu
+ * (docs/conversation-unified-view-plan.md).
  */
 internal data class ConversationTail(
     val statusLine: String? = null,
