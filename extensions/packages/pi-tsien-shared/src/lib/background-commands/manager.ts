@@ -420,6 +420,7 @@ export class BackgroundCommandManager {
       const runtime: RuntimeTask = {
         id: taskId,
         mode: "background",
+        toolCallId: request.toolCallId,
         sessionId: request.sessionId,
         command: request.command,
         title,

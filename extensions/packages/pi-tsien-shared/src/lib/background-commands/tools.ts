@@ -107,12 +107,13 @@ export function registerBackgroundCommandTools(
       timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "Timeout in seconds; omitted means no timeout" })),
     }, { additionalProperties: false }),
     executionMode: "parallel",
-    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+    async execute(toolCallId, params, signal, _onUpdate, ctx) {
       let task: BackgroundTaskSnapshot;
       try {
         assertEnabled();
         assertCurrentSession(manager, ctx);
         task = await manager.start({
+          toolCallId,
           command: params.command,
           title: params.title,
           cwd: ctx.cwd,

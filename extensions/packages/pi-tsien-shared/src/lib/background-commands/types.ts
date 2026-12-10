@@ -21,7 +21,7 @@ export interface BackgroundTaskSnapshot {
   readonly id: string;
   readonly owner: "agent-bash";
   readonly mode: BackgroundTaskMode;
-  /** Set when the task was started by a foreground `bash` tool call. */
+  /** Populated from the tool call that started this task; foreground bash handoff retains the same ID. */
   readonly toolCallId?: string;
   /** Human-readable label; falls back to the sanitized Bash command. */
   readonly title: string;
@@ -45,6 +45,8 @@ export interface BackgroundTaskSnapshot {
 }
 
 export interface BackgroundTaskStartRequest {
+  /** ID of the starting tool call, used by frontends to associate the task with that call. */
+  readonly toolCallId?: string;
   readonly command: string;
   readonly title?: string;
   readonly cwd: string;

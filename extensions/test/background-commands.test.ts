@@ -104,6 +104,7 @@ test("start returns a running task promptly and persists complete output", async
     assert.equal(manager.registry.snapshot()[0]?.title, "Linux build");
     assert.equal(task.owner, "agent-bash");
     assert.equal(task.mode, "background");
+    assert.equal("toolCallId" in task, false);
     assert.equal(manager.activeCount, 1);
     assert.equal(manager.registry.snapshot()[0]?.mode, "background");
 
@@ -116,6 +117,52 @@ test("start returns a running task promptly and persists complete output", async
     assert.equal(manager.pendingCompletions().length, 1);
     manager.markCompletionDelivered(task.id);
     assert.equal(manager.pendingCompletions().length, 0);
+  } finally {
+    await cleanupManager(manager, outputRoot);
+  }
+});
+
+test("background_command_start records its tool call ID in the task snapshot", async () => {
+  const { manager, outputRoot } = await createManager();
+  const tools = new Map<string, ExecutableTool>();
+  const api = {
+    registerTool(tool: ExecutableTool) {
+      tools.set(tool.name, tool);
+    },
+  } as unknown as ExtensionAPI;
+  try {
+    registerBackgroundCommandTools(api, manager);
+    const result = await tools.get("background_command_start")!.execute(
+      "call-bg-1",
+      { command: "printf ok" },
+      undefined,
+      undefined,
+      toolContext(),
+    );
+    const { taskId } = JSON.parse(result.content[0]!.text) as { taskId: string };
+    assert.equal(manager.get(taskId).toolCallId, "call-bg-1");
+    assert.equal((await manager.waitForTask(taskId)).toolCallId, "call-bg-1");
+  } finally {
+    await cleanupManager(manager, outputRoot);
+  }
+});
+
+test("foreground handoff retains its original tool call ID", async () => {
+  const { manager, outputRoot } = await createManager();
+  try {
+    const execution = manager.executeForeground({
+      toolCallId: "call-fg-1",
+      command: "printf ok; sleep 0.1",
+      cwd,
+      sessionId: "session-test",
+      onData() {},
+    });
+    await waitUntil(() => manager.foregroundCount === 1);
+    const task = manager.backgroundForeground("call-fg-1");
+    assert.equal(task.toolCallId, "call-fg-1");
+    assert.equal(manager.get(task.id).toolCallId, "call-fg-1");
+    assert.equal((await execution).exitCode, 0);
+    assert.equal((await manager.waitForTask(task.id)).toolCallId, "call-fg-1");
   } finally {
     await cleanupManager(manager, outputRoot);
   }
