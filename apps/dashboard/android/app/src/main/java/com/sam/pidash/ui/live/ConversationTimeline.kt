@@ -36,10 +36,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sam.pidash.data.remote.LiveSubagentRecord
 import com.sam.pidash.data.remote.LiveSubagentWorkflow
 import com.sam.pidash.data.remote.LiveWorkflowLaunch
 import com.sam.pidash.data.remote.LiveWorkflowRecord
 import com.sam.pidash.data.remote.liveWorkStatusLabel
+import com.sam.pidash.domain.model.LiveBackgroundSnapshot
+import com.sam.pidash.domain.model.LiveBackgroundTask
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.isDetailThinking
 import com.sam.pidash.domain.model.isDetailTool
@@ -62,19 +65,19 @@ import kotlinx.serialization.json.jsonObject
  *
  * Reading order is the projection's real order (`projectLiveTimeline`), so a message that
  * arrives between two tool calls stays between them instead of being hoisted into a card
- * header. Five shapes only:
+ * header. Seven shapes:
  *
  * - a user turn keeps the existing compact bubble,
  * - an assistant turn keeps the existing card-less Markdown body,
  * - a run of tool calls becomes one grey summary line that opens the existing
  *   [StepListSheet] → [StepDetailDialog] drill-down,
- * - an exactly associated workflow launch replaces its generic tool row in place and opens
- *   [WorkflowDetailSheet],
+ * - exactly associated workflow, background and subagent launches replace their generic tool
+ *   rows in place and open their existing read-only details,
  * - the end of the conversation (the agent's own status line, subagent work and the real
  *   background card) is one appended item at the current tail of the transcript.
  *
- * The persistent summary is only for subagents and other non-workflow work. Workflows remain
- * visible as their real launch rows and through the status bar and session menu.
+ * The persistent summary is only for work without an exact timeline row. Represented launches
+ * remain visible at their original calls and through the status bar and session menu.
  *
  * Thinking prose is never retained by the protocol, so a thinking-only block collapses to the
  * existing badge. Counts in the summary come from the items themselves; nothing is invented
@@ -103,6 +106,22 @@ internal sealed interface ConversationRow {
         override val id: String get() = "conv-workflow:${item.toolCallId ?: item.id}"
     }
 
+    /** One background launch, exactly associated with its own tool call. */
+    data class BackgroundTask(
+        val item: LiveTimelineItem,
+        val task: LiveBackgroundTask,
+    ) : ConversationRow {
+        override val id: String get() = "conv-background:${item.toolCallId ?: item.id}"
+    }
+
+    /** One accepted subagent start, exactly associated by its result's work ID and call ID. */
+    data class Agent(
+        val item: LiveTimelineItem,
+        val agent: LiveSubagentRecord,
+    ) : ConversationRow {
+        override val id: String get() = "conv-agent:${item.toolCallId ?: item.id}"
+    }
+
     data class Tools(val items: List<LiveTimelineItem>) : ConversationRow {
         override val id: String get() = "conv-tools:${items.first().id}"
         val failed: Int get() = items.count { it.isError || it.status == "error" }
@@ -129,6 +148,8 @@ internal sealed interface ConversationRow {
 internal fun groupConversation(
     items: List<LiveTimelineItem>,
     workflows: List<LiveWorkflowRecord> = emptyList(),
+    backgroundTasks: List<LiveBackgroundTask> = emptyList(),
+    agents: List<LiveSubagentRecord> = emptyList(),
 ): List<ConversationRow> {
     val rows = mutableListOf<ConversationRow>()
     val tools = mutableListOf<LiveTimelineItem>()
@@ -136,6 +157,16 @@ internal fun groupConversation(
     val workflowsByCall = workflows.flatMap { workflow ->
         workflow.launches.map { launch -> launch.toolCallId to (workflow to launch) }
     }.toMap()
+    val backgroundByCall = linkedMapOf<String, LiveBackgroundTask>()
+    backgroundTasks.forEach { task ->
+        val callId = task.toolCallId?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+        if (!backgroundByCall.containsKey(callId)) backgroundByCall[callId] = task
+    }
+    val agentsByCall = linkedMapOf<String, LiveSubagentRecord>()
+    agents.forEach { agent ->
+        val callId = agent.toolCallId?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+        if (!agentsByCall.containsKey(callId)) agentsByCall[callId] = agent
+    }
     fun flush() {
         if (tools.isNotEmpty()) {
             rows += ConversationRow.Tools(tools.toList())
@@ -150,14 +181,29 @@ internal fun groupConversation(
         when {
             isDetailTool(item) -> {
                 val match = item.toolCallId?.let(workflowsByCall::get)
-                if (match != null) {
-                    // The exact launch gets its own row, even between other consecutive tools.
-                    // Its position is the projection's original call/result position.
-                    flush()
-                    rows += ConversationRow.Workflow(item, match.first, match.second)
-                } else {
-                    if (thoughts.isNotEmpty()) flush()
-                    tools += item
+                val background = item.toolCallId?.let(backgroundByCall::get)
+                    ?.takeIf { item.toolName == "background_command_start" }
+                val agent = item.toolCallId?.let(agentsByCall::get)
+                    ?.takeIf { item.toolName == "subagent_start" }
+                when {
+                    match != null -> {
+                        // The exact launch gets its own row, even between other consecutive tools.
+                        // Its position is the projection's original call/result position.
+                        flush()
+                        rows += ConversationRow.Workflow(item, match.first, match.second)
+                    }
+                    background != null -> {
+                        flush()
+                        rows += ConversationRow.BackgroundTask(item, background)
+                    }
+                    agent != null -> {
+                        flush()
+                        rows += ConversationRow.Agent(item, agent)
+                    }
+                    else -> {
+                        if (thoughts.isNotEmpty()) flush()
+                        tools += item
+                    }
                 }
             }
             isDetailThinking(item) -> {
@@ -180,7 +226,7 @@ internal fun groupConversation(
 
 /**
  * Removes exactly associated workflows and their completions; other work remains untouched.
- * The bottom summary additionally applies [workWithoutWorkflows] after this step.
+ * The bottom summary additionally applies [workWithoutWorkflows] and agent-row filtering.
  */
 internal fun workOutsideTimeline(
     work: LiveSubagentWorkflow?,
@@ -211,12 +257,7 @@ internal fun workOutsideTimeline(
     )
 }
 
-/**
- * The bottom summary's work projection: workflows never keep that card alive.
- *
- * Agent fields and completions are retained verbatim. Workflow rows, the status bar and the
- * session menu still read the original snapshot, so this only removes one duplicate surface.
- */
+/** Workflow records never keep the bottom summary alive, represented or not. */
 internal fun workWithoutWorkflows(work: LiveSubagentWorkflow?): LiveSubagentWorkflow? =
     work?.copy(
         workflows = emptyList(),
@@ -226,6 +267,38 @@ internal fun workWithoutWorkflows(work: LiveSubagentWorkflow?): LiveSubagentWork
         workflowsPaused = 0,
         completions = work.completions.filter { it.kind != "workflow" },
     )
+
+/**
+ * The bottom summary's work projection: represented agents and workflows never keep it alive.
+ *
+ * Workflow and agent IDs are removed together with their completion records. Status bar and
+ * session menu still read the original snapshot, so this only removes duplicate tail surfaces.
+ */
+internal fun workOutsideTimelineRows(work: LiveSubagentWorkflow?, rows: List<ConversationRow>): LiveSubagentWorkflow? {
+    val withoutWorkflows = workWithoutWorkflows(workOutsideTimeline(work, rows))
+    if (withoutWorkflows == null) return null
+    val represented = rows.filterIsInstance<ConversationRow.Agent>().mapTo(HashSet()) { it.agent.id }
+    if (represented.isEmpty()) return withoutWorkflows
+    return withoutWorkflows.copy(
+        agents = withoutWorkflows.agents.filter { it.id !in represented },
+        agentsTotal = withoutWorkflows.agents.count { it.id !in represented },
+        agentsRunning = withoutWorkflows.agents.count { it.id !in represented && it.isActive },
+        agentsAttention = withoutWorkflows.agents.count { it.id !in represented && it.hasAttention },
+        completions = withoutWorkflows.completions.filter { it.workId !in represented },
+    )
+}
+
+/** Background tasks that have no exact timeline row remain visible in the one tail card. */
+internal fun backgroundOutsideTimeline(
+    snapshot: LiveBackgroundSnapshot?,
+    rows: List<ConversationRow>,
+): LiveBackgroundSnapshot? {
+    if (snapshot == null) return null
+    val represented = rows.filterIsInstance<ConversationRow.BackgroundTask>()
+        .mapTo(HashSet()) { it.task.taskId }
+    if (represented.isEmpty()) return snapshot
+    return snapshot.copy(tasks = snapshot.tasks.filter { it.taskId !in represented })
+}
 
 /** Tag on the timeline list so tests can read it like a reader would. */
 internal const val ConversationListTag = "conversation-timeline"
@@ -274,6 +347,10 @@ internal fun conversationRowKeys(rows: List<ConversationRow>): List<String> {
                 "conv-thinking:${row.items.firstOrNull()?.id.orEmpty().ifBlank { "thinking" }}"
             is ConversationRow.Workflow ->
                 "conv-workflow:${row.item.toolCallId?.takeIf { it.isNotBlank() } ?: row.item.id.ifBlank { "workflow" }}"
+            is ConversationRow.BackgroundTask ->
+                "conv-background:${row.item.toolCallId?.takeIf { it.isNotBlank() } ?: row.item.id.ifBlank { "background" }}"
+            is ConversationRow.Agent ->
+                "conv-agent:${row.item.toolCallId?.takeIf { it.isNotBlank() } ?: row.item.id.ifBlank { "agent" }}"
             is ConversationRow.Tools ->
                 "conv-tools:${row.items.firstOrNull()?.let(::stepKeyOf) ?: "tool"}"
         }
@@ -349,6 +426,12 @@ internal fun ConversationTimeline(
      */
     work: LiveSubagentWorkflow? = null,
     workStale: Boolean = false,
+    /** Raw background snapshot; only tasks without a timeline row are projected into the tail. */
+    background: LiveBackgroundSnapshot? = null,
+    backgroundStale: Boolean = false,
+    onOpenBackgroundTask: (String) -> Unit = {},
+    /** Original work snapshot; the existing read-only subagent sheet opens for one exact agent. */
+    onOpenAgent: (String) -> Unit = {},
     /**
      * The real end of the conversation — the agent's own status line, the background card and
      * the proof-job entry — appended as one list item after the transcript (see
@@ -396,9 +479,15 @@ internal fun ConversationTimeline(
         if (openWorkflowKey != null && openWorkflowTarget == null) openWorkflowKey = null
     }
 
-    // Exact association is resolved first, then every workflow leaves the bottom projection.
+    // Exact association is resolved first; only unrepresented work remains at the bottom.
     // The timeline rows, status bar and session menu intentionally keep the original snapshot.
-    val summaryWork = remember(work, rows) { workWithoutWorkflows(workOutsideTimeline(work, rows)) }
+    val summaryWork = remember(work, rows) { workOutsideTimelineRows(work, rows) }
+    val visibleBackground = remember(background, rows) { backgroundOutsideTimeline(background, rows) }
+    // Callers that already provide a tail summary keep that API; the screen supplies the raw
+    // snapshot, which is the only form that can remove exactly represented tasks.
+    val visibleBackgroundSummary = remember(background, visibleBackground, tail) {
+        if (background != null) backgroundSummary(visibleBackground) else tail.background
+    }
     // Only content-stable identities take part, so a cache refresh that adds no row keeps the
     // list (and its scroll anchor) untouched.
     val workSummary = remember(summaryWork) { liveWorkSummary(summaryWork) }
@@ -416,7 +505,12 @@ internal fun ConversationTimeline(
     // or to the newest message.
     var pendingAnchor by remember { mutableStateOf<ConversationScrollAnchor?>(null) }
     val showHistory = history?.visible == true
-    val showTail = (summaryWork != null && showWorkSummary) || !tail.isEmpty
+    val visibleTail = tail.copy(
+        background = visibleBackgroundSummary,
+        backgroundStale = visibleBackgroundSummary != null &&
+            (if (background != null) backgroundStale else tail.backgroundStale),
+    )
+    val showTail = (summaryWork != null && showWorkSummary) || !visibleTail.isEmpty
     // Non-null exactly when the top item is laid out, so the builder below reads one value.
     val historyHeader = history?.takeIf { it.visible }
     LaunchedEffect(rowKeys, showHistory, showTail) {
@@ -470,6 +564,16 @@ internal fun ConversationTimeline(
                     stale = workStale,
                     onOpen = { openWorkflowKey = rowKeys[index] },
                 )
+                is ConversationRow.BackgroundTask -> ConversationBackgroundTaskRow(
+                    row = row,
+                    stale = backgroundStale,
+                    onOpen = { onOpenBackgroundTask(row.task.taskId) },
+                )
+                is ConversationRow.Agent -> ConversationAgentRow(
+                    row = row,
+                    stale = workStale,
+                    onOpen = { onOpenAgent(row.agent.id) },
+                )
                 is ConversationRow.Tools -> ConversationToolSummary(
                     row = row,
                     onOpen = {
@@ -493,20 +597,20 @@ internal fun ConversationTimeline(
                     Modifier.fillMaxWidth().padding(top = Spacing.xs),
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
-                    tail.statusLine?.let { ConversationStatusLine(it) }
+                    visibleTail.statusLine?.let { ConversationStatusLine(it) }
                     if (summaryWork != null && showWorkSummary) WorkSummaryRow(
                         summary = workSummary,
                         stale = workStale,
                         onOpen = { workSummaryOpen = true },
                     )
-                    tail.background?.let { background ->
+                    visibleTail.background?.let { background ->
                         ConversationBackgroundCard(
                             summary = background,
-                            stale = tail.backgroundStale,
+                            stale = visibleTail.backgroundStale,
                             onOpen = onOpenBackground,
                         )
                     }
-                    tail.proofJobs?.let { text ->
+                    visibleTail.proofJobs?.let { text ->
                         ConversationWorkRow(
                             text = text,
                             actionLabel = "查看证明任务",
@@ -559,8 +663,8 @@ internal const val ConversationTailKey = "conv-tail"
  *
  * The subagent summary lives inside the appended tail item, so it never adds an item of its
  * own: that is what keeps the empty-state guard and the scroll follower in step with the list.
- * This applies the same two-stage bottom projection as the timeline. Workflows alone therefore
- * add no item; a snapshot with an agent still counts one even when the transcript is empty.
+ * This applies the same bottom-work and background projections as the timeline. Represented
+ * work alone therefore adds no tail item; an unrepresented agent still counts one.
  */
 internal fun conversationItemCount(
     rows: List<ConversationRow>,
@@ -568,10 +672,17 @@ internal fun conversationItemCount(
     tail: ConversationTail,
     /** The top history item counts too: it is one `LazyColumn` item in front of the rows. */
     history: ConversationHistoryHeader? = null,
+    /** Raw snapshot, before removing exactly represented tasks; same projection as the list. */
+    background: LiveBackgroundSnapshot? = null,
 ): Int {
-    val summaryWork = workWithoutWorkflows(workOutsideTimeline(work, rows))
+    val summaryWork = workOutsideTimelineRows(work, rows)
     val workShown = summaryWork != null && liveWorkSummary(summaryWork).hasAny
-    val tailItems = if (workShown || !tail.isEmpty) 1 else 0
+    val visibleTail = tail.copy(
+        background = if (background != null) {
+            backgroundSummary(backgroundOutsideTimeline(background, rows))
+        } else tail.background,
+    )
+    val tailItems = if (workShown || !visibleTail.isEmpty) 1 else 0
     val historyItems = if (history?.visible == true) 1 else 0
     return historyItems + rows.size + tailItems
 }
@@ -651,6 +762,123 @@ private fun ConversationWorkflowRow(
 
 internal const val WorkflowRowTag = "conversation-workflow-row"
 internal const val WorkflowRowRunningTag = "conversation-workflow-running"
+internal const val BackgroundTaskRowTag = "conversation-background-row"
+internal const val BackgroundTaskRunningTag = "conversation-background-running"
+internal const val AgentRowTag = "conversation-agent-row"
+internal const val AgentRunningTag = "conversation-agent-running"
+
+/** One exact background launch, with its current snapshot state at its original call position. */
+@Composable
+private fun ConversationBackgroundTaskRow(
+    row: ConversationRow.BackgroundTask,
+    stale: Boolean,
+    onOpen: () -> Unit,
+) {
+    val task = row.task
+    val title = task.title.trim().ifEmpty {
+        task.command.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    }.ifEmpty { task.taskId }
+    val status = liveWorkStatusLabel(task.status)
+    val detail = listOfNotNull("后台", status, task.exitCode?.let { "exit $it" }).joinToString(" · ")
+    ConversationWorkLine(
+        title = title,
+        detail = detail,
+        stale = stale,
+        failed = backgroundTaskPhase(task.status).let {
+            it == BackgroundTaskPhase.FAILED || it == BackgroundTaskPhase.TIMED_OUT
+        },
+        active = task.status == "running" || task.status == "starting",
+        actionLabel = "查看后台命令：$title",
+        description = listOfNotNull("查看后台命令：$title", detail, if (stale) "只读" else null)
+            .joinToString("，"),
+        tag = BackgroundTaskRowTag,
+        runningTag = BackgroundTaskRunningTag,
+        onOpen = onOpen,
+    )
+}
+
+/** One exact subagent launch; a tap opens the existing read-only work detail. */
+@Composable
+private fun ConversationAgentRow(
+    row: ConversationRow.Agent,
+    stale: Boolean,
+    onOpen: () -> Unit,
+) {
+    val agent = row.agent
+    val detail = "子 Agent · ${liveWorkStatusLabel(agent.status)}"
+    ConversationWorkLine(
+        title = agent.label,
+        detail = detail,
+        stale = stale,
+        failed = agent.hasAttention && !agent.isActive,
+        active = agent.isActive,
+        actionLabel = "查看子 Agent：${agent.label}",
+        description = listOfNotNull("查看子 Agent：${agent.label}", detail, if (stale) "只读" else null)
+            .joinToString("，"),
+        tag = AgentRowTag,
+        runningTag = AgentRunningTag,
+        onOpen = onOpen,
+    )
+}
+
+/** The workflow row's grey, minimum-48dp shape shared by background and subagent rows. */
+@Composable
+private fun ConversationWorkLine(
+    title: String,
+    detail: String,
+    stale: Boolean,
+    failed: Boolean,
+    active: Boolean,
+    actionLabel: String,
+    description: String,
+    tag: String,
+    runningTag: String,
+    onOpen: () -> Unit,
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth()
+            .testTag(tag)
+            .clip(Radii.chip)
+            .background(scheme.surfaceVariant.copy(alpha = Tints.Block))
+            .clickable(onClickLabel = actionLabel, role = Role.Button, onClick = onOpen)
+            .semantics(mergeDescendants = true) { contentDescription = description }
+            .heightIn(min = 48.dp)
+            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+    ) {
+        when {
+            failed -> FailureGlyph()
+            active && !stale -> PulsingDot(scheme.primary, modifier = Modifier.testTag(runningTag))
+            active -> StatusDot(scheme.onSurfaceVariant, size = 6.dp)
+            else -> SuccessGlyph(tint = scheme.onSurfaceVariant)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
+            Text(
+                title,
+                style = PiType.footnote.copy(fontWeight = FontWeight.SemiBold),
+                color = if (failed) scheme.error else scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                detail,
+                style = PiType.caption,
+                color = if (failed) scheme.error else scheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (stale) Text("上次同步 · 只读", style = PiType.micro, color = scheme.onSurfaceVariant)
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = scheme.onSurfaceVariant,
+        )
+    }
+}
 
 /**
  * A block of consecutive tool calls as one grey line — the shape Claude Code's phone app uses

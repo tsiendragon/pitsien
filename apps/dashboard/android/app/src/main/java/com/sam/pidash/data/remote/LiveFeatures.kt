@@ -231,7 +231,7 @@ private fun fallbackBackgroundSnapshot(detail: LiveDetail?): LiveBackgroundSnaps
             command = values.str("command") ?: previous?.command.orEmpty(),
             cwd = values.str("cwd") ?: previous?.cwd.orEmpty(),
             mode = values.str("mode") ?: previous?.mode ?: "background",
-            toolCallId = previous?.toolCallId,
+            toolCallId = previous?.toolCallId ?: message.workText("toolCallId"),
             pid = (values["pid"] as? JsonPrimitive)?.intOrNull ?: previous?.pid,
             startedAt = previous?.startedAt?.takeIf { it > 0 } ?: entryTime(raw) ?: 0,
             endedAt = (values["endedAt"] as? JsonPrimitive)?.longOrNull ?: previous?.endedAt,
@@ -278,6 +278,8 @@ internal data class LiveSubagentRecord(
     val needsAttention: Boolean = false,
     val stalled: Boolean = false,
     val workflowId: String? = null,
+    /** Exact `subagent_start` call for this work ID; null leaves the record in the tail. */
+    val toolCallId: String? = null,
 ) {
     val isActive: Boolean get() = status in LIVE_WORK_ACTIVE_STATUSES
     val hasAttention: Boolean get() = needsAttention || stalled || status in LIVE_WORK_ATTENTION_STATUSES
@@ -455,7 +457,9 @@ internal fun liveWorkStatusLabel(status: String): String = when (status) {
     "blocked" -> "需处理"
     "failed", "error" -> "失败"
     "paused" -> "已暂停"
-    "completed" -> "已完成"
+    "completed", "succeeded", "success", "done", "finished", "exited" -> "已完成"
+    "starting" -> "启动中"
+    "timed_out" -> "已超时"
     "idle" -> "空闲"
     "interrupted" -> "已中断"
     "cancelled", "canceled" -> "已取消"
@@ -558,6 +562,36 @@ private fun workflowLaunchResults(detail: LiveDetail): List<WorkflowLaunchResult
     }
 }
 
+/** Exact `workId → toolCallId` associations from accepted subagent starts, first result wins. */
+private fun subagentStartToolCalls(detail: LiveDetail): Map<String, String> {
+    val calls = linkedMapOf<String, String>()
+    detail.entries.forEach { raw ->
+        val message = liveEntryMessage(raw) ?: return@forEach
+        if (message.str("role") != "toolResult" || message.str("toolName") != "subagent_start") {
+            return@forEach
+        }
+        val values = message["details"] as? JsonObject ?: return@forEach
+        val workId = values.workText("workId") ?: return@forEach
+        val toolCallId = message.workText("toolCallId") ?: return@forEach
+        if (!calls.containsKey(workId)) calls[workId] = toolCallId
+    }
+    return calls
+}
+
+private fun associatePublishedAgents(
+    detail: LiveDetail,
+    work: LiveSubagentWorkflow,
+): LiveSubagentWorkflow {
+    val calls = subagentStartToolCalls(detail)
+    if (calls.isEmpty() || work.agents.isEmpty()) return work
+    // The result's work ID is the published record's ID. Labels, result text, times and list
+    // positions deliberately play no part in this association.
+    return work.copy(agents = work.agents.map { agent ->
+        val toolCallId = calls[agent.id]
+        if (toolCallId == null) agent else agent.copy(toolCallId = toolCallId)
+    })
+}
+
 private fun associatePublishedWorkflows(
     detail: LiveDetail,
     work: LiveSubagentWorkflow,
@@ -615,7 +649,13 @@ private fun fallbackSubagentWorkflow(
     // (which may carry a body) are merged over these below.
     val settled = linkedMapOf<String, LiveWorkCompletion>()
 
-    fun agent(id: String, label: String?, status: String?, workflowId: String? = null) {
+    fun agent(
+        id: String,
+        label: String?,
+        status: String?,
+        workflowId: String? = null,
+        toolCallId: String? = null,
+    ) {
         val previous = agents[id]
         agents[id] = LiveSubagentRecord(
             id = id,
@@ -624,6 +664,7 @@ private fun fallbackSubagentWorkflow(
             needsAttention = previous?.needsAttention == true,
             stalled = previous?.stalled == true,
             workflowId = workflowId ?: previous?.workflowId,
+            toolCallId = toolCallId ?: previous?.toolCallId,
         )
     }
 
@@ -697,7 +738,12 @@ private fun fallbackSubagentWorkflow(
         when (toolName) {
             "subagent_start" -> {
                 val id = details.str("workId")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
-                agent(id, details.str("label") ?: callLabel ?: textLabels[id], details.str("status"))
+                agent(
+                    id,
+                    details.str("label") ?: callLabel ?: textLabels[id],
+                    details.str("status"),
+                    toolCallId = message.workText("toolCallId"),
+                )
             }
             "subagent_workflow" -> {
                 val workId = details.str("workId")?.trim()?.takeIf { it.isNotEmpty() }
@@ -815,7 +861,9 @@ internal fun subagentWorkflow(detail: LiveDetail?): LiveSubagentWorkflow? {
         // transcript fallback is only for sessions that never had the feature.
         val snapshot = entry["snapshot"] as? JsonObject ?: return null
         val work = decodeSubagentWorkflow(snapshot)?.copy(completions = completions) ?: return null
-        return detail?.let { associatePublishedWorkflows(it, work) } ?: work
+        return detail?.let {
+            associatePublishedWorkflows(it, associatePublishedAgents(it, work))
+        } ?: work
     }
     return fallbackSubagentWorkflow(detail, completions)
 }

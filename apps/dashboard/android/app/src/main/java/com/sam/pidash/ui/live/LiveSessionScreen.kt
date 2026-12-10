@@ -193,6 +193,7 @@ fun LiveSessionScreen(
     var showProofJobs by remember(sessionKey) { mutableStateOf(false) }
     var showSubagentWorkflow by remember(sessionKey) { mutableStateOf(false) }
     var backgroundSelected by remember(sessionKey) { mutableStateOf<String?>(null) }
+    var subagentSelected by remember(sessionKey) { mutableStateOf<String?>(null) }
     // Read-only file preview: text (HTML/Markdown/plain) or rendered PDF pages.
     var preview by remember(sessionKey) { mutableStateOf<LivePreviewState?>(null) }
     var previewError by remember(sessionKey) { mutableStateOf<String?>(null) }
@@ -479,8 +480,13 @@ fun LiveSessionScreen(
     val copyText = rememberCopyText()
     // The one conversation, in projection order: user bubbles, card-less replies and one grey
     // summary line per run of tool calls.
-    val conversationRows = remember(timeline, subagentWorkList) {
-        groupConversation(timeline, subagentWorkList?.workflows.orEmpty())
+    val conversationRows = remember(timeline, subagentWorkList, background) {
+        groupConversation(
+            timeline,
+            subagentWorkList?.workflows.orEmpty(),
+            background?.tasks.orEmpty(),
+            subagentWorkList?.agents.orEmpty(),
+        )
     }
     // The same grouping the detail page uses, kept only for the breadcrumb row count.
     val rows = remember(timeline) { groupActivityDetail(timeline) }
@@ -541,6 +547,7 @@ fun LiveSessionScreen(
         visibleWork,
         conversationTail,
         historyHeader,
+        background,
     )
     val visibleTail: Any? = if (conversationTail.isEmpty) {
         conversationRows.lastOrNull()
@@ -1483,6 +1490,16 @@ fun LiveSessionScreen(
                     onLoadOlder = ::loadOlder,
                     work = visibleWork,
                     workStale = workStale,
+                    background = background,
+                    backgroundStale = backgroundStale,
+                    onOpenBackgroundTask = { taskId ->
+                        backgroundSelected = taskId
+                        showBackground = true
+                    },
+                    onOpenAgent = { workId ->
+                        subagentSelected = workId
+                        showSubagentWorkflow = true
+                    },
                     tail = conversationTail,
                     onOpenBackground = {
                         backgroundSelected = background?.activeBackgroundTasks()?.lastOrNull()?.taskId
@@ -1625,11 +1642,29 @@ fun LiveSessionScreen(
             ProofJobsDialog(proofJobList, stale = !workState.isLive, onDismiss = { showProofJobs = false })
         }
         if (showSubagentWorkflow && subagentWorkList != null) {
+            val current = visibleWork ?: subagentWorkList
+            val focused = subagentSelected?.let { id ->
+                current.copy(
+                    agents = current.agents.filter { it.id == id },
+                    agentsTotal = current.agents.count { it.id == id },
+                    agentsRunning = current.agents.count { it.id == id && it.isActive },
+                    agentsAttention = current.agents.count { it.id == id && it.hasAttention },
+                    workflows = emptyList(),
+                    workflowsTotal = 0,
+                    workflowsActive = 0,
+                    workflowsFailed = 0,
+                    workflowsPaused = 0,
+                    completions = current.completions.filter { it.workId == id },
+                )
+            } ?: current
             // Same sheet as the conversation's summary line and the status bar: one job, one view.
             SubagentWorkflowDialog(
-                work = visibleWork ?: subagentWorkList,
+                work = focused,
                 stale = !workState.isLive,
-                onDismiss = { showSubagentWorkflow = false },
+                onDismiss = {
+                    showSubagentWorkflow = false
+                    subagentSelected = null
+                },
             )
         }
         if (showGoal) {

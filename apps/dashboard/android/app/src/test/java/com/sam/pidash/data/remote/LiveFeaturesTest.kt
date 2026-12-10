@@ -112,6 +112,38 @@ class LiveFeaturesTest {
         assertEquals("需处理", liveWorkStatusLabel("blocked"))
     }
 
+    @Test fun publishedAgentStartMatchesOnlyItsExactWorkIdAndToolCallId() {
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-agent","toolName":"subagent_start","details":{"workId":"work-a","status":"running"}}}}"""
+        val snapshot = event("subagent-workflow", """{
+            "conversations":{"items":[
+                {"id":"work-a","label":"核对登录","status":"running"},
+                {"id":"work-old","label":"同名记录","status":"running"}
+            ]},"workflows":{"items":[]}
+        }""")
+        val work = subagentWorkflow(detail(start, snapshot))!!
+        assertEquals("call-agent", work.agents.first { it.id == "work-a" }.toolCallId)
+        assertNull(work.agents.first { it.id == "work-old" }.toolCallId)
+
+        val noCallId = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_start","details":{"workId":"work-a","status":"running"}}}}"""
+        assertTrue(subagentWorkflow(detail(noCallId, snapshot))!!.agents.all { it.toolCallId == null })
+        val wrongWorkId = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-other","toolName":"subagent_start","details":{"workId":"work-other","status":"running"}}}}"""
+        assertTrue(subagentWorkflow(detail(wrongWorkId, snapshot))!!.agents.all { it.toolCallId == null })
+    }
+
+    @Test fun transcriptAgentFallbackKeepsItsExactStartCall() {
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-agent","toolName":"subagent_start","details":{"workId":"work-a","status":"running"}}}}"""
+        assertEquals("call-agent", subagentWorkflow(detail(start))!!.agents.single().toolCallId)
+    }
+
+    @Test fun transcriptBackgroundFallbackKeepsItsStartCallButNotStatusCalls() {
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-start","toolName":"background_command_start","details":{"taskId":"bash-a","status":"running"}}}}"""
+        assertEquals("call-start", backgroundSnapshot(detail(start))!!.tasks.single().toolCallId)
+        val status = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-status","toolName":"background_command_status","details":{"taskId":"bash-a","status":"exited"}}}}"""
+        val task = backgroundSnapshot(detail(start, status))!!.tasks.single()
+        assertEquals("call-start", task.toolCallId)
+        assertEquals("exited", task.status)
+    }
+
     @Test fun publishedWorkflowLaunchMatchesOnlyItsExactWorkflowId() {
         val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolCallId":"call-w","toolName":"subagent_workflow","details":{"status":"running","background":true,"workId":"work-w","workflowId":"wf-1"}}}}"""
         val snapshot = event("subagent-workflow", """{

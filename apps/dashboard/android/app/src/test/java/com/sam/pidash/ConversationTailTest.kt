@@ -28,6 +28,10 @@ import com.sam.pidash.domain.model.LiveBackgroundSnapshot
 import com.sam.pidash.domain.model.LiveBackgroundTask
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.ui.common.FailureGlyphTag
+import com.sam.pidash.ui.live.AgentRowTag
+import com.sam.pidash.ui.live.AgentRunningTag
+import com.sam.pidash.ui.live.BackgroundTaskRowTag
+import com.sam.pidash.ui.live.BackgroundTaskRunningTag
 import com.sam.pidash.ui.live.ConversationBackgroundTag
 import com.sam.pidash.ui.live.ConversationProofJobsTag
 import com.sam.pidash.ui.live.ConversationRow
@@ -39,6 +43,7 @@ import com.sam.pidash.ui.live.WorkSummaryRowTag
 import com.sam.pidash.ui.live.WorkSummaryRunningTag
 import com.sam.pidash.ui.live.WorkSummarySheetTag
 import com.sam.pidash.ui.live.WorkSummaryTitle
+import com.sam.pidash.ui.live.backgroundOutsideTimeline
 import com.sam.pidash.ui.live.backgroundSummary
 import com.sam.pidash.ui.live.conversationItemCount
 import com.sam.pidash.ui.live.conversationStatusLine
@@ -73,8 +78,28 @@ import org.robolectric.annotation.Config
 class ConversationTailTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun task(id: String, status: String, exit: Int? = null, error: String? = null) =
-        LiveBackgroundTask(taskId = id, title = "任务 $id", status = status, exitCode = exit, error = error)
+    private fun task(
+        id: String,
+        status: String,
+        exit: Int? = null,
+        error: String? = null,
+        toolCallId: String? = null,
+    ) = LiveBackgroundTask(
+        taskId = id,
+        title = "任务 $id",
+        status = status,
+        exitCode = exit,
+        error = error,
+        toolCallId = toolCallId,
+    )
+
+    private fun tool(id: String, name: String, callId: String = "call-$id") = LiveTimelineItem(
+        id = id,
+        role = "tool",
+        text = "accepted",
+        toolName = name,
+        toolCallId = callId,
+    )
 
     private fun snapshot(vararg tasks: LiveBackgroundTask) = LiveBackgroundSnapshot(tasks = tasks.toList())
 
@@ -249,7 +274,11 @@ class ConversationTailTest {
         val work = mutableStateOf<LiveSubagentWorkflow?>(null)
         val workStale = mutableStateOf(false)
         val tail = mutableStateOf(ConversationTail())
+        val background = mutableStateOf<LiveBackgroundSnapshot?>(null)
+        val backgroundStale = mutableStateOf(false)
         var backgroundOpened = 0
+        var backgroundTaskOpened: String? = null
+        var agentOpened: String? = null
         var proofOpened = 0
     }
 
@@ -258,11 +287,20 @@ class ConversationTailTest {
             PiDashTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     ConversationTimeline(
-                        rows = groupConversation(h.items.value),
+                        rows = groupConversation(
+                            h.items.value,
+                            h.work.value?.workflows.orEmpty(),
+                            h.background.value?.tasks.orEmpty(),
+                            h.work.value?.agents.orEmpty(),
+                        ),
                         state = h.listState,
                         contentPadding = PaddingValues(12.dp),
                         work = h.work.value,
                         workStale = h.workStale.value,
+                        background = h.background.value,
+                        backgroundStale = h.backgroundStale.value,
+                        onOpenBackgroundTask = { h.backgroundTaskOpened = it },
+                        onOpenAgent = { h.agentOpened = it },
                         tail = h.tail.value,
                         onOpenBackground = { h.backgroundOpened++ },
                         onOpenProofJobs = { h.proofOpened++ },
@@ -278,21 +316,192 @@ class ConversationTailTest {
         work: LiveSubagentWorkflow? = this.work.value,
         workStale: Boolean = this.workStale.value,
         items: List<LiveTimelineItem> = this.items.value,
+        background: LiveBackgroundSnapshot? = this.background.value,
+        backgroundStale: Boolean = this.backgroundStale.value,
     ) {
         this.tail.value = tail
         this.work.value = work
         this.workStale.value = workStale
         this.items.value = items
+        this.background.value = background
+        this.backgroundStale.value = backgroundStale
         compose.waitForIdle()
     }
 
     private fun assertListMatchesVisibleCount(h: Harness) {
         val expected = conversationItemCount(
-            groupConversation(h.items.value),
+            groupConversation(
+                h.items.value,
+                h.work.value?.workflows.orEmpty(),
+                h.background.value?.tasks.orEmpty(),
+                h.work.value?.agents.orEmpty(),
+            ),
             h.work.value,
             h.tail.value,
+            background = h.background.value,
         )
         assertEquals(expected, h.listState.layoutInfo.totalItemsCount)
+    }
+
+    @Test
+    fun exactBackgroundLaunchIsARowAndLeavesNoBottomCard() {
+        val h = harness()
+        h.push(
+            items = listOf(
+                LiveTimelineItem("before", "assistant", "先启动服务"),
+                tool("bg", "background_command_start"),
+                LiveTimelineItem("after", "assistant", "继续做其他检查"),
+            ),
+            background = snapshot(task("bash-a", "running", toolCallId = "call-bg")),
+            tail = ConversationTail(background = backgroundSummary(snapshot(task("stale-input", "running")))),
+        )
+        compose.onNodeWithTag(BackgroundTaskRowTag).assertIsDisplayed()
+        compose.onNodeWithText("任务 bash-a").assertExists()
+        compose.onNodeWithText("后台 · 运行中").assertExists()
+        compose.onNodeWithTag(ConversationBackgroundTag).assertDoesNotExist()
+        assertListMatchesVisibleCount(h)
+        compose.onNodeWithTag(BackgroundTaskRowTag).performClick()
+        assertEquals("bash-a", h.backgroundTaskOpened)
+    }
+
+    @Test
+    fun backgroundTaskWithoutItsCallIdKeepsTheBottomFallback() {
+        val h = harness()
+        h.push(
+            items = listOf(tool("bg", "background_command_start")),
+            background = snapshot(task("bash-old", "running")),
+        )
+        compose.onNodeWithTag(BackgroundTaskRowTag).assertDoesNotExist()
+        compose.onNodeWithTag(ConversationBackgroundTag).assertExists()
+        assertListMatchesVisibleCount(h)
+    }
+
+    @Test
+    fun mismatchedOrDuplicateIdsNeverStealAnExactTimelineRow() {
+        val first = task("bash-first", "running", toolCallId = "call-first")
+        val duplicate = task("bash-duplicate", "failed", toolCallId = "call-first")
+        val rows = groupConversation(
+            listOf(tool("first", "background_command_start")),
+            backgroundTasks = listOf(first, duplicate),
+        )
+        assertEquals("bash-first", rows.filterIsInstance<ConversationRow.BackgroundTask>().single().task.taskId)
+        assertEquals(
+            listOf("bash-duplicate"),
+            backgroundOutsideTimeline(snapshot(first, duplicate), rows)!!.tasks.map { it.taskId },
+        )
+        assertTrue(groupConversation(
+            listOf(tool("other", "bash")),
+            backgroundTasks = listOf(task("bash-other", "running", toolCallId = "call-other")),
+        ).none { it is ConversationRow.BackgroundTask })
+        assertTrue(groupConversation(
+            listOf(tool("other", "background_command_status")),
+            backgroundTasks = listOf(task("bash-other", "running", toolCallId = "call-other")),
+        ).none { it is ConversationRow.BackgroundTask })
+        assertTrue(groupConversation(
+            listOf(tool("other", "subagent_results")),
+            agents = listOf(LiveSubagentRecord("work", "同名", "running", toolCallId = "call-other")),
+        ).none { it is ConversationRow.Agent })
+    }
+
+    @Test
+    fun twoBackgroundTasksKeepTheirOriginalCallPositions() {
+        val rows = groupConversation(
+            listOf(
+                LiveTimelineItem("one", "assistant", "一"),
+                tool("first", "background_command_start"),
+                LiveTimelineItem("two", "assistant", "二"),
+                tool("second", "background_command_start"),
+                LiveTimelineItem("three", "assistant", "三"),
+            ),
+            backgroundTasks = listOf(
+                task("bash-first", "running", toolCallId = "call-first"),
+                task("bash-second", "succeeded", toolCallId = "call-second"),
+            ),
+        )
+        assertEquals(
+            listOf("conv-message:one", "conv-background:call-first", "conv-message:two",
+                "conv-background:call-second", "conv-message:three"),
+            rows.map { it.id },
+        )
+        assertEquals(
+            listOf("bash-first", "bash-second"),
+            rows.filterIsInstance<ConversationRow.BackgroundTask>().map { it.task.taskId },
+        )
+    }
+
+    @Test
+    fun exactSubagentStartIsARowAndLeavesNoBottomSummary() {
+        val h = harness()
+        h.push(
+            items = listOf(tool("agent", "subagent_start")),
+            work = LiveSubagentWorkflow(
+                agents = listOf(LiveSubagentRecord(
+                    "work-a", "核对登录流程", "running", toolCallId = "call-agent",
+                )),
+                agentsTotal = 1,
+                agentsRunning = 1,
+                completions = listOf(),
+            ),
+        )
+        compose.onNodeWithTag(AgentRowTag).assertIsDisplayed()
+        compose.onNodeWithText("子 Agent · 运行中").assertExists()
+        compose.onNodeWithTag(WorkSummaryRowTag).assertDoesNotExist()
+        assertListMatchesVisibleCount(h)
+        compose.onNodeWithTag(AgentRowTag).performClick()
+        assertEquals("work-a", h.agentOpened)
+    }
+
+    @Test
+    fun agentWithoutItsCallIdKeepsTheBottomFallback() {
+        val h = harness()
+        h.push(
+            items = listOf(tool("agent", "subagent_start")),
+            work = LiveSubagentWorkflow(
+                agents = listOf(LiveSubagentRecord("work-old", "旧 Agent", "running")),
+                agentsTotal = 1,
+                agentsRunning = 1,
+            ),
+        )
+        compose.onNodeWithTag(AgentRowTag).assertDoesNotExist()
+        compose.onNodeWithTag(WorkSummaryRowTag).assertExists()
+        assertListMatchesVisibleCount(h)
+    }
+
+    @Test
+    fun backgroundRowFollowsTheLatestTaskSnapshot() {
+        val h = harness()
+        val items = listOf(tool("bg", "background_command_start"))
+        h.push(
+            items = items,
+            background = snapshot(task("bash-a", "running", toolCallId = "call-bg")),
+        )
+        compose.onNodeWithText("后台 · 运行中").assertExists()
+        compose.onNodeWithTag(BackgroundTaskRunningTag, useUnmergedTree = true).assertExists()
+
+        h.push(background = snapshot(task("bash-a", "exited", exit = 0, toolCallId = "call-bg")))
+        compose.onNodeWithText("后台 · 已完成 · exit 0").assertExists()
+        compose.onNodeWithTag(BackgroundTaskRunningTag, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag(ConversationBackgroundTag).assertDoesNotExist()
+        assertListMatchesVisibleCount(h)
+    }
+
+    @Test
+    fun representedRowsSayWhenTheirSnapshotIsStale() {
+        val h = harness()
+        h.push(
+            items = listOf(tool("bg", "background_command_start"), tool("agent", "subagent_start")),
+            background = snapshot(task("bash-a", "running", toolCallId = "call-bg")),
+            backgroundStale = true,
+            work = LiveSubagentWorkflow(
+                agents = listOf(LiveSubagentRecord("work-a", "核对", "running", toolCallId = "call-agent")),
+                agentsTotal = 1,
+                agentsRunning = 1,
+            ),
+            workStale = true,
+        )
+        compose.onAllNodesWithText("上次同步 · 只读").assertCountEquals(2)
+        compose.onNodeWithTag(BackgroundTaskRunningTag, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag(AgentRunningTag, useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test
