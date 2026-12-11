@@ -74,9 +74,76 @@ object MarkdownParser {
 
     fun parse(markdown: String): List<MdBlock> = parseSpans(markdown).map { it.block }
 
+    /**
+     * Reuse the stable prefix of a previous parse when [markdown] extends [previousText].
+     *
+     * Every block before the last is stable. The last one is reused only when its source proves
+     * that appended text cannot change it; otherwise parsing resumes at that block's first line.
+     * A non-prefix edit, or a previous parse without spans, falls back to a full parse.
+     */
+    fun parseIncremental(
+        previousText: String,
+        previousSpans: List<MdBlockSpan>,
+        markdown: String,
+    ): List<MdBlockSpan> {
+        val old = previousText.normalizedLines()
+        val new = markdown.normalizedLines()
+        if (new == old) return previousSpans
+        if (previousSpans.isEmpty() || !new.startsWith(old)) return parseSpans(new)
+
+        val last = previousSpans.last()
+        val oldLines = old.substring(lineStartOffset(old, last.startLine)).split('\n')
+        val appended = new.substring(old.length)
+        val reuseLast = lastBlockIsClosed(last, oldLines, old.endsWith('\n'), appended.startsWith('\n'))
+        val reusableCount = if (reuseLast) previousSpans.size else previousSpans.lastIndex
+        val tailStartLine = if (reuseLast) last.endLine else last.startLine
+        val tailStart = lineStartOffset(old, tailStartLine)
+        val tail = parseSpans(new.substring(tailStart))
+        return ArrayList<MdBlockSpan>(reusableCount + tail.size).apply {
+            for (index in 0 until reusableCount) add(previousSpans[index])
+            tail.forEach { span ->
+                add(span.copy(startLine = span.startLine + tailStartLine, endLine = span.endLine + tailStartLine))
+            }
+        }
+    }
+
+    private fun lastBlockIsClosed(
+        span: MdBlockSpan,
+        oldTailLines: List<String>,
+        oldEndsWithNewline: Boolean,
+        appendedStartsWithNewline: Boolean,
+    ): Boolean {
+        // Without a line boundary, a token can still grow a heading, a math closer, or a fence.
+        if (!oldEndsWithNewline || !appendedStartsWithNewline) return false
+        return when (span.block) {
+            is MdBlock.Heading, is MdBlock.MathBlock, MdBlock.Rule -> true
+            is MdBlock.Code -> oldTailLines.getOrNull(span.endLine - span.startLine - 1)
+                ?.trim()?.startsWith("```") == true
+            else -> {
+                // A blank line already followed by a newline cannot be turned into content later.
+                oldEndsWithNewline && (span.endLine - span.startLine until oldTailLines.size)
+                    .any { oldTailLines[it].isBlank() }
+            }
+        }
+    }
+
+    private fun lineStartOffset(text: String, targetLine: Int): Int {
+        if (targetLine <= 0) return 0
+        var line = 0
+        for (index in text.indices) {
+            if (text[index] == '\n') {
+                line++
+                if (line == targetLine) return index + 1
+            }
+        }
+        return text.length
+    }
+
+    private fun String.normalizedLines(): String = replace("\r\n", "\n").replace('\r', '\n')
+
     /** The same blocks as [parse], each with the source lines it occupies. */
     fun parseSpans(markdown: String): List<MdBlockSpan> {
-        val lines = markdown.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        val lines = markdown.normalizedLines().split('\n')
         val out = mutableListOf<MdBlockSpan>()
         var i = 0
         while (i < lines.size) {

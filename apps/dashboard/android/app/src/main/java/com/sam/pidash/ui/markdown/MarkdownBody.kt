@@ -104,7 +104,14 @@ fun MarkdownBody(
     onOpenUrl: (String) -> Unit = {},
     style: TextStyle = PiType.callout,
 ) {
-    val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
+    val parsed = remember {
+        ParsedMarkdown("", emptyList())
+    }
+    if (parsed.text != markdown) {
+        parsed.spans = MarkdownParser.parseIncremental(parsed.text, parsed.spans, markdown)
+        parsed.text = markdown
+    }
+    val blocks = remember(parsed.spans) { parsed.spans.map { it.block } }
     SelectionContainer {
         Column(
             modifier,
@@ -114,6 +121,9 @@ fun MarkdownBody(
         }
     }
 }
+
+/** Parse state for one composition: recomposition never reparses unchanged markdown. */
+private class ParsedMarkdown(var text: String, var spans: List<MdBlockSpan>)
 
 /** Tag on a table's horizontal scroller, and on the grid inside it: the two widths prove scrolling. */
 internal const val MarkdownTableScrollTag = "markdown-table-scroll"
@@ -286,8 +296,9 @@ private fun TableBlock(block: MdBlock.Table, style: TextStyle, onOpenPath: (Stri
     val bold = remember(style) { style.copy(fontWeight = FontWeight.SemiBold) }
     val columns = block.header.size
 
+    val measurements = remember(measurer, density) { TableMeasurements(measurer, density) }
     val natural = remember(block, style, measurer, density) {
-        measureColumns(block, style, bold, measurer, density)
+        measureColumns(block, style, bold, measurements)
     }
     val total = natural.fold(0.dp) { sum, width -> sum + width }
 
@@ -413,24 +424,52 @@ private fun shrinkToFit(clamped: List<Dp>, available: Dp): List<Dp> {
     return widths
 }
 
+/** Text measurement abstraction, kept internal so tests can count real cell measurements. */
+internal fun interface CellWidthMeasurer {
+    fun measure(text: String, style: TextStyle): Int
+}
+
 /**
- * Natural single-line width of every column, measured once per table.
+ * Cell widths for one table composition. The measurer and density own the cache lifetime;
+ * changing either replaces it, so no static cache or stale density can survive.
+ */
+internal class TableMeasurements(
+    private val measure: CellWidthMeasurer,
+    private val density: Density,
+) {
+    constructor(measurer: TextMeasurer, density: Density) : this(
+        CellWidthMeasurer { text, style ->
+            measurer.measure(text, style, softWrap = false, maxLines = 1).size.width
+        },
+        density,
+    )
+
+    private data class Key(val text: String, val style: TextStyle)
+    private val widths = mutableMapOf<Key, Int>()
+
+    fun measure(text: String, style: TextStyle): Int =
+        widths.getOrPut(Key(text, style)) { measure.measure(text, style) }
+
+    fun toDp(px: Int): Dp = with(density) { px.toDp() }
+}
+
+/**
+ * Natural single-line width of every column, measured once per distinct cell text and style.
  *
  * The header is measured in semibold because that is how it is drawn: a bold header is wider
  * than the same text in regular weight, and using the lighter measurement is what produced a
  * header rule that ended short of its own cells.
  */
-private fun measureColumns(
+internal fun measureColumns(
     block: MdBlock.Table,
     cellStyle: TextStyle,
     headerStyle: TextStyle,
-    measurer: TextMeasurer,
-    density: Density,
+    measurements: TableMeasurements,
 ): List<Dp> = block.header.indices.map { column ->
     val widestPx = (listOf(block.header) + block.rows).maxOf { row ->
         val text = row.getOrNull(column).orEmpty()
         val style = if (row === block.header) headerStyle else cellStyle
-        measurer.measure(text, style, softWrap = false, maxLines = 1).size.width
+        measurements.measure(text, style)
     }
     // Measured in px against the current density. `TableCell` sizes the box to `width` and
     // pads inside it, so the measured text is inflating by exactly that padding here: content
@@ -438,7 +477,7 @@ private fun measureColumns(
     // a column below the floor is raised (text then has slack) and a column above the cap is
     // lowered (text wraps instead of being clipped), which is what keeps one long sentence
     // from pushing its neighbours off the screen.
-    with(density) { widestPx.toDp() }.plus(CellPadH * 2).coerceIn(ColumnMinWidth, ColumnMaxWidth)
+    measurements.toDp(widestPx).plus(CellPadH * 2).coerceIn(ColumnMinWidth, ColumnMaxWidth)
 }
 
 /**
