@@ -69,7 +69,6 @@ internal fun VoiceHoldFab(
     enabled: Boolean = true,
     testTag: String = "voice-hold-fab",
 ) {
-    val interactive = enabled && phase != VoiceInputPhase.Connecting && phase != VoiceInputPhase.Transcribing
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val currentPhase by rememberUpdatedState(phase)
@@ -84,18 +83,19 @@ internal fun VoiceHoldFab(
     }
 
     fun semanticClick() {
-        if (!interactive) return
-        when (currentPhase) {
-            VoiceInputPhase.Idle -> {
+        when {
+            !enabled -> currentOnClick()
+            currentPhase == VoiceInputPhase.Connecting -> currentOnCancel()
+            currentPhase == VoiceInputPhase.Transcribing -> currentOnClick()
+            currentPhase == VoiceInputPhase.Idle -> {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 currentOnClick()
             }
-            VoiceInputPhase.Listening -> {
+            currentPhase == VoiceInputPhase.Listening -> {
                 locked = false
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 currentOnClick()
             }
-            VoiceInputPhase.Connecting, VoiceInputPhase.Transcribing -> Unit
         }
     }
 
@@ -105,7 +105,8 @@ internal fun VoiceHoldFab(
             .testTag(testTag)
             .semantics {
                 contentDescription = voiceHoldDescription(currentPhase, side)
-                if (!interactive) disabled()
+                // Unavailable ASR keeps a disabled appearance, but its click explains the reason.
+                if (!enabled) disabled()
                 onClick {
                     semanticClick()
                     true
@@ -114,11 +115,18 @@ internal fun VoiceHoldFab(
             // Phase deliberately is not a key: onStart normally changes Idle to Connecting while
             // this pointer is still down, and that release must still stop, lock or cancel recording.
             .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
                 coroutineScope {
                     awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        if (!enabled || currentPhase == VoiceInputPhase.Transcribing) {
+                            currentOnClick()
+                            continue
+                        }
+                        if (currentPhase == VoiceInputPhase.Connecting) {
+                            currentOnCancel()
+                            continue
+                        }
                         val lockedTap = locked && currentPhase == VoiceInputPhase.Listening
                         if (currentPhase != VoiceInputPhase.Idle && !lockedTap) continue
 
@@ -181,8 +189,8 @@ internal fun VoiceHoldFab(
                                 VoiceHoldAction.Ignore, VoiceHoldAction.StartListening -> Unit
                             }
                         } else {
-                            // A physical short tap is only mis-touch protection. TalkBack instead
-                            // reaches the semantic onClick above, which the caller maps to toggle().
+                            // A short tap starts no recording in Idle; Connecting/Transcribing taps
+                            // above provide cancellation or visible progress feedback.
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                     }
@@ -193,7 +201,7 @@ internal fun VoiceHoldFab(
     ) {
         if (phase == VoiceInputPhase.Listening) VoicePulseRing()
         Surface(
-            modifier = Modifier.size(VoiceFabSize),
+            modifier = Modifier.size(VoiceFabSize).alpha(if (enabled) 1f else 0.38f),
             shape = CircleShape,
             color = if (phase == VoiceInputPhase.Listening) {
                 MaterialTheme.colorScheme.errorContainer

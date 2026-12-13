@@ -35,6 +35,7 @@ import okhttp3.WebSocketListener
 private const val SAMPLE_RATE = 16_000
 private const val CHUNK_MILLIS = 100
 private const val MAX_PENDING_BYTES = 64 * 1024
+private const val CONNECT_TIMEOUT_MS = 10_000L
 private const val TRANSCRIBE_TIMEOUT_MS = 15_000L
 private const val POLISH_TIMEOUT_MS = 35_000L
 
@@ -78,6 +79,8 @@ class VoiceInputController(
     private val polish: suspend (String) -> String = { it },
     /** Tiny technical/context corpus sent before audio; null/blank disables biasing. */
     private val context: () -> String? = { null },
+    /** Injectable for handshake-timeout tests; normal callers keep the ten-second default. */
+    internal var connectTimeoutMs: Long = CONNECT_TIMEOUT_MS,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val main = Handler(Looper.getMainLooper())
@@ -111,6 +114,12 @@ class VoiceInputController(
         if (_state.value.phase != VoiceInputPhase.Idle) return
         reset()
         _state.value = VoiceInputState(phase = VoiceInputPhase.Connecting)
+        timeout = scope.launch {
+            delay(connectTimeoutMs)
+            if (_state.value.phase == VoiceInputPhase.Connecting) {
+                fail("语音识别连接超时，请重试")
+            }
+        }
         try {
             socket = openSocket(listener)
         } catch (error: Exception) {
@@ -197,6 +206,8 @@ class VoiceInputController(
             if (closed) return
             when (val event = parseAsrEvent(text)) {
                 AsrEvent.Ready -> {
+                    if (_state.value.phase != VoiceInputPhase.Connecting) return
+                    timeout?.cancel()
                     ready = true
                     flushPending()
                     if (!closed) _state.update { it.copy(phase = VoiceInputPhase.Listening, error = null) }

@@ -125,6 +125,63 @@ class VoiceInputControllerTest {
         assertEquals("draft commits", expected, drafts.size)
     }
 
+    @Test fun connectingTimeoutReturnsToIdleWithAnErrorAndClosesTheSocket() {
+        val socket = FakeSocket()
+        val input = VoiceInputController(
+            openSocket = { listener -> socket.attach(listener); socket },
+            onTranscript = { drafts += it },
+            connectTimeoutMs = 50L,
+        )
+        controller = input
+
+        input.start()
+        assertEquals(VoiceInputPhase.Connecting, input.state.value.phase)
+
+        val idle = awaitPhase(input, VoiceInputPhase.Idle)
+        assertEquals("语音识别连接超时，请重试", idle.error)
+        assertTrue(socket.awaitClosed())
+        assertTrue(drafts.isEmpty())
+    }
+
+    @Test fun cancellingConnectingClosesTheSocketAndAllowsAnImmediateRestart() {
+        val first = FakeSocket()
+        val second = FakeSocket()
+        val sockets = ArrayDeque(listOf(first, second))
+        val input = VoiceInputController(
+            openSocket = { listener -> sockets.removeFirst().also { it.attach(listener) } },
+            onTranscript = { drafts += it },
+            connectTimeoutMs = 5_000L,
+        )
+        controller = input
+
+        input.start()
+        input.cancel()
+        assertEquals(VoiceInputState(), input.state.value)
+        assertTrue(first.awaitClosed())
+
+        input.start()
+        second.emit("""{"type":"ready"}""")
+        assertEquals(VoiceInputPhase.Listening, input.state.value.phase)
+        assertTrue("ready cancels the connection timeout", first.awaitClosed())
+    }
+
+    @Test fun readyBeforeTheConnectionDeadlineKeepsTheRecordingAlive() {
+        val socket = FakeSocket()
+        val input = VoiceInputController(
+            openSocket = { listener -> socket.attach(listener); socket },
+            onTranscript = { drafts += it },
+            connectTimeoutMs = 100L,
+        )
+        controller = input
+        input.start()
+        socket.emit("""{"type":"ready"}""")
+
+        Thread.sleep(200)
+        drainMainThread()
+        assertEquals(VoiceInputPhase.Listening, input.state.value.phase)
+        assertNull(input.state.value.error)
+    }
+
     @Test fun stoppingWithOnlyProvisionalWordsKeepsThemVisibleAndCommitsThemOnce() {
         val (input, socket) = listening()
         socket.emit(interim("帮我看下", "登录"))

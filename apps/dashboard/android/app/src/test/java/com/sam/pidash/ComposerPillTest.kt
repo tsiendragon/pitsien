@@ -164,10 +164,11 @@ class ComposerPillTest {
         compose.runOnIdle { assertEquals(1, voiceClicks) }
     }
 
-    @Test fun transcribingDisablesTheVoiceAction() {
+    @Test fun transcribingClickStillRequestsFeedback() {
         fixture(initial = "", showVoice = true, voicePhase = VoiceInputPhase.Transcribing)
         compose.onNodeWithContentDescription("正在整理语音文字").assertIsDisplayed()
-        compose.onNodeWithTag("composer-voice").assertIsNotEnabled()
+        compose.onNodeWithTag("composer-voice").performClick()
+        compose.runOnIdle { assertEquals(1, voiceClicks) }
     }
 
     @Test fun voicePillScreenshot() {

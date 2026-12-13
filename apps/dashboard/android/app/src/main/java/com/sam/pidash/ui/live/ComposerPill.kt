@@ -33,7 +33,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -122,10 +124,15 @@ internal fun ComposerPill(
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             if (onVoice != null) IconButton(
-                enabled = voiceEnabled && voicePhase != VoiceInputPhase.Transcribing,
+                // Disabled ASR is still clickable so the caller can show the server's reason.
+                enabled = true,
                 onClick = onVoice,
                 modifier = Modifier.size(44.dp).testTag("composer-voice")
-                    .semantics { contentDescription = voiceDescription },
+                    .alpha(if (voiceEnabled) 1f else 0.38f)
+                    .semantics {
+                        contentDescription = voiceDescription
+                        if (!voiceEnabled) disabled()
+                    },
             ) {
                 when (voicePhase) {
                     VoiceInputPhase.Connecting, VoiceInputPhase.Transcribing -> CircularProgressIndicator(

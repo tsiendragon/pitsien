@@ -2,6 +2,7 @@ package com.sam.pidash.ui.live
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.core.app.ActivityCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -252,19 +253,56 @@ fun LiveSessionScreen(
     }
     val voiceState by voice.state.collectAsState()
     var asrAvailable by remember(sessionKey.backendId) { mutableStateOf(false) }
+    var asrUnavailableReason by remember(sessionKey.backendId) { mutableStateOf<String?>(ASR_CONFIG_LOADING_NOTICE) }
+    val voicePermissionPrefs = remember { context.getSharedPreferences("voice-permission", android.content.Context.MODE_PRIVATE) }
+    var microphoneRequested by remember {
+        mutableStateOf(voicePermissionPrefs.getBoolean("microphone-requested", false))
+    }
+    fun markMicrophoneRequested() {
+        microphoneRequested = true
+        voicePermissionPrefs.edit().putBoolean("microphone-requested", true).apply()
+    }
     LaunchedEffect(sessionKey.backendId) {
-        asrAvailable = live.asrConfig(sessionKey.backendId).getOrNull()?.available == true
+        val availability = voiceAvailability(live.asrConfig(sessionKey.backendId))
+        asrAvailable = availability.available
+        asrUnavailableReason = availability.unavailableReason
     }
     val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        markMicrophoneRequested()
         if (granted) voice.start()
         else notice = "未授予麦克风权限，无法使用语音输入"
     }
     fun startVoice() {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            voice.start()
-        } else {
-            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        startVoiceWithPermission(
+            permissionGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+            requestedBefore = microphoneRequested,
+            shouldShowRationale = {
+                ActivityCompat.shouldShowRequestPermissionRationale(
+                    context as androidx.activity.ComponentActivity,
+                    Manifest.permission.RECORD_AUDIO,
+                )
+            },
+            start = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                voice.start()
+            },
+            requestPermission = {
+                markMicrophoneRequested()
+                micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            },
+            showSettingsNotice = { notice = MICROPHONE_SETTINGS_NOTICE },
+        )
+    }
+    fun onVoiceAction() {
+        if (!asrAvailable) notice = asrUnavailableReason
+        else when (voiceState.phase) {
+            VoiceInputPhase.Idle -> startVoice()
+            VoiceInputPhase.Connecting -> voice.cancel()
+            VoiceInputPhase.Listening -> {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                voice.stop()
+            }
+            VoiceInputPhase.Transcribing -> notice = TRANSCRIBING_NOTICE
         }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -1267,15 +1305,6 @@ fun LiveSessionScreen(
                     style = PiType.caption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                val onVoiceAction: (() -> Unit)? = if (asrAvailable) {
-                    {
-                        if (voiceState.phase == VoiceInputPhase.Idle) startVoice()
-                        else {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            voice.toggle()
-                        }
-                    }
-                } else null
                 val canSend = !busy && !uploadingFile && cachedSnapshot == null && summary != null &&
                     voiceState.phase == VoiceInputPhase.Idle &&
                     (draft.isNotBlank() || attachments.isNotEmpty() || files.isNotEmpty() ||
@@ -1327,8 +1356,8 @@ fun LiveSessionScreen(
                     aborting = aborting,
                     voicePhase = if (voiceHand == VoiceHand.OFF) voiceState.phase else VoiceInputPhase.Idle,
                     voiceInterim = if (voiceHand == VoiceHand.OFF) voiceState.interim else "",
-                    onVoice = if (voiceHand == VoiceHand.OFF) onVoiceAction else null,
-                    voiceEnabled = voiceState.phase != VoiceInputPhase.Transcribing,
+                    onVoice = if (voiceHand == VoiceHand.OFF) ::onVoiceAction else null,
+                    voiceEnabled = asrAvailable,
                 ) {
                     Box {
                         var addMenu by remember { mutableStateOf(false) }
@@ -1521,14 +1550,15 @@ fun LiveSessionScreen(
                 }
             }
         }
-        if (asrAvailable && voiceHand != VoiceHand.OFF) {
+        if (voiceHand != VoiceHand.OFF) {
             VoiceHoldFab(
             phase = voiceState.phase,
             side = voiceHand,
             onStart = { startVoice() },
             onStop = { voice.stop() },
             onCancel = { voice.cancel() },
-            onClick = { voice.toggle() },
+            onClick = ::onVoiceAction,
+            enabled = asrAvailable,
             modifier = Modifier
                 .align(if (voiceHand == VoiceHand.LEFT) Alignment.BottomStart else Alignment.BottomEnd)
                 .padding(16.dp),

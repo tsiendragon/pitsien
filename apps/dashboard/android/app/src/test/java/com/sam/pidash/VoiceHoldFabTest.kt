@@ -187,12 +187,37 @@ class VoiceHoldFabTest {
         compose.runOnIdle { assertEquals(2, clicks); assertEquals(0, stops) }
     }
 
-    @Test fun busyPhasesDisableInput() {
+    @Test fun connectingTapCancelsInsteadOfSwallowingTheClick() {
         fixture(initialPhase = VoiceInputPhase.Connecting)
-        compose.onNodeWithTag("voice-hold-fab").assertIsNotEnabled()
-        phase = VoiceInputPhase.Transcribing
+        compose.onNodeWithTag("voice-hold-fab").performTouchInput { down(center); up() }
+        compose.runOnIdle {
+            assertEquals(1, cancels)
+            assertEquals(VoiceInputPhase.Idle, phase)
+        }
+        phase = VoiceInputPhase.Connecting
         compose.waitForIdle()
+        compose.onNodeWithTag("voice-hold-fab").performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(2, cancels) }
+    }
+
+    @Test fun transcribingClickRequestsVisibleFeedback() {
+        fixture(initialPhase = VoiceInputPhase.Transcribing)
+        compose.onNodeWithTag("voice-hold-fab").performTouchInput { down(center); up() }
+        compose.runOnIdle { assertEquals(1, clicks) }
+        compose.onNodeWithTag("voice-hold-fab").performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(2, clicks) }
+    }
+
+    @Test fun unavailableButtonIsDisabledButClickStillExplainsWhy() {
+        fixture(enabled = false)
         compose.onNodeWithTag("voice-hold-fab").assertIsNotEnabled()
+        compose.onNodeWithTag("voice-hold-fab").performTouchInput { down(center); up() }
+        compose.runOnIdle {
+            assertEquals(1, clicks)
+            assertEquals(0, starts)
+        }
+        compose.onNodeWithTag("voice-hold-fab").performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(2, clicks) }
     }
 
     @Test fun hitAreaIs72DpAroundThe56DpButton() {
