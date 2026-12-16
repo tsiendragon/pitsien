@@ -52,3 +52,4 @@ packages/agent/docs/extensions/pi-server-artifact/index.md
 
 # Local bootstrap run logs (never commit)
 logs/
+.pi/workflow-runs/
