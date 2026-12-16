@@ -278,7 +278,9 @@ internal fun NativeActivityCard(
                     val lines = latestReply.text.split('\n')
                     val isLong = lines.size > CARD_REPLY_LINES || latestReply.text.length > CARD_REPLY_CHARS
                     val visibleText = if (isLong && !replyExpanded) {
-                        lines.take(CARD_REPLY_LINES).joinToString("\n").take(CARD_REPLY_CHARS) + "\n…"
+                        val lineCut = lines.take(CARD_REPLY_LINES).joinToString("\n")
+                        val budget = minOf(lineCut.length, CARD_REPLY_CHARS)
+                        markdownPreviewPrefix(latestReply.text, budget) + "\n…"
                     } else {
                         latestReply.text
                     }

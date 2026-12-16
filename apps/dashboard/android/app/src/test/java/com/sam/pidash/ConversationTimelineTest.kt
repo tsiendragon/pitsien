@@ -47,6 +47,8 @@ import com.sam.pidash.ui.live.HistoryLoadingLabel
 import com.sam.pidash.ui.live.HistoryOfflineLabel
 import com.sam.pidash.ui.live.HistoryRetryLabel
 import com.sam.pidash.ui.live.conversationItemCount
+import com.sam.pidash.ui.live.MessageBodyTag
+import com.sam.pidash.ui.live.MessageBubbleTag
 import com.sam.pidash.ui.live.MessageContentSheetTag
 import com.sam.pidash.ui.live.MessageContentTitle
 import com.sam.pidash.ui.live.StepListTag
@@ -1293,6 +1295,57 @@ class ConversationTimelineTest {
     }
 
     /* --------------------------------------------------------- adaptation */
+
+    /* ------------------------------------------------------- message geometry */
+
+    private fun bubbleBounds() = compose.onAllNodesWithTag(MessageBubbleTag).onLast().getUnclippedBoundsInRoot()
+
+    /**
+     * A one-line message must not be padded out to the menu's touch target.
+     *
+     * The ⋮ has to stay a real 48 dp target, but that is row height, not bubble height: the
+     * surface is painted on the text, so a single line of words measures one text line plus its
+     * own padding. Before this the background was painted on the whole 48 dp row, which left a
+     * blank strip under every short message.
+     */
+    @Test
+    fun aShortUserBubbleIsAsTallAsItsTextNotAsTallAsTheMenuTarget() {
+        fixture(items = listOf(user("u1", "再跑一次")))
+        scrollTo(hasText("再跑一次"))
+        val bubble = bubbleBounds()
+        // One 20 sp line (userMessage = 14 sp / 20 sp line height) plus 7 dp padding on each side.
+        assertTrue("单行气泡高度应只由正文决定，实际 ${bubble.bottom - bubble.top}", bubble.bottom - bubble.top < 40.dp)
+        // ...and the area the reader can tap for the menu is still the full accessible target.
+        userMenu().assertHeightIsAtLeast(48.dp)
+        // The text is centred in that row, not pushed to its top by a taller neighbour.
+        val text = compose.onNodeWithText("再跑一次").getUnclippedBoundsInRoot()
+        assertEquals(
+            "正文应在气泡里垂直居中",
+            0f,
+            ((text.top - bubble.top) - (bubble.bottom - text.bottom)).value,
+            1.5f,
+        )
+    }
+
+    /**
+     * Reply prose gets the list's whole content width, and the ⋮ sits below it rather than in a
+     * 48 dp side rail: on a 360 dp screen the old rail changed a 336 dp reading column to 288 dp.
+     */
+    @Test
+    fun replyProseSpansTheFullWidthAndTheMenuSitsBelowIt() {
+        fixture(items = listOf(reply("a1", (1..40).joinToString(" ") { "第 $it 词" })))
+        scrollTo(hasText("第 1 词", substring = true))
+        val menuNode = compose.onAllNodesWithContentDescription("回复操作", substring = true).onFirst()
+        val menu = menuNode.getUnclippedBoundsInRoot()
+        val body = compose.onAllNodesWithTag(MessageBodyTag).onFirst().getUnclippedBoundsInRoot()
+        val list = list().getUnclippedBoundsInRoot()
+        assertEquals("正文应从列表内容左边界开始", (list.left + 12.dp).value, body.left.value, 1f)
+        assertEquals("正文应占满列表内容右边界，不得留下 ⋮ 侧栏", (list.right - 12.dp).value, body.right.value, 1f)
+        assertEquals("⋮ 的宽度就是它的 48 dp 触控目标", 48f, (menu.right - menu.left).value, 0.5f)
+        menuNode.assertHeightIsAtLeast(48.dp)
+        assertTrue("⋮ 应在正文下方，而不是正文右侧", menu.top >= body.bottom - 1.dp)
+        assertEquals("⋮ 应在正文下方右对齐", body.right.value, menu.right.value, 1f)
+    }
 
     @Test
     fun largeFontKeepsEveryTargetAt48dp() {
