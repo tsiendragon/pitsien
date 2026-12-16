@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { LiveSessionStatus, LiveSessionSummary } from '@shared/live-sessions'
 import ContextUsagePanel from './ContextUsagePanel'
 import type { SessionGoalSummary } from './sessionGoal'
@@ -8,8 +8,11 @@ import MarkdownRenderer from '../../components/MarkdownRenderer'
 import FileBrowser from '../../components/FileBrowser'
 import LineIcon, { type LineIconName } from '../../components/LineIcon'
 import { SupervisorNotificationsSidebarButton } from '../supervisor/SupervisorAgentProvider'
-import { isCollapsedByDefault, projectStatus, projectSubagentSnapshot, stableTaskId, textValue } from './subagentProjection'
+import { isCollapsedByDefault, projectStatus, projectSubagentSnapshot, stableTaskId, textValue, type ProjectionRecord } from './subagentProjection'
 import type { SubagentSessionItem } from './subagentSessions'
+import { filterSubagentHistory, isFailedSubagent, needsSubagentHandling } from './subagentSessions'
+import { subagentFailureSummary } from './subagentFailure'
+import { loadSubagentHistoryWindow, SUBAGENT_HISTORY_WINDOW_EVENT, type SubagentHistoryWindow } from './subagentHistoryWindow'
 import { PROOF_JOBS_FEATURE, PROOF_JOB_STATE_LABEL, projectProofJobs, proofJobTiming, type ProofJobState } from './proofJobs'
 
 type RecordValue = Record<string, unknown>
@@ -113,9 +116,9 @@ function formatElapsed(ms: number): string {
 
 type SubagentFilter = 'all' | 'todo' | 'active' | 'failed' | 'done'
 
-/** Needs a human: ambiguous state or an explicit attention flag. */
-const needsHandling = (item: SubagentSessionItem) => item.bucket === 'attention' || item.bucket === 'unknown'
-const isFailed = (item: SubagentSessionItem) => ['failed', 'failure', 'error'].includes(item.status.trim().toLowerCase())
+/** C1 narrows needsAttention to these same two conditions; failures are history, not todos. */
+const needsHandling = needsSubagentHandling
+const isFailed = (item: SubagentSessionItem) => isFailedSubagent(item.status)
 const isDone = (item: SubagentSessionItem) => item.bucket === 'completed' || item.bucket === 'stopped'
 
 /** Most urgent first so the rail answers "what needs me" before "what finished". */
@@ -183,7 +186,16 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, conte
   const projectedSubagents = projectSubagentSnapshot({ conversations: subagent?.conversations, workflows: subagent?.workflows }, 'live-session')
   const conversations = projectedSubagents.topLevelConversations
   const workflows = projectedSubagents.workflows
-  const projectionStatus = (value: unknown) => ({ active: '工作中', attention: '需处理', completed: '已完成', stopped: '已停止', unknown: '未知' })[projectStatus(value)]
+  const projectionStatus = (value: unknown, item?: ProjectionRecord) => {
+    const status = projectStatus(value)
+    if (status === 'active') return '工作中'
+    if (status === 'completed') return '已完成'
+    if (status === 'stopped') return '已停止'
+    if (status === 'unknown') return '未知'
+    const availability = textValue(item?.availability)
+    return item?.stalled === true || (!!availability && availability !== 'ready') || textValue(value) === 'stalled'
+      ? '需要处理' : '失败或中断'
+  }
   const tasks = Array.isArray(schedule?.tasks) ? schedule.tasks.map(record).filter((task): task is RecordValue => !!task) : []
   const backgroundTasks = Array.isArray(background?.tasks) ? background.tasks.map(record).filter((task): task is RecordValue => !!task) : []
   const conversation = Array.isArray(btw?.conversation) ? btw.conversation.map(record).filter((entry): entry is RecordValue => !!entry) : []
@@ -192,6 +204,18 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, conte
   const [subagentFilter, setSubagentFilter] = useState<SubagentFilter>('all')
   /** Ticks once a second only while a child is running, so "已运行" stays honest. */
   const [now, setNow] = useState(() => Date.now())
+  const [historyWindow, setHistoryWindow] = useState<SubagentHistoryWindow>(loadSubagentHistoryWindow)
+  const [showEarlierSubagents, setShowEarlierSubagents] = useState(false)
+  useEffect(() => {
+    const update = () => { setHistoryWindow(loadSubagentHistoryWindow()); setShowEarlierSubagents(false) }
+    window.addEventListener(SUBAGENT_HISTORY_WINDOW_EVENT, update)
+    return () => window.removeEventListener(SUBAGENT_HISTORY_WINDOW_EVENT, update)
+  }, [])
+  const subagentHistory = useMemo(
+    () => filterSubagentHistory(subagentItems ?? [], historyWindow),
+    [subagentItems, historyWindow],
+  )
+  const visibleSubagentItems = showEarlierSubagents ? subagentItems ?? [] : subagentHistory.visible
   const hasRunningSubagent = (subagentItems ?? []).some(item => item.bucket === 'active')
   useEffect(() => {
     if (!hasRunningSubagent) return
@@ -447,12 +471,12 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, conte
       <div className="mt-2 text-2xs text-muted">只读：结果在会话内用 proof_jobs 取回。</div>
     </Feature>}
 
-    <Feature title="Subagent / Workflow" icon="subagent" count={subagentItems?.length || conversations.length + workflows.length}>
-      {subagentItems?.length
+    <Feature title="Subagent / Workflow" icon="subagent" count={subagentItems ? visibleSubagentItems.length : conversations.length + workflows.length}>
+      {subagentItems
         ? <div className="space-y-2">
           <div className="flex flex-wrap gap-1" role="group" aria-label="筛选子任务">
             {SUBAGENT_FILTERS.map(filter => {
-              const count = subagentItems.filter(filter.match).length
+              const count = visibleSubagentItems.filter(filter.match).length
               const selected = filter.id === subagentFilter
               return <button
                 key={filter.id}
@@ -464,14 +488,14 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, conte
             })}
           </div>
           {(() => {
-            const sorted = [...subagentItems].sort((left, right) => {
+            const sorted = [...visibleSubagentItems].sort((left, right) => {
               const order = SUBAGENT_ORDER(left) - SUBAGENT_ORDER(right)
               if (order !== 0) return order
               return (right.updatedAt ?? right.startedAt ?? 0) - (left.updatedAt ?? left.startedAt ?? 0)
             })
             const matcher = SUBAGENT_FILTERS.find(filter => filter.id === subagentFilter)?.match ?? (() => true)
             const shown = sorted.filter(matcher)
-            if (shown.length === 0) return <div className="px-1 py-2 text-2xs text-muted">这个筛选下没有任务。</div>
+            if (shown.length === 0) return <div className="px-1 py-2 text-2xs text-muted">{subagentHistory.hidden.length > 0 && !showEarlierSubagents ? '这个筛选下没有窗口内的任务。' : '这个筛选下没有任务。'}</div>
             return <>
               {shown.map(item => {
                 const running = item.bucket === 'active' && !!item.session
@@ -492,7 +516,7 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, conte
                     <div className="flex items-baseline gap-2">
                       <span className={`shrink-0 font-mono ${running ? 'text-accent' : 'text-muted'}`}>{running ? 'running' : 'subagent'}</span>
                       <span className="min-w-0 flex-1 break-words">{item.label}</span>
-                      <span className={`shrink-0 ${failed ? 'text-danger' : holding ? 'text-warn' : 'text-muted'}`}>{failed ? '执行失败' : item.bucket === 'active' ? '运行中' : holding ? '需要处理' : item.bucket === 'completed' ? '已完成' : item.bucket === 'stopped' ? '已停止' : '待确认'}</span>
+                      <span className={`shrink-0 ${failed ? 'text-danger' : holding ? 'text-warn' : 'text-muted'}`}>{failed ? `失败 · ${subagentFailureSummary(item.record)}` : item.bucket === 'active' ? '运行中' : holding ? '需要处理' : item.bucket === 'completed' ? '已完成' : item.bucket === 'stopped' ? '已停止' : '状态未知'}</span>
                     </div>
                     {elapsed && <div className="mt-0.5 text-2xs text-muted">{elapsed}</div>}
                   </button>
@@ -507,13 +531,19 @@ export default function LiveSessionFeatures({ features, busy, cwd, status, conte
               })}
             </>
           })()}
-          {workflows.map((item, index) => { const status = projectStatus(item.status); return <details key={stableTaskId(item, index)} open={!isCollapsedByDefault(item.status) || status === 'attention'} className={`rounded border ${status === 'attention' ? 'border-danger bg-danger-subtle' : 'border-border bg-card'}`}><summary className="cursor-pointer list-none p-2 text-xs"><span className="font-mono text-accent">workflow</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className={`float-right ${status === 'attention' ? 'text-danger' : 'text-muted'}`}>{projectionStatus(item.status)}</span></summary><button type="button" onClick={() => onOpenWorkflow(item)} className="border-t border-border px-2 py-1.5 text-2xs text-accent hover:underline">打开 Workflow 详情</button></details> })}
+          {subagentHistory.hidden.length > 0 && <button
+            type="button"
+            aria-expanded={showEarlierSubagents}
+            className="w-full rounded border border-border px-2 py-1.5 text-left text-2xs text-muted hover:bg-bg-hover hover:text-text"
+            onClick={() => setShowEarlierSubagents(value => !value)}
+          >{showEarlierSubagents ? '收起更早的记录' : `更早的 ${subagentHistory.hidden.length} 项已隐藏`}</button>}
+          {workflows.map((item, index) => { const status = projectStatus(item.status); return <details key={stableTaskId(item, index)} open={!isCollapsedByDefault(item.status) || status === 'attention'} className={`rounded border ${status === 'attention' ? 'border-danger bg-danger-subtle' : 'border-border bg-card'}`}><summary className="cursor-pointer list-none p-2 text-xs"><span className="font-mono text-accent">workflow</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className={`float-right ${status === 'attention' ? 'text-danger' : 'text-muted'}`}>{projectionStatus(item.status, item)}</span></summary><button type="button" onClick={() => onOpenWorkflow(item)} className="border-t border-border px-2 py-1.5 text-2xs text-accent hover:underline">打开 Workflow 详情</button></details> })}
         </div>
         : conversations.length + workflows.length === 0
           ? <div className="text-xs text-muted">当前没有 Subagent 或 Workflow 记录。</div>
           : <div className="space-y-2">
-            {workflows.map((item, index) => { const status = projectStatus(item.status); return <details key={stableTaskId(item, index)} open={!isCollapsedByDefault(item.status) || status === 'attention'} className={`rounded border ${status === 'attention' ? 'border-danger bg-danger-subtle' : 'border-border bg-card'}`}><summary className="cursor-pointer list-none p-2 text-xs"><span className="font-mono text-accent">workflow</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className={`float-right ${status === 'attention' ? 'text-danger' : 'text-muted'}`}>{projectionStatus(item.status)}</span></summary><button type="button" onClick={() => onOpenWorkflow(item)} className="border-t border-border px-2 py-1.5 text-2xs text-accent hover:underline">打开 Workflow 详情</button></details> })}
-            {conversations.map((item, index) => { const status = projectStatus(item.status); return <div key={stableTaskId(item, index)} className={`rounded border p-2 text-xs ${status === 'attention' ? 'border-danger bg-danger-subtle text-danger' : 'border-border bg-card'}`}><span className="font-mono text-accent">subagent</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className="float-right">{projectionStatus(item.status)}</span></div> })}
+            {workflows.map((item, index) => { const status = projectStatus(item.status); return <details key={stableTaskId(item, index)} open={!isCollapsedByDefault(item.status) || status === 'attention'} className={`rounded border ${status === 'attention' ? 'border-danger bg-danger-subtle' : 'border-border bg-card'}`}><summary className="cursor-pointer list-none p-2 text-xs"><span className="font-mono text-accent">workflow</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className={`float-right ${status === 'attention' ? 'text-danger' : 'text-muted'}`}>{projectionStatus(item.status, item)}</span></summary><button type="button" onClick={() => onOpenWorkflow(item)} className="border-t border-border px-2 py-1.5 text-2xs text-accent hover:underline">打开 Workflow 详情</button></details> })}
+            {conversations.map((item, index) => { const status = projectStatus(item.status); return <div key={stableTaskId(item, index)} className={`rounded border p-2 text-xs ${status === 'attention' ? 'border-danger bg-danger-subtle text-danger' : 'border-border bg-card'}`}><span className="font-mono text-accent">subagent</span> · {textValue(item.label, textValue(item.id, '未命名'))}<span className="float-right">{projectionStatus(item.status, item)}</span></div> })}
           </div>}
     </Feature>
 

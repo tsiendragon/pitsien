@@ -1,3 +1,4 @@
+import type { FailureCode } from "./job-failure.ts";
 import {
   ResourceGovernor,
   type ResourceGovernorOptions,
@@ -108,6 +109,11 @@ export interface ConversationRecord {
   readonly usage?: ConversationUsage;
   readonly transcriptTruncated?: boolean;
   readonly error?: string | null;
+  /**
+   * Reason code for `error`, set only while the record carries an error.
+   * Clients read it before falling back to matching the error text.
+   */
+  readonly failureCode?: FailureCode;
   readonly workflowId?: string;
   readonly needsAttention?: boolean;
   readonly lastHeartbeatAt?: number;
@@ -271,6 +277,22 @@ function freezeConversation(record: ConversationRecord): ConversationRecord {
   });
 }
 
+/**
+ * Drops a failure code inherited from an earlier publish. Patches merge by key,
+ * so a record that now reports a different error, or no error, must not keep
+ * the code that described the error it replaced. Patches that say nothing about
+ * `error` (heartbeats) leave the previous failure untouched.
+ */
+function settledFailure(
+  record: ConversationRecord,
+  merged: ConversationRecord,
+): ConversationRecord {
+  if (record.error === undefined) return merged;
+  if (record.error !== null && record.failureCode !== undefined) return merged;
+  const { failureCode: _inherited, ...cleared } = merged;
+  return cleared;
+}
+
 function freezeWorkflow(record: WorkflowRecord): WorkflowRecord {
   return Object.freeze({
     ...record,
@@ -371,9 +393,10 @@ export class WorkbenchRuntimeHost implements SubagentWorkbenchRuntime {
 
   upsertConversation(record: ConversationRecord): void {
     const previous = this.conversations.get(record.id);
+    const merged = previous ? { ...previous, ...record } : record;
     this.conversations.set(
       record.id,
-      freezeConversation(previous ? { ...previous, ...record } : record),
+      freezeConversation(settledFailure(record, merged)),
     );
     this.refresh();
   }
@@ -432,9 +455,9 @@ export class WorkbenchRuntimeHost implements SubagentWorkbenchRuntime {
         completed++;
       }
       if (
-        conversation.needsAttention ||
-        conversation.status === "failed" ||
-        conversation.status === "interrupted"
+        (conversation.availability !== undefined &&
+          conversation.availability !== "ready") ||
+        conversation.stalled === true
       ) {
         needsAttention++;
       }

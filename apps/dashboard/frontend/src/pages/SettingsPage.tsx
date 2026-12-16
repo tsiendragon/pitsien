@@ -18,6 +18,7 @@ import { TTS_LANGUAGES, TTS_MODELS, TTS_VOICES, type TtsConfigResponse } from '@
 import { SettingsSectionSlot } from '../plugins/slot-consumers'
 import { ACTIONS, formatKey, setShortcut, resetShortcut, resetAllShortcuts, hasCustomShortcuts, subscribeShortcuts, eventToKeyString, type ActionCategory } from '../shortcuts'
 import SubagentModelsTab from '../features/subagent-models/SubagentModelsTab'
+import { loadSubagentHistoryWindow, saveSubagentHistoryWindow, type SubagentHistoryWindow } from '../features/live-sessions/subagentHistoryWindow'
 import { modelFullId, modelPatternMatches, splitModelFullId, splitThinkingSuffix, supportedThinkingLevels, type ModelLike } from '../utils/modelUtils'
 import { modelSelectionPatterns, selectedModelIds } from '../utils/modelSelection'
 
@@ -848,6 +849,7 @@ function GeneralTab() {
 function ChatTab() {
   const { tr } = useLocale()
   const [config, setConfig] = useState<ChatConfig>(loadChatConfig)
+  const [subagentHistoryWindow, setSubagentHistoryWindow] = useState<SubagentHistoryWindow>(loadSubagentHistoryWindow)
 
   const set = <K extends keyof ChatConfig>(k: K, v: ChatConfig[K]) => {
     const next = { ...config, [k]: v }
@@ -867,6 +869,23 @@ function ChatTab() {
             { value: '25', label: '25' }, { value: '50', label: '50' },
             { value: '100', label: '100' }, { value: '200', label: '200' },
           ]} onChange={v => set('notifLimit', Number(v))} />
+          <SelectRow
+            label={tr('子代理历史显示范围', 'Subagent history window')}
+            hint={tr('只隐藏窗口前已结束的记录；运行中和真正需要人工介入的项始终保留', 'Hide finished history before the window; running tasks and true blockers always remain')}
+            value={subagentHistoryWindow}
+            options={[
+              { value: '1h', label: tr('1 小时（默认）', '1 hour (default)') },
+              { value: '6h', label: tr('6 小时', '6 hours') },
+              { value: '24h', label: tr('24 小时', '24 hours') },
+              { value: '7d', label: tr('7 天', '7 days') },
+              { value: 'all', label: tr('全部', 'All') },
+            ]}
+            onChange={value => {
+              const next = value as SubagentHistoryWindow
+              saveSubagentHistoryWindow(next)
+              setSubagentHistoryWindow(next)
+            }}
+          />
         </div>
       </Card>
     </div>

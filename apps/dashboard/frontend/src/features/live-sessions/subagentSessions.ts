@@ -1,4 +1,5 @@
 import type { LiveSessionSummary } from '@shared/live-sessions'
+import type { SubagentHistoryWindow } from './subagentHistoryWindow'
 import {
   asProjectionRecord, projectStatus, recordList, textValue, workflowTaskList,
   type ProjectionRecord, type ProjectionStatus,
@@ -90,6 +91,35 @@ export function projectSubagentSessions(
 
 export function isFailedSubagent(status: string): boolean {
   return ['failed', 'failure', 'error'].includes(status.trim().toLowerCase())
+}
+
+/** Only a stalled task or an unavailable referenced session needs human intervention. */
+export function needsSubagentHandling(item: SubagentSessionItem): boolean {
+  const availability = textValue(item.record?.availability)
+  return item.record?.stalled === true || (!!availability && availability !== 'ready')
+}
+
+const HISTORY_WINDOW_MS = { '1h': 60 * 60_000, '6h': 6 * 60 * 60_000, '24h': 24 * 60 * 60_000, '7d': 7 * 24 * 60 * 60_000 }
+
+/** Hide only old finished history; live work, true blockers, and missing timestamps always remain visible. */
+export function filterSubagentHistory(
+  items: readonly SubagentSessionItem[],
+  window: SubagentHistoryWindow,
+  now = Date.now(),
+): { visible: SubagentSessionItem[]; hidden: SubagentSessionItem[] } {
+  if (window === 'all') return { visible: [...items], hidden: [] }
+  const cutoff = now - HISTORY_WINDOW_MS[window]
+  const visible: SubagentSessionItem[] = []
+  const hidden: SubagentSessionItem[] = []
+  for (const item of items) {
+    const status = item.status.trim().toLowerCase()
+    const finished = item.bucket === 'completed' || item.bucket === 'stopped'
+      || ((isFailedSubagent(status) || status === 'interrupted') && item.bucket !== 'active')
+    const old = typeof item.updatedAt === 'number' && item.updatedAt < cutoff
+    if (finished && old && item.bucket !== 'active' && !needsSubagentHandling(item)) hidden.push(item)
+    else visible.push(item)
+  }
+  return { visible, hidden }
 }
 
 export function subagentGroups(items: readonly SubagentSessionItem[]) {

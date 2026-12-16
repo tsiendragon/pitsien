@@ -9,6 +9,7 @@ import {
   type WorkbenchWaitOutcome,
   type WorkbenchWorkHandle,
 } from "./job-registry.ts";
+import { classifyJobFailure } from "./job-failure.ts";
 import {
   PiRpcProcessProvider,
   PiRpcProviderError,
@@ -1334,6 +1335,15 @@ export class WorkbenchController {
           status: this.terminalStatusForAbort(created.signal),
           error: errorMessage(error),
         });
+        const conversation =
+          error instanceof SubagentExecutionError
+            ? this.conversations.get(error.sessionId)
+            : undefined;
+        if (conversation && !this.disposed) {
+          if (unavailableFrom(error)) conversation.availability = "unavailable";
+          conversation.error = errorMessage(error);
+          this.publish(conversation);
+        }
         throw error;
       }
     });
@@ -2972,8 +2982,8 @@ export class WorkbenchController {
         cwd: command.cwd,
         model: command.model,
         thinking: command.thinking,
-        signal: this.lifetimeAbort.signal,
         retainSession: true,
+        signal: this.lifetimeAbort.signal,
       }, true);
       void submission.completion.catch(() => undefined);
       return {
@@ -3296,16 +3306,6 @@ export class WorkbenchController {
     if (!conversation) return;
     conversation.status = event.run.status;
     conversation.latestRunStatus = event.run.status;
-    // Retain the failed Run's transcript, but never offer a follow-up to a
-    // child whose process has already been removed by the provider.
-    if (
-      event.run.status === "failed" &&
-      conversation.availability === "ready" &&
-      !this.provider.hasSession(conversation.id)
-    ) {
-      conversation.availability = "unavailable";
-      conversation.pendingMessages.length = 0;
-    }
     conversation.activeRunId = undefined;
     conversation.updatedAt = event.session.updatedAt;
     conversation.error = event.error;
@@ -3996,6 +3996,9 @@ export class WorkbenchController {
       usage: conversation.usage,
       transcriptTruncated: conversation.transcriptTruncated,
       error: conversation.error ?? null,
+      ...(conversation.error
+        ? { failureCode: classifyJobFailure(conversation.error).code }
+        : {}),
       ...(conversation.workflowId
         ? { workflowId: conversation.workflowId }
         : {}),
@@ -4004,10 +4007,7 @@ export class WorkbenchController {
         : { lastHeartbeatAt: conversation.lastHeartbeatAt }),
       stalled: conversation.stalled,
       needsAttention:
-        conversation.status === "failed" ||
-        conversation.status === "interrupted" ||
-        conversation.availability !== "ready" ||
-        conversation.stalled,
+        conversation.availability !== "ready" || conversation.stalled === true,
     };
     this.runtime.upsertConversation(record);
   }

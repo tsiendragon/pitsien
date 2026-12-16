@@ -106,7 +106,8 @@ describe('LiveSessionFeatures subagent rail', () => {
   it('separates what needs handling from what is just finished, and filters', () => {
     const items = [
       item({ id: 'bad', label: '失败任务', bucket: 'attention', status: 'failed' }),
-      item({ id: 'warn', label: '待确认任务', bucket: 'unknown', status: 'unknown' }),
+      item({ id: 'warn', label: '待确认任务', bucket: 'unknown', status: 'unknown', record: { stalled: true } }),
+      item({ id: 'gone', label: '会话不可用任务', bucket: 'unknown', status: 'unknown', record: { availability: 'unavailable' } }),
       item({ id: 'run', label: '运行中任务', session: session('p4'), startedAt: Date.now() - 5_000 }),
       item({ id: 'done', label: '完成任务', bucket: 'completed', status: 'completed' }),
     ]
@@ -123,15 +124,24 @@ describe('LiveSessionFeatures subagent rail', () => {
     expect(screen.getByRole('button', { name: '失败 1' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '已完成 1' })).toBeInTheDocument()
 
+    // A failure is history, not a todo: only a stalled task or an unreachable session needs a human.
     fireEvent.click(screen.getByRole('button', { name: '需要处理 2' }))
-    expect(screen.getByText('失败任务')).toBeInTheDocument()
     expect(screen.getByText('待确认任务')).toBeInTheDocument()
+    expect(screen.getByText('会话不可用任务')).toBeInTheDocument()
+    expect(screen.queryByText('失败任务')).toBeNull()
     expect(screen.queryByText('完成任务')).toBeNull()
     expect(screen.queryByText('运行中任务')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '失败 1' }))
+    expect(screen.getByText('失败任务')).toBeInTheDocument()
+    expect(screen.queryByText('待确认任务')).toBeNull()
+    expect(screen.queryByText('会话不可用任务')).toBeNull()
+    expect(screen.queryByText('完成任务')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: '已完成 1' }))
     expect(screen.getByText('完成任务')).toBeInTheDocument()
     expect(screen.queryByText('失败任务')).toBeNull()
+    expect(screen.queryByText('待确认任务')).toBeNull()
   })
 
   it('puts failures and pending items above finished ones', () => {

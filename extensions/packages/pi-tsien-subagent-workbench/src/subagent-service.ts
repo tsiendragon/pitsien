@@ -738,12 +738,7 @@ export class SubagentService {
       run.completedAt = Date.now();
       run.abort = undefined;
       session.updatedAt = run.completedAt;
-      this.publishSession(
-        session,
-        run.status,
-        request.workflowId,
-        run.status === "failed" || run.status === "interrupted",
-      );
+      this.publishSession(session, run.status, request.workflowId);
       this.emitEvent(
         Object.freeze({
           type: "run-settled",
@@ -960,7 +955,6 @@ export class SubagentService {
     session: MutableChildSession,
     status: ConversationStatus,
     workflowId?: string,
-    needsAttention = false,
   ): void {
     this.runtime.upsertConversation({
       id: session.id,
@@ -968,7 +962,7 @@ export class SubagentService {
       status,
       updatedAt: session.updatedAt,
       workflowId,
-      needsAttention,
+      needsAttention: false,
     });
   }
 }

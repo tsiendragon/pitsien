@@ -128,8 +128,11 @@ describe("WorkbenchController", () => {
       cwd: process.cwd(),
       thinking: "high",
     });
-    expect(accepted).toMatchObject({ ok: true, accepted: "volatile" });
-    expect(accepted.workId).toEqual(expect.any(String));
+    expect(accepted).toMatchObject({
+      ok: true,
+      accepted: "volatile",
+      workId: expect.any(String),
+    });
 
     await vi.waitFor(() => {
       expect(runtime.getSnapshot().conversations.items[0]?.status).toBe(

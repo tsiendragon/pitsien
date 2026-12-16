@@ -157,6 +157,7 @@ function projectLiveConversationSummary(
     workflowId,
     needsAttention,
     lastHeartbeatAt,
+    failureCode,
     stalled,
   } = conversation;
   return {
@@ -173,6 +174,7 @@ function projectLiveConversationSummary(
     usage,
     transcriptTruncated,
     error,
+    failureCode,
     workflowId,
     needsAttention,
     lastHeartbeatAt,
@@ -1464,7 +1466,7 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
           } catch {
             // Delivery diagnostics must not affect warning delivery or retry.
           }
-          // Delivery is best effort; the hard budget stop still reports itself.
+          // Delivery is best effort; the hard budget stop still reports itself.          
         }
         continue;
       }
@@ -1508,7 +1510,7 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
         } catch {
           // Delivery diagnostics must not affect warning delivery or retry.
         }
-        // Retain the warning for the next delivery opportunity.
+        // Retain the warning for the next delivery opportunity.        
       }
       } finally {
         deliveringRunWarnings.delete(warning.id);
@@ -2228,10 +2230,11 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
       parameters: WorkbenchResultsParams,
       async execute(_toolCallId, params, signal, onUpdate, ctx) {
         activeContext = ctx;
-        // An idle completion send can last for a whole new run; do not delay the query or wait.
-        void deliverPendingRunWarnings();
-        void deliverPendingCompletions();
+        // Keep the empty-queue path synchronous for wait setup, but finish actual deliveries
+        // before returning so their delivery markers are observable to the caller.
         const current = ensureController();
+        if (current.pendingRunWarnings().length > 0) await deliverPendingRunWarnings();
+        if (current.pendingJobCompletions().length > 0) await deliverPendingCompletions();
         const mode = params.mode ?? "collect";
         const workIds = params.workIds;
         if (mode === "wait" && !workIds?.length) {
@@ -2449,9 +2452,11 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
   }
 
   pi.on("session_shutdown", async (event, ctx) => {
+    // Extension events cross process/version boundaries, so reason can be absent despite its required declared type.
+    const reason = event?.reason ?? "quit";
     const current = controller;
     if (current) {
-      const prepared = current.prepareShutdown(event.reason);
+      const prepared = current.prepareShutdown(reason);
       if (prepared.interrupted.length > 0) {
         try {
           if (ctx.hasUI) ctx.ui.notify(prepared.message, "warning");
@@ -2460,7 +2465,7 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
         }
         try {
           pi.appendEntry("subagent-workbench-interrupted", {
-            reason: event.reason,
+            reason,
             message: prepared.message,
             jobs: prepared.interrupted,
           });
@@ -2567,6 +2572,11 @@ export default function subagentWorkbench(pi: ExtensionAPI): void {
   });
 }
 
+export {
+  classifyJobFailure,
+  type FailureCode,
+  type JobFailureClassification,
+} from "./job-failure.ts";
 export {
   DEFAULT_TRANSCRIPT_BYTES,
   WorkbenchController,
