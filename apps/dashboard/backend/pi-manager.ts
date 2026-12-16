@@ -39,6 +39,30 @@ export function resolvePiScript(): string {
 }
 
 // Resolve node binary path
+const JAVASCRIPT_ENTRY_RE = /\.(?:js|mjs|cjs)$/
+
+/** Resolve the JavaScript entry that node executes for an RPC session. */
+export function resolvePiJsEntry(
+  piScript: string = resolvePiScript(),
+  developmentEntry = join(dirname(dirname(dirname(fileURLToPath(import.meta.url)))), 'packages', 'coding-agent', 'dist', 'cli.js'),
+): string {
+  let resolvedPiScript = piScript
+  try { resolvedPiScript = realpathSync(piScript) } catch {}
+  const releaseRoot = dirname(dirname(resolvedPiScript))
+  const attempted = [
+    process.env.PI_SCRIPT_JS?.trim() || null,
+    join(releaseRoot, 'runtime', 'dist', 'bundle', 'cli.js'),
+    join(releaseRoot, 'runtime', 'dist', 'cli.js'),
+    JAVASCRIPT_ENTRY_RE.test(resolvedPiScript) ? resolvedPiScript : null,
+    developmentEntry,
+  ]
+  for (const candidate of attempted) {
+    if (candidate && JAVASCRIPT_ENTRY_RE.test(candidate) && existsSync(candidate)) return candidate
+  }
+  const paths = attempted.filter((candidate): candidate is string => candidate !== null)
+  throw new Error(`Could not resolve pi JavaScript entry from ${resolvedPiScript}. Tried:\n${paths.map(path => `  ${path}`).join('\n')}`)
+}
+
 const NODE_BIN = (() => {
   try { return execSync('which node', { encoding: 'utf-8' }).trim() } catch {}
   const candidates = ['/opt/homebrew/bin/node', '/usr/local/bin/node']
@@ -315,7 +339,7 @@ export class PiRpcSession extends EventEmitter implements PiSession {
 
     // Spawn via node directly so we can pass V8 flags (--no-wasm-tier-up)
     // that are disallowed in NODE_OPTIONS but prevent WASM compiler OOM crashes
-    this.proc = spawn(NODE_BIN, [...V8_FLAGS, resolvePiScript(), ...args], spawnOpts)
+    this.proc = spawn(NODE_BIN, [...V8_FLAGS, resolvePiJsEntry(), ...args], spawnOpts)
     console.log(`[pi-manager] Spawned slot ${this.slotKey} pid=${this.proc.pid}`)
 
     // Ready promise — resolves when pi responds to get_state (templates loaded)
