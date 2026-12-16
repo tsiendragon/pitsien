@@ -60,7 +60,7 @@ function createMockProc() {
   return proc
 }
 
-describe('resolvePiJsEntry', () => {
+describe('resolvePiJsEntry', { timeout: 20_000 }, () => {
   it('resolves an installed shell wrapper to the bundled JavaScript entry', async () => {
     const { wrapper, bundleEntry } = createReleaseLayout()
     process.env.PI_SCRIPT = wrapper

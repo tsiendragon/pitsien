@@ -35,6 +35,22 @@
 
 为保护手机内存/排版，时间线展示最近最多 1000 项；单条正文、思考和 JSON 检查预览最多 65536 字符，并明确提示截断。图片仅显示占位说明，完整内容/图谱使用 WebUI。
 
+## 2.1 OpenAI Codex 订阅登录
+
+- 入口：「模型与服务商」→ 添加/编辑 `openai-codex` →「登录 OpenAI Codex」/「管理登录」。范围**仅 OpenAI Codex（ChatGPT Plus/Pro）**，不含 Claude 或 Gemini 订阅，也不改变 `models.json` 的 API Key 语义。
+- 后端 `backend/routes/codex-auth.ts` 提供 `POST /api/codex-auth/attempts`、`GET /api/codex-auth/attempts/:id`、`POST .../answer`、`POST .../cancel`、`GET /api/codex-auth/status`、`DELETE /api/codex-auth`；全部复用浏览器认证。OAuth 凭据由 pi 的 `ModelRuntime` 写入 Dashboard 主机 `~/.pi/agent/auth.json`，接口与手机均不返回 token。
+- Android 在 `CodexAuthSheet.kt` 选择 Device code（默认）或浏览器授权，显示一次性验证码/外部链接，浏览器方式可粘贴重定向 URL 或授权码；每 2 秒起轮询，完成后先刷新账号状态并回调关闭编辑面板、刷新 provider 和显示成功提示，再清理 attempt。读取进度失败可显式重启轮询；退出登录有确认框。
+- 后端路由变更需用户执行 `./run.sh`（或自己的启动方式）后生效；Android 需构建安装新版 APK。
+- 测试：
+  ```bash
+  cd apps/dashboard
+  npx vitest run --config vitest.backend.config.js backend/__tests__/codex-auth.test.ts
+  npx tsc -p backend/tsconfig.json --noEmit
+  cd android
+  JAVA_HOME="$HOME/devtools/jdk-17" ANDROID_HOME="$HOME/Android/Sdk" ./gradlew :app:testDebugUnitTest --tests com.sam.pidash.domain.model.CodexAuthTest --tests com.sam.pidash.data.remote.LiveSessionClientTest --offline
+  ```
+  上述均为模拟请求/纯 JVM 测试，不代表真实 OpenAI 授权或手机端到端验收。
+
 ## 3. 授权边界
 
 两层授权不能混淆：
