@@ -104,7 +104,7 @@ class ToolIconTest {
         assertEquals(coreVectors.size, coreVectors.toSet().size)
         val canvasKinds = vectors.filter { it.second == null }.map { it.first }.toSet()
         assertEquals(
-            setOf(ToolIconKind.TERMINAL, ToolIconKind.CODE, ToolIconKind.BACKGROUND, ToolIconKind.IMAGE, ToolIconKind.SUBAGENT),
+            setOf(ToolIconKind.READ, ToolIconKind.TERMINAL, ToolIconKind.CODE, ToolIconKind.BACKGROUND, ToolIconKind.IMAGE, ToolIconKind.SUBAGENT),
             canvasKinds,
         )
     }

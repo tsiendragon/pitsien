@@ -81,11 +81,11 @@ class DetailTraceStyleTest {
         compose.onAllNodesWithContentDescription("展开记录").fetchSemanticsNodes().indices.forEach {
             compose.onAllNodesWithContentDescription("展开记录")[it].assertHeightIsAtLeast(48.dp)
         }
-        compose.onAllNodesWithText("🤔").assertCountEquals(5)
+        compose.onAllNodesWithText("思考 1 次").assertCountEquals(5)
     }
-    @Test fun standaloneThinkingRendersOnlyItsBadge() {
+    @Test fun standaloneThinkingRendersOnlyItsQuietLabel() {
         fixture()
-        compose.onAllNodesWithText("🤔").assertCountEquals(5)
+        compose.onAllNodesWithText("思考 1 次").assertCountEquals(5)
     }
     @Test fun closingAndReopeningTraceKeepsRecordsAvailable() {
         fixture()

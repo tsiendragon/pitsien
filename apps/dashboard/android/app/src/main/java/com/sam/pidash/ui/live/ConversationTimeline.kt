@@ -1,6 +1,6 @@
 package com.sam.pidash.ui.live
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -29,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -46,13 +49,14 @@ import com.sam.pidash.domain.model.LiveBackgroundTask
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.isDetailThinking
 import com.sam.pidash.domain.model.isDetailTool
-import com.sam.pidash.domain.model.thinkingBadge
+import com.sam.pidash.domain.model.thinkingLabel
 import com.sam.pidash.ui.common.FailureGlyph
 import com.sam.pidash.ui.common.PulsingDot
 import com.sam.pidash.ui.common.StatusDot
 import com.sam.pidash.ui.common.SuccessGlyph
 import com.sam.pidash.ui.common.ToolKindIcon
 import com.sam.pidash.ui.common.toolKind
+import com.sam.pidash.ui.theme.Hairline
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Radii
 import com.sam.pidash.ui.theme.Spacing
@@ -63,7 +67,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 
 /**
- * The one conversation view: user bubbles, card-less replies and one grey line per tool run.
+ * The one conversation view: user bubbles, card-less replies and one quiet line per tool run.
  *
  * Reading order is the projection's real order (`projectLiveTimeline`), so a message that
  * arrives between two tool calls stays between them instead of being hoisted into a card
@@ -71,7 +75,7 @@ import kotlinx.serialization.json.jsonObject
  *
  * - a user turn keeps the existing compact bubble,
  * - an assistant turn keeps the existing card-less Markdown body,
- * - a run of tool calls becomes one grey summary line that opens the existing
+ * - a run of tool calls becomes one quiet summary line that opens the existing
  *   [StepListSheet] → [StepDetailDialog] drill-down,
  * - exactly associated workflow, background and subagent launches replace their generic tool
  *   rows in place and open their existing read-only details,
@@ -362,7 +366,7 @@ internal fun conversationRowKeys(rows: List<ConversationRow>): List<String> {
     }
 }
 
-/** One grey summary line per tool run: real counts, real first step, one door. */
+/** One quiet summary line per tool run: real counts, real first step, one door. */
 internal fun conversationSummaryDescription(row: ConversationRow.Tools): String = buildList {
     add("查看执行步骤：${row.items.size} 步")
     if (row.digest.isNotBlank()) add(row.digest)
@@ -527,7 +531,7 @@ internal fun ConversationTimeline(
         state = state,
         modifier = modifier.fillMaxWidth().testTag(ConversationListTag),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+        verticalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
         if (historyHeader != null) {
             item(key = ConversationHistoryKey) {
@@ -554,13 +558,7 @@ internal fun ConversationTimeline(
                     compactAssistant = !row.isUser,
                     onLoadImages = onLoadImages,
                 )
-                is ConversationRow.Thinking -> if (row.count > 0) Text(
-                    thinkingBadge(row.count),
-                    style = PiType.caption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.fillMaxWidth()
-                        .semantics { contentDescription = "思考 ${row.count} 次" },
-                )
+                is ConversationRow.Thinking -> ConversationThinkingRow(row.count)
                 is ConversationRow.Workflow -> ConversationWorkflowRow(
                     row = row,
                     stale = workStale,
@@ -715,7 +713,6 @@ private fun ConversationWorkflowRow(
         Modifier.fillMaxWidth()
             .testTag(WorkflowRowTag)
             .clip(Radii.chip)
-            .background(scheme.surfaceVariant.copy(alpha = Tints.Block))
             .clickable(onClickLabel = "查看工作流 ${workflow.label}", role = Role.Button, onClick = onOpen)
             .semantics(mergeDescendants = true) { contentDescription = description }
             .heightIn(min = 48.dp)
@@ -823,7 +820,7 @@ private fun ConversationAgentRow(
     )
 }
 
-/** The workflow row's grey, minimum-48dp shape shared by background and subagent rows. */
+/** The quiet, minimum-48dp row shared by background and subagent launches. */
 @Composable
 private fun ConversationWorkLine(
     title: String,
@@ -842,7 +839,6 @@ private fun ConversationWorkLine(
         Modifier.fillMaxWidth()
             .testTag(tag)
             .clip(Radii.chip)
-            .background(scheme.surfaceVariant.copy(alpha = Tints.Block))
             .clickable(onClickLabel = actionLabel, role = Role.Button, onClick = onOpen)
             .semantics(mergeDescendants = true) { contentDescription = description }
             .heightIn(min = 48.dp)
@@ -883,7 +879,7 @@ private fun ConversationWorkLine(
 }
 
 /**
- * A block of consecutive tool calls as one grey line — the shape Claude Code's phone app uses
+ * A block of consecutive tool calls as one quiet line — the shape Claude Code's phone app uses
  * for "what ran", not a shrunken card. It is a door, never a fold: the steps themselves are
  * too long to inline, so a tap opens [StepListSheet].
  *
@@ -895,64 +891,102 @@ private fun ConversationWorkLine(
 private fun ConversationToolSummary(row: ConversationRow.Tools, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val description = remember(row) { conversationSummaryDescription(row) }
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(Radii.chip)
-            .background(scheme.surfaceVariant.copy(alpha = Tints.Block))
-            .clickable(
-                onClickLabel = "查看 ${row.items.size} 个执行步骤",
-                role = Role.Button,
-                onClick = onOpen,
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = Hairline, color = scheme.outline.copy(alpha = Tints.Hairline))
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(Radii.chip)
+                .clickable(
+                    onClickLabel = "查看 ${row.items.size} 个执行步骤",
+                    role = Role.Button,
+                    onClick = onOpen,
+                )
+                .semantics(mergeDescendants = true) { contentDescription = description }
+                .heightIn(min = 48.dp)
+                .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        ) {
+            when {
+                // A failure is a red cross, and the same line says `N 失败` in words: shape and
+                // text both carry the state, so colour is never the only signal.
+                row.failed > 0 -> FailureGlyph()
+                row.running > 0 -> PulsingDot(scheme.primary)
+                row.allDone -> SuccessGlyph()
+                else -> StatusDot(scheme.onSurfaceVariant, size = 6.dp)
+            }
+            Text(
+                "${row.items.size} 步",
+                style = PiType.caption.copy(fontWeight = FontWeight.Medium),
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
             )
-            .semantics(mergeDescendants = true) { contentDescription = description }
-            .heightIn(min = 48.dp)
-            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+            // The focus step's tool kind, next to its digest; the leading status glyph and the
+            // row's merged description are untouched, and an unknown tool draws nothing here.
+            toolKind(row.focus.toolName)?.let { kind ->
+                ToolKindIcon(kind = kind, size = 14.dp)
+            }
+            Text(
+                row.digest,
+                style = PiType.monoMicro,
+                color = scheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            val status = when {
+                row.failed > 0 -> "${row.failed} 失败"
+                row.running > 0 -> "${row.running} 运行中"
+                else -> null
+            }
+            if (status != null) Text(
+                status,
+                style = PiType.micro,
+                color = if (row.failed > 0) scheme.error else scheme.primary,
+                maxLines = 1,
+            )
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = scheme.onSurfaceVariant,
+            )
+        }
+        HorizontalDivider(thickness = Hairline, color = scheme.outline.copy(alpha = Tints.Hairline))
+    }
+}
+
+/** A small four-point spark, drawn here because the core icon set has no light bulb. */
+@Composable
+private fun ThinkingSpark(tint: Color) {
+    Canvas(Modifier.size(14.dp)) {
+        val strokeWidth = 1.dp.toPx()
+        val center = size.minDimension / 2f
+        val inner = size.minDimension * 0.18f
+        val outer = size.minDimension * 0.44f
+        listOf(
+            Offset(center, center - inner) to Offset(center, center - outer),
+            Offset(center, center + inner) to Offset(center, center + outer),
+            Offset(center - inner, center) to Offset(center - outer, center),
+            Offset(center + inner, center) to Offset(center + outer, center),
+        ).forEach { (start, end) -> drawLine(tint, start, end, strokeWidth) }
+    }
+}
+
+/** A single quiet thinking line, with the same accessible count as the old badge. */
+@Composable
+private fun ConversationThinkingRow(count: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .semantics(mergeDescendants = true) { contentDescription = "思考 $count 次" },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
     ) {
-        when {
-            // A failure is a red cross, and the same line says `N 失败` in words: shape and
-            // text both carry the state, so colour is never the only signal.
-            row.failed > 0 -> FailureGlyph()
-            row.running > 0 -> PulsingDot(scheme.primary)
-            row.allDone -> SuccessGlyph()
-            else -> StatusDot(scheme.onSurfaceVariant, size = 6.dp)
-        }
+        ThinkingSpark(MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
-            "${row.items.size} 步",
-            style = PiType.caption.copy(fontWeight = FontWeight.Medium),
-            color = scheme.onSurfaceVariant,
-            maxLines = 1,
-        )
-        // The focus step's tool kind, next to its digest; the leading status glyph and the
-        // row's merged description are untouched, and an unknown tool draws nothing here.
-        toolKind(row.focus.toolName)?.let { kind ->
-            ToolKindIcon(kind = kind, size = 14.dp)
-        }
-        Text(
-            row.digest,
-            style = PiType.monoMicro,
-            color = scheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        val status = when {
-            row.failed > 0 -> "${row.failed} 失败"
-            row.running > 0 -> "${row.running} 运行中"
-            else -> null
-        }
-        if (status != null) Text(
-            status,
-            style = PiType.micro,
-            color = if (row.failed > 0) scheme.error else scheme.primary,
-            maxLines = 1,
-        )
-        Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = scheme.onSurfaceVariant,
+            thinkingLabel(count),
+            style = PiType.caption,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

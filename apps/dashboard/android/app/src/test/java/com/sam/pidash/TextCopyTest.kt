@@ -105,7 +105,7 @@ class TextCopyTest {
         val before = listOf(message("", thinkingCount = 1), message("", thinkingCount = 1))
         val item = tool("{\"command\":\"pwd\"}", "  输出\n尾行  ").copy(thinkingCount = 1)
         fixture { NativeStepCard(item, {}, {}, precedingThinking = before) }
-        compose.onNodeWithText("🤔🤔🤔").assertExists()
+        compose.onNodeWithText("思考 3 次").assertExists()
         openTool()
         compose.onNodeWithText("复制整条").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(wholeMessageText(item), copied()) }
@@ -184,11 +184,11 @@ class TextCopyTest {
         compose.onNodeWithText("复制输出").performClick()
         compose.runOnIdle { assertEquals(output, copied()) }
     }
-    @Test fun mergedToolThinkingRendersAdjacentBadgesWithoutProse() {
+    @Test fun mergedToolThinkingRendersOneQuietCountWithoutProse() {
         val a = message("", thinkingCount = 1)
         val b = message("", thinkingCount = 2).copy(id = "second")
         fixture { NativeStepCard(tool(), {}, {}, showArguments = true, precedingThinking = listOf(a, b)) }
-        compose.onNodeWithText("🤔🤔🤔").assertExists()
+        compose.onNodeWithText("思考 3 次").assertExists()
         openTool()
         compose.onNodeWithText("复制思考").assertDoesNotExist()
     }
@@ -233,9 +233,9 @@ class TextCopyTest {
         compose.onNodeWithText("/workspace/demo.txt").performTouchInput { click(center) }
         compose.runOnIdle { assertEquals("/workspace/demo.txt", opened) }
     }
-    @Test fun standaloneThinkingHasBadgeWithoutExpansionOrCopy() {
+    @Test fun standaloneThinkingHasQuietLabelWithoutExpansionOrCopy() {
         fixture { NativeMessageCard(message("", thinkingCount = 2), {}, {}, compactAssistant = true, enabled = false) }
-        compose.onNodeWithText("🤔🤔").assertExists()
+        compose.onNodeWithText("思考 2 次").assertExists()
         compose.onNodeWithText("复制思考").assertDoesNotExist()
         compose.onNodeWithText("查看思考").assertDoesNotExist()
     }

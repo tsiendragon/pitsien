@@ -101,7 +101,7 @@ object PiType {
     val largeTitle = prose.copy(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp)
     val title = prose.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp)
     val headline = prose.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp)
-    val body = prose.copy(fontSize = 15.sp, lineHeight = 22.sp)
+    val body = prose.copy(fontSize = 15.sp, lineHeight = 24.sp)
     val userMessage = prose.copy(fontSize = 14.sp, lineHeight = 20.sp)
     val callout = body
     val subhead = body

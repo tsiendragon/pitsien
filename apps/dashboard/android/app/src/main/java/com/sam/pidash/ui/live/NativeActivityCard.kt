@@ -44,7 +44,7 @@ import com.sam.pidash.domain.model.ActivityPhase
 import com.sam.pidash.domain.model.ActivityStatus
 import com.sam.pidash.domain.model.FollowUpKind
 import com.sam.pidash.domain.model.wholeActivityText
-import com.sam.pidash.domain.model.thinkingBadge
+import com.sam.pidash.domain.model.thinkingLabel
 import com.sam.pidash.domain.model.LiveActivity
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.activityStatus
@@ -102,7 +102,7 @@ internal fun NativeActivityCard(
                 (it.intermediate || it.channel == "commentary")
         }
     }
-    val thinking = remember(activity.items) { thinkingBadge(activity.items.sumOf { it.thinkingCount }) }
+    val thinking = remember(activity.items) { thinkingLabel(activity.items.sumOf { it.thinkingCount }) }
     // Compact sync leaves arguments/outputs unloaded; only then is "加载完整记录" meaningful.
     val detailIsCompact = remember(activity.items) {
         activity.items.any { it.toolArgsOmitted || it.toolOutputOmitted || it.imagesOmitted }

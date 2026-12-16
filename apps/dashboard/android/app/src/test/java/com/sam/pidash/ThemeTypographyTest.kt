@@ -15,7 +15,7 @@ class ThemeTypographyTest {
         listOf(PiTypography.titleLarge, PiTypography.titleMedium, PiTypography.headlineSmall).forEach {
             assertEquals(PiType.pageTitle, it)
             assertEquals(15.sp, it.fontSize)
-            assertEquals(22.sp, it.lineHeight)
+            assertEquals(PiType.pageTitle.lineHeight, it.lineHeight)
         }
     }
     @Test fun bodyAndSecondaryTextUseReadingScale() {

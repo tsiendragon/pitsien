@@ -2,6 +2,7 @@ package com.sam.pidash.ui.live
 
 import androidx.compose.foundation.Image
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -61,7 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.sam.pidash.domain.model.wholeMessageText
 import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.domain.model.TranscriptRow
-import com.sam.pidash.domain.model.thinkingBadge
+import com.sam.pidash.domain.model.thinkingLabel
 import com.sam.pidash.ui.common.CopyTextAction
 import com.sam.pidash.ui.common.rememberCopyText
 import com.sam.pidash.ui.common.InsetSeparator
@@ -242,9 +244,8 @@ internal fun NativeStepCard(
                     modifier = Modifier.padding(start = Spacing.xs),
                 )
             }
-            if (thinkingCount > 0) Text(
-                thinkingBadge(thinkingCount),
-                style = PiType.caption, color = scheme.onSurfaceVariant,
+            if (thinkingCount > 0) ThinkingLabel(
+                count = thinkingCount,
                 modifier = Modifier.padding(start = Spacing.sm),
             )
             if (expandable) Icon(
@@ -262,7 +263,7 @@ internal fun NativeStepCard(
                 Column(
                     Modifier.fillMaxWidth()
                         .padding(top = Spacing.xs, bottom = Spacing.sm)
-                        .background(scheme.surfaceVariant.copy(alpha = Tints.Block), Radii.chip)
+                        .background(scheme.surfaceVariant.copy(alpha = Tints.Tint), Radii.chip)
                         .heightIn(max = 320.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(Spacing.sm),
@@ -369,7 +370,7 @@ internal fun NativeMessageCard(
                 Column(
                     Modifier.testTag(MessageBubbleTag)
                         .testTag(MessageBodyTag)
-                        .background(scheme.primaryContainer, RoundedCornerShape(16.dp))
+                        .background(scheme.primaryContainer, Radii.bubble)
                         .padding(start = Spacing.md, end = if (hasActions) Spacing.xs else Spacing.md)
                         .padding(vertical = 7.dp),
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs),
@@ -495,7 +496,7 @@ internal fun NativeMessageCard(
                     }
                 }
             } else if (hasThinking) {
-                Text(thinkingBadge(item.thinkingCount), style = PiType.footnote, color = scheme.onSurfaceVariant)
+                ThinkingLabel(item.thinkingCount)
             }
         }
         if (sheetItem != null) MessageContentSheet(
@@ -687,7 +688,6 @@ internal fun NativeStepGroup(
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().clip(Radii.chip)
-                .background(scheme.surfaceVariant.copy(alpha = Tints.Block))
                 .clickable { open = !open }.heightIn(min = 48.dp)
                 .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically,
@@ -724,6 +724,42 @@ internal fun NativeStepGroup(
                 NativeStepCard(item, onOpenPath, onOpenUrl, onLoadImages = onLoadImages)
             }
         }
+    }
+}
+
+/** A small four-point spark, drawn here because the core icon set has no light bulb. */
+@Composable
+private fun ThinkingSpark(tint: Color) {
+    Canvas(Modifier.size(14.dp)) {
+        val strokeWidth = 1.dp.toPx()
+        val center = size.minDimension / 2f
+        val inner = size.minDimension * 0.18f
+        val outer = size.minDimension * 0.44f
+        listOf(
+            Offset(center, center - inner) to Offset(center, center - outer),
+            Offset(center, center + inner) to Offset(center, center + outer),
+            Offset(center - inner, center) to Offset(center - outer, center),
+            Offset(center + inner, center) to Offset(center + outer, center),
+        ).forEach { (start, end) -> drawLine(tint, start, end, strokeWidth) }
+    }
+}
+
+/** One subtle line replaces the old row of repeated thinking emoji. */
+@Composable
+private fun ThinkingLabel(count: Int, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.semantics(mergeDescendants = true) {
+            contentDescription = "思考 $count 次"
+        },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+    ) {
+        ThinkingSpark(MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            thinkingLabel(count),
+            style = PiType.caption,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

@@ -6,7 +6,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -105,7 +104,7 @@ fun toolKind(toolName: String?): ToolIconKind? {
 
 /** The core-library icon for kinds that have one; null means draw the Canvas glyph. */
 fun toolImageVector(kind: ToolIconKind): ImageVector? = when (kind) {
-    ToolIconKind.READ -> Icons.Filled.Star
+    ToolIconKind.READ -> null
     ToolIconKind.MODIFY -> Icons.Filled.Edit
     ToolIconKind.SEARCH -> Icons.Filled.Search
     ToolIconKind.SUBAGENT -> null
@@ -113,7 +112,8 @@ fun toolImageVector(kind: ToolIconKind): ImageVector? = when (kind) {
     ToolIconKind.TERMINAL,
     ToolIconKind.CODE,
     ToolIconKind.BACKGROUND,
-    ToolIconKind.IMAGE -> null
+    ToolIconKind.IMAGE,
+    ToolIconKind.READ -> null
 }
 
 /** File kind from a path argument: by extension, case-insensitively, no path I/O. */
@@ -177,6 +177,19 @@ fun ToolKindIcon(
         val w = this.size.width
         val h = this.size.height
         when (kind) {
+            ToolIconKind.READ -> {
+                // Page outline with a folded corner and two reading lines.
+                drawLine(tint, Offset(w * 0.25f, h * 0.12f), Offset(w * 0.62f, h * 0.12f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.62f, h * 0.12f), Offset(w * 0.80f, h * 0.30f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.80f, h * 0.30f), Offset(w * 0.80f, h * 0.88f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.80f, h * 0.88f), Offset(w * 0.20f, h * 0.88f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.20f, h * 0.88f), Offset(w * 0.20f, h * 0.16f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.20f, h * 0.16f), Offset(w * 0.25f, h * 0.12f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.62f, h * 0.12f), Offset(w * 0.62f, h * 0.32f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.62f, h * 0.32f), Offset(w * 0.80f, h * 0.32f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.34f, h * 0.52f), Offset(w * 0.66f, h * 0.52f), stroke.width, StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.34f, h * 0.68f), Offset(w * 0.66f, h * 0.68f), stroke.width, StrokeCap.Round)
+            }
             ToolIconKind.TERMINAL -> {
                 // `>` chevron + `_` prompt.
                 drawLine(tint, Offset(w * 0.18f, h * 0.24f), Offset(w * 0.46f, h * 0.46f), stroke.width, StrokeCap.Round)

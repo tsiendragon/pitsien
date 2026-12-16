@@ -3,6 +3,7 @@ package com.sam.pidash.ui.markdown
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -15,9 +16,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -50,9 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -145,11 +146,11 @@ fun MarkdownBody(
     }
     val blocks = remember(parsed.spans) { parsed.spans.map { it.block } }
     SelectionContainer {
-        Column(
-            modifier,
-            verticalArrangement = Arrangement.spacedBy(Spacing.sm),
-        ) {
-            blocks.forEach { block -> Block(block, style, onOpenPath, onOpenUrl) }
+        Column(modifier) {
+            blocks.forEachIndexed { index, block ->
+                if (index > 0) Spacer(Modifier.height(blockGap(blocks[index - 1], block)))
+                Block(block, style, onOpenPath, onOpenUrl)
+            }
         }
     }
 }
@@ -167,29 +168,45 @@ internal const val MarkdownCodeBodyTag = "markdown-code-body"
 /** Collapsed code height: about 13 mono lines, so a long block is a preview, not the screen. */
 private val CodePreviewHeight = 264.dp
 
+/**
+ * 正文块间距：标题上方留白、下方收紧；段落 12 dp，列表项 4 dp，代码与表格前后 12 dp。
+ * 间距只由相邻块决定，流式解析追加块时不会改变已有块的布局。
+ */
+internal fun blockGap(previous: MdBlock, next: MdBlock): Dp = when {
+    next is MdBlock.Heading -> Spacing.lg
+    previous is MdBlock.Heading -> Spacing.xs
+    next is MdBlock.Code || next is MdBlock.Table ||
+        previous is MdBlock.Code || previous is MdBlock.Table -> Spacing.md
+    previous is MdBlock.Paragraph && next is MdBlock.Paragraph -> Spacing.md
+    else -> Spacing.sm
+}
+
 /** Cell padding. Vertical padding is the row rhythm; horizontal is what keeps columns apart. */
 private val CellPadH = 10.dp
-private val CellPadV = 5.dp
+private val CellPadV = 10.dp
 
 /** Column bounds: below the minimum a word cannot be read, above the maximum scrolling wins. */
 private val ColumnMinWidth = 56.dp
 private val ColumnMaxWidth = 240.dp
 
+/** 文档标题使用半粗体与明确层级，不只是正文等比放大。 */
+internal fun markdownHeadingStyle(style: TextStyle, level: Int): TextStyle {
+    val scale = when (level) { 1 -> 1.3f; 2 -> 1.15f; 3 -> 1.05f; else -> 1f }
+    return style.copy(
+        fontSize = style.fontSize * scale,
+        lineHeight = style.lineHeight * scale,
+        fontWeight = if (level <= 2) FontWeight.Bold else FontWeight.SemiBold,
+    )
+}
+
 @Composable
 private fun Block(block: MdBlock, style: TextStyle, onOpenPath: (String) -> Unit, onOpenUrl: (String) -> Unit) {
     when (block) {
-        is MdBlock.Heading -> {
-            val scale = when (block.level) { 1 -> 1.3f; 2 -> 1.15f; 3 -> 1.05f; else -> 1f }
-            InlineText(
-                MarkdownParser.inline(block.text),
-                style.copy(
-                    fontSize = style.fontSize * scale,
-                    lineHeight = style.lineHeight * scale,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                onOpenPath, onOpenUrl,
-            )
-        }
+        is MdBlock.Heading -> InlineText(
+            MarkdownParser.inline(block.text),
+            markdownHeadingStyle(style, block.level),
+            onOpenPath, onOpenUrl,
+        )
         is MdBlock.Paragraph -> InlineText(MarkdownParser.inline(block.text), style, onOpenPath, onOpenUrl)
         is MdBlock.Image -> MarkdownImageBlock(block.alt, block.url, style)
         is MdBlock.MathBlock -> MathBlockContent(block.tex, style)
@@ -198,7 +215,7 @@ private fun Block(block: MdBlock, style: TextStyle, onOpenPath: (String) -> Unit
         } else {
             CodeBlock(block)
         }
-        is MdBlock.Bullets -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        is MdBlock.Bullets -> Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             block.items.forEachIndexed { index, item ->
                 if (item.checked == null) {
                     Row(Modifier.padding(start = (item.depth * 12).dp)) {
@@ -229,16 +246,18 @@ private fun Block(block: MdBlock, style: TextStyle, onOpenPath: (String) -> Unit
                 }
             }
         }
-        is MdBlock.Quote -> Row(Modifier.fillMaxWidth()) {
+        is MdBlock.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
             Box(
-                Modifier.widthIn(min = 2.dp).height(IntrinsicSize.Min)
+                Modifier.width(2.dp).fillMaxHeight()
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = Tints.Border)),
             )
             Column(
-                Modifier.padding(start = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                Modifier.padding(start = Spacing.md),
             ) {
-                block.blocks.forEach { child -> Block(child, style.copy(color = MaterialTheme.colorScheme.onSurfaceVariant), onOpenPath, onOpenUrl) }
+                block.blocks.forEachIndexed { index, child ->
+                    if (index > 0) Spacer(Modifier.height(blockGap(block.blocks[index - 1], child)))
+                    Block(child, style.copy(color = MaterialTheme.colorScheme.onSurfaceVariant), onOpenPath, onOpenUrl)
+                }
             }
         }
         is MdBlock.Table -> TableBlock(block, style, onOpenPath, onOpenUrl)
@@ -481,7 +500,8 @@ private fun CodeBlock(block: MdBlock.Code) {
         }
         Box(
             Modifier.fillMaxWidth()
-                .background(scheme.surfaceVariant.copy(alpha = Tints.Block), Radii.card)
+                .background(scheme.surfaceVariant.copy(alpha = Tints.Tint), Radii.card)
+                .border(Hairline, scheme.outline.copy(alpha = Tints.Hairline), Radii.card)
                 // Vertical scrolling belongs only to the capped preview: a short (or expanded)
                 // block is measured with the height its parent hands down, and a scrollable
                 // container under an unbounded constraint throws instead of laying out.
@@ -494,7 +514,7 @@ private fun CodeBlock(block: MdBlock.Code) {
                 Modifier.fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .testTag(MarkdownCodeBodyTag)
-                    .padding(horizontal = Spacing.sm, vertical = Spacing.sm),
+                    .padding(horizontal = Spacing.md, vertical = 10.dp),
             ) {
                 Text(highlighted, style = body)
             }
@@ -536,9 +556,7 @@ private fun TableBlock(block: MdBlock.Table, style: TextStyle, onOpenPath: (Stri
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available = maxWidth
-        // The vertical rules are drawn *inside* their cell, so the grid's width is exactly the
-        // sum of its columns and there is no gutter to reserve. "Fits" is therefore a plain
-        // comparison of the whole grid against the reading column.
+        // 表格没有竖线或额外沟槽，网格宽度就是各列宽度之和；是否溢出直接比较正文宽度。
         val overflowing = total > available
         val widths = when {
             total <= 0.dp || !available.value.isFinite() -> natural
@@ -566,19 +584,16 @@ private fun TableBlock(block: MdBlock.Table, style: TextStyle, onOpenPath: (Stri
                 // max width, and a plain `width` would be coerced back to it, which is exactly
                 // how a wide table used to end up no wider than its scroll box.
                 Column(Modifier.requiredWidth(gridWidth).testTag(MarkdownTableGridTag)) {
-                    Row(
-                        Modifier.requiredWidth(gridWidth)
-                            .background(scheme.surfaceVariant.copy(alpha = Tints.Block)),
-                    ) {
+                    Row(Modifier.requiredWidth(gridWidth)) {
                         block.header.forEachIndexed { index, cell ->
-                            TableCell(cell, widths[index], index == columns - 1, bold, block.align.getOrNull(index), onOpenPath, onOpenUrl)
+                            TableCell(cell, widths[index], bold, block.align.getOrNull(index), onOpenPath, onOpenUrl)
                         }
                     }
                     HorizontalDivider(thickness = Hairline, color = scheme.outline.copy(alpha = Tints.Separator))
                     block.rows.forEachIndexed { rowIndex, row ->
                         Row(Modifier.requiredWidth(gridWidth)) {
                             row.forEachIndexed { index, cell ->
-                                TableCell(cell, widths[index], index == columns - 1, style, block.align.getOrNull(index), onOpenPath, onOpenUrl)
+                                TableCell(cell, widths[index], style, block.align.getOrNull(index), onOpenPath, onOpenUrl)
                             }
                         }
                         if (rowIndex != block.rows.lastIndex) {
@@ -777,8 +792,8 @@ private fun TableViewport(
 }
 
 /**
- * One cell. Width comes from the grid, never from the cell's own content, and the divider is
- * drawn inside it so the vertical rules line up with the header's.
+ * One cell. Width comes from the grid, never from the cell's own content; only the table's
+ * horizontal rules separate rows, so no vertical divider is drawn here.
  *
  * The text is asked to fill the cell: `textAlign` only has an effect on a text node that is as
  * wide as its column. Without `fillMaxWidth()` the paragraph shrank to its own glyphs (60 dp
@@ -788,21 +803,13 @@ private fun TableViewport(
 private fun TableCell(
     text: String,
     width: Dp,
-    last: Boolean,
     style: TextStyle,
     align: String?,
     onOpenPath: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
-    val divider = MaterialTheme.colorScheme.outline.copy(alpha = Tints.Hairline)
     Box(
         Modifier.width(width)
-            .then(
-                if (last) Modifier else Modifier.drawBehind {
-                    val x = size.width - 0.5f
-                    drawLine(divider, Offset(x, 0f), Offset(x, size.height), strokeWidth = Hairline.toPx())
-                },
-            )
             .padding(horizontal = CellPadH, vertical = CellPadV),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -845,7 +852,7 @@ private fun InlineText(
     softWrap: Boolean = true,
 ) {
     val linkColor = MaterialTheme.colorScheme.primary
-    val codeBackground = MaterialTheme.colorScheme.surfaceVariant
+    val codeBackground = MaterialTheme.colorScheme.onSurface.copy(alpha = Tints.Tint)
     val pathColor = MaterialTheme.colorScheme.tertiary
     val density = LocalDensity.current
     val taps = remember(inlines) { mutableListOf<TapSpan>() }

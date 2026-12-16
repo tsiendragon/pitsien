@@ -81,7 +81,7 @@ class ActivityCardStyleTest {
         fixture()
         compose.onNodeWithText("执行步骤").assertExists()
         compose.onNodeWithText("思考过程").assertDoesNotExist()
-        compose.onNodeWithText("3 步 · 🤔🤔🤔").assertExists()
+        compose.onNodeWithText("3 步 · 思考 3 次").assertExists()
         compose.onNodeWithText("1 步失败").assertExists()
         compose.onNodeWithText("全部完成").assertDoesNotExist()
         // The header is a door now, not a fold: it names the destination and shows no fold
@@ -159,14 +159,14 @@ class ActivityCardStyleTest {
         compose.onNodeWithContentDescription("第 24 步", substring = true).assertIsDisplayed()
     }
 
-    @Test fun thinkingBadgeHasNoExpandableThinkingContent() {
+    @Test fun thinkingLabelHasNoExpandableThinkingContent() {
         fixture()
-        compose.onNodeWithText("🤔🤔🤔", substring = true).assertExists()
+        compose.onNodeWithText("思考 3 次", substring = true).assertExists()
         compose.onNodeWithText("思考过程").assertDoesNotExist()
         compose.onNodeWithText("复制思考").assertDoesNotExist()
     }
 
-    @Test fun hiddenThinkingRendersOneEmojiPerBlock() {
+    @Test fun hiddenThinkingRendersOneQuietCount() {
         val hidden = LiveActivity(
             "hidden", "本轮", "done",
             listOf(
@@ -177,7 +177,8 @@ class ActivityCardStyleTest {
             ),
         )
         fixture(activity = hidden)
-        compose.onNodeWithText("🤔🤔", substring = true).assertExists()
+        compose.onNodeWithText("思考 2 次", substring = true).assertExists()
+        compose.onNodeWithText("🤔", substring = true).assertDoesNotExist()
         compose.onNodeWithText("思考过程").assertDoesNotExist()
     }
     @Test fun expandedStepsScreenshot() {
