@@ -79,7 +79,7 @@ internal fun VoiceHoldFab(
     var locked by remember { mutableStateOf(false) }
 
     LaunchedEffect(phase) {
-        if (phase != VoiceInputPhase.Listening) locked = false
+        if (phase == VoiceInputPhase.Idle || phase == VoiceInputPhase.Transcribing) locked = false
     }
 
     fun semanticClick() {
@@ -88,6 +88,7 @@ internal fun VoiceHoldFab(
             currentPhase == VoiceInputPhase.Connecting -> currentOnCancel()
             currentPhase == VoiceInputPhase.Transcribing -> currentOnClick()
             currentPhase == VoiceInputPhase.Idle -> {
+                locked = true
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 currentOnClick()
             }
@@ -136,15 +137,18 @@ internal fun VoiceHoldFab(
                         var released = false
                         val holdTimer = if (lockedTap) null else launch {
                             delay(TAP_TIMEOUT_MS)
-                            val ready = resolveVoiceHoldAction(
+                            val action = resolveVoiceHoldAction(
                                 pressDurationMs = TAP_TIMEOUT_MS,
                                 horizontalOffsetPx = offset.x,
                                 verticalOffsetPx = offset.y,
                                 isLocked = false,
                                 dpPerPx = 1f / density.density,
-                            ) == VoiceHoldAction.StopAndCommit
-                            if (!released && !started && ready) {
+                            )
+                            if (!released && !started && action != VoiceHoldAction.Ignore &&
+                                action != VoiceHoldAction.Cancelled
+                            ) {
                                 started = true
+                                if (action == VoiceHoldAction.LockedHandsFree) locked = true
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 currentOnStart()
                             }
@@ -189,9 +193,20 @@ internal fun VoiceHoldFab(
                                 VoiceHoldAction.Ignore, VoiceHoldAction.StartListening -> Unit
                             }
                         } else {
-                            // A short tap starts no recording in Idle; Connecting/Transcribing taps
-                            // above provide cancellation or visible progress feedback.
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            when (resolveVoiceHoldAction(
+                                pressDurationMs = change.uptimeMillis - down.uptimeMillis,
+                                horizontalOffsetPx = offset.x,
+                                verticalOffsetPx = offset.y,
+                                isLocked = false,
+                                dpPerPx = 1f / density.density,
+                            )) {
+                                VoiceHoldAction.StartListening, VoiceHoldAction.LockedHandsFree -> {
+                                    locked = true
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    currentOnStart()
+                                }
+                                else -> haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
                         }
                     }
                     }
@@ -234,8 +249,8 @@ private val SpacingTouchPadding = 8.dp
 
 private fun voiceHoldDescription(phase: VoiceInputPhase, side: VoiceHand): String {
     val description = when (phase) {
-        VoiceInputPhase.Idle -> "开始语音输入，按住说话"
-        VoiceInputPhase.Listening -> "正在录音，松手结束"
+        VoiceInputPhase.Idle -> "开始语音输入，点击或按住说话"
+        VoiceInputPhase.Listening -> "正在录音，点击结束"
         VoiceInputPhase.Connecting -> "正在连接语音识别"
         VoiceInputPhase.Transcribing -> "正在整理语音文字"
     }

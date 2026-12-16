@@ -1,4 +1,4 @@
-// Pure hold-to-talk gesture decisions, independent of Compose and Android UI.
+// Pure click-to-talk and hold gesture decisions, independent of Compose and Android UI.
 
 package com.sam.pidash.ui.live
 
@@ -25,6 +25,6 @@ fun resolveVoiceHoldAction(
     -horizontalOffsetPx * dpPerPx >= CANCEL_LEFT_DP -> VoiceHoldAction.Cancelled
     -verticalOffsetPx * dpPerPx >= LOCK_UP_DP && !isLocked -> VoiceHoldAction.LockedHandsFree
     isLocked -> VoiceHoldAction.StopAndCommit
-    pressDurationMs < TAP_TIMEOUT_MS -> VoiceHoldAction.Ignore
+    pressDurationMs < TAP_TIMEOUT_MS -> VoiceHoldAction.StartListening
     else -> VoiceHoldAction.StopAndCommit
 }

@@ -1129,7 +1129,7 @@ fun LiveSessionScreen(
                 if (voiceHand != VoiceHand.OFF && voiceState.phase != VoiceInputPhase.Idle) {
                     val voiceLine = when (voiceState.phase) {
                         VoiceInputPhase.Connecting -> "正在连接语音识别…"
-                        VoiceInputPhase.Listening -> voiceState.interim.ifBlank { "正在录音，松手结束" }
+                        VoiceInputPhase.Listening -> voiceState.interim.ifBlank { "正在录音，点击结束" }
                         VoiceInputPhase.Transcribing -> voiceState.interim.ifBlank { "正在整理语音文字…" }
                         VoiceInputPhase.Idle -> ""
                     }

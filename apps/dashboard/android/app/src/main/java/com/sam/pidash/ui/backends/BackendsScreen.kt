@@ -268,7 +268,7 @@ fun BackendsScreen(repo: PiDashRepository, onBack: () -> Unit) {
                     ) {
                         Text("单手语音", style = PiType.callout, maxLines = 1)
                         Text(
-                            "开启后语音入口变成输入区上方的悬浮按钮：按住说话，上滑锁定免提，左滑取消。关闭时仍是输入框里的麦克风按钮。",
+                            "开启后语音入口变成输入区上方的悬浮按钮：点击开始/再点结束，按住说话松手结束，上滑免提，左滑取消。关闭时仍是输入框里的麦克风按钮。",
                             style = PiType.caption,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

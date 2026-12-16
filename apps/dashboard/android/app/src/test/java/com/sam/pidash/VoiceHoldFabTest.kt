@@ -96,11 +96,21 @@ class VoiceHoldFabTest {
         compose.mainClock.advanceTimeBy(200)
     }
 
-    @Test fun shortPressDoesNotStartRecording() {
+    @Test fun shortTapStartsLockedAndSecondTapStopsRecording() {
         fixture()
         compose.onNodeWithTag("voice-hold-fab").performTouchInput { down(center); up() }
         compose.mainClock.advanceTimeBy(200)
-        compose.runOnIdle { assertEquals(0, starts); assertEquals(0, clicks) }
+        compose.runOnIdle {
+            assertEquals(1, starts)
+            assertEquals(0, stops)
+            assertEquals(VoiceInputPhase.Listening, phase)
+        }
+        compose.onNodeWithTag("voice-hold-fab").performTouchInput { down(center); up() }
+        compose.runOnIdle {
+            assertEquals(1, starts)
+            assertEquals(1, stops)
+            assertEquals(VoiceInputPhase.Transcribing, phase)
+        }
     }
 
     @Test fun holdingPast150MsStartsBeforeRelease() {
@@ -130,7 +140,7 @@ class VoiceHoldFabTest {
         lockHandsFree()
         compose.runOnIdle { assertEquals(1, starts); assertEquals(0, stops) }
         compose.onNodeWithTag("voice-hold-fab")
-            .assertContentDescriptionEquals("正在录音，松手结束")
+            .assertContentDescriptionEquals("正在录音，点击结束")
     }
 
     @Test fun anotherTapAfterLockingStopsRecording() {
@@ -149,16 +159,16 @@ class VoiceHoldFabTest {
         compose.runOnIdle { assertEquals(1, starts); assertEquals(0, stops); assertEquals(1, cancels) }
     }
 
-    @Test fun idleHasTheHoldDescription() {
+    @Test fun idleHasTheTapOrHoldDescription() {
         fixture(initialPhase = VoiceInputPhase.Idle)
         compose.onNodeWithTag("voice-hold-fab")
-            .assertContentDescriptionEquals("开始语音输入，按住说话")
+            .assertContentDescriptionEquals("开始语音输入，点击或按住说话")
     }
 
-    @Test fun listeningHasTheReleaseDescription() {
+    @Test fun listeningHasTheTapToStopDescription() {
         fixture(initialPhase = VoiceInputPhase.Listening)
         compose.onNodeWithTag("voice-hold-fab")
-            .assertContentDescriptionEquals("正在录音，松手结束")
+            .assertContentDescriptionEquals("正在录音，点击结束")
     }
 
     @Test fun connectingHasTheConnectionDescription() {
@@ -176,7 +186,7 @@ class VoiceHoldFabTest {
     @Test fun selectedHandAppearsInTheAccessibilityDescription() {
         fixture(side = VoiceHand.RIGHT)
         compose.onNodeWithTag("voice-hold-fab")
-            .assertContentDescriptionEquals("开始语音输入，按住说话（右手）")
+            .assertContentDescriptionEquals("开始语音输入，点击或按住说话（右手）")
     }
 
     @Test fun semanticClickIsTheTalkBackTogglePath() {
@@ -234,7 +244,7 @@ class VoiceHoldFabTest {
             fixture(initialPhase = VoiceInputPhase.Listening)
             compose.onNodeWithTag("voice-hold-fab")
                 .assertIsDisplayed()
-                .assertContentDescriptionEquals("正在录音，松手结束")
+                .assertContentDescriptionEquals("正在录音，点击结束")
         } finally {
             setAnimatorDurationScale(oldScale)
         }

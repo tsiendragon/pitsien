@@ -5,7 +5,7 @@ import com.sam.pidash.ui.live.resolveVoiceHoldAction
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Boundary and priority checks for the hold-to-talk gesture state machine. */
+/** Boundary and priority checks for the click-to-talk and hold gesture state machine. */
 class VoiceHoldGestureTest {
     private fun action(
         pressDurationMs: Long = 500,
@@ -20,8 +20,8 @@ class VoiceHoldGestureTest {
         dpPerPx = 1f,
     )
 
-    @Test fun releasingBefore150MsIgnoresTheTap() {
-        assertEquals(VoiceHoldAction.Ignore, action(pressDurationMs = 149))
+    @Test fun releasingBefore150MsStartsListening() {
+        assertEquals(VoiceHoldAction.StartListening, action(pressDurationMs = 149))
     }
 
     @Test fun holdingFor150MsCommitsOnRelease() {
