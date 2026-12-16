@@ -481,6 +481,8 @@ export interface InteractiveModeOptions {
 	initialImages?: ImageContent[];
 	/** Additional messages to send after the initial message */
 	initialMessages?: string[];
+	/** Re-resolve enabledModels after the startup catalog refresh, unless --models supplied the scope. */
+	refreshSettingsDerivedModelScope?: boolean;
 	/** Force verbose startup (overrides quietStartup setting) */
 	verbose?: boolean;
 	/** TUI layout mode. */
@@ -709,6 +711,9 @@ export class InteractiveMode {
 	private readonly onRightClickPaste = (): void => {
 		void this.handleRightClickPaste();
 	};
+	private settingsDerivedScopeAtStartup:
+		| ReadonlyArray<{ model: Model<any>; thinkingLevel?: ThinkingLevel }>
+		| undefined;
 	private autoTrustOnReloadCwd: string | undefined;
 	private themeController: InteractiveThemeController;
 
@@ -731,6 +736,9 @@ export class InteractiveMode {
 		setCapabilityOverrides(this.settingsManager.getTerminalCapabilityOverrides());
 		const tuiMode = options.tuiMode ?? this.settingsManager.getTuiMode();
 		this.options = { ...options, tuiMode };
+		if (options.refreshSettingsDerivedModelScope && this.settingsManager.getEnabledModels()?.length) {
+			this.settingsDerivedScopeAtStartup = this.session.scopedModels;
+		}
 		this.autoTrustOnReloadCwd = options.autoTrustOnReloadCwd;
 		if (options.programResumeToken) {
 			this.programResume = new ProgramResumeReporter(
@@ -1298,8 +1306,12 @@ export class InteractiveMode {
 		if (!process.env.PI_OFFLINE) {
 			const controller = new AbortController();
 			const timeout = setTimeout(() => controller.abort(), 15_000);
-			void refreshModelCatalogs(this.session.modelRuntime, controller.signal)
-				.then(() => this.updateAvailableProviderCount())
+			const initialSession = this.session;
+			void refreshModelCatalogs(initialSession.modelRuntime, controller.signal)
+				.then(() => {
+					this.refreshSettingsDerivedModelScopeAfterCatalogRefresh(initialSession);
+					this.updateAvailableProviderCount();
+				})
 				.catch(() => {})
 				.finally(() => clearTimeout(timeout));
 		}
@@ -5618,6 +5630,22 @@ export class InteractiveMode {
 		return findExactModelReferenceMatch(searchTerm, [...this.session.modelRuntime.getAvailableSnapshot()]);
 	}
 
+	private refreshSettingsDerivedModelScopeAfterCatalogRefresh(initialSession: AgentSession): void {
+		const initialScope = this.settingsDerivedScopeAtStartup;
+		this.settingsDerivedScopeAtStartup = undefined;
+		if (
+			this.session !== initialSession ||
+			initialScope === undefined ||
+			initialSession.scopedModels !== initialScope
+		) {
+			return;
+		}
+		const patterns = initialSession.settingsManager.getEnabledModels();
+		if (!patterns?.length) return;
+		const resolved = resolveModelScopeFromModels(patterns, initialSession.modelRuntime.getAvailableSnapshot());
+		initialSession.setScopedModels(resolved.scopedModels);
+	}
+
 	/** Update the footer's available provider count from the current snapshot without refreshing catalogs. */
 	private updateAvailableProviderCount(): void {
 		const models =
@@ -5740,6 +5768,7 @@ export class InteractiveMode {
 				initialSearchInput,
 				(model) => selectModel(model, true),
 				defaultProvider && defaultModel ? { provider: defaultProvider, id: defaultModel } : undefined,
+				() => this.session.scopedModels,
 			);
 			return { component: selector, focus: selector, dispose: () => selector.dispose() };
 		});
@@ -5830,6 +5859,13 @@ export class InteractiveMode {
 						selector.updateModels(availableModels, currentEnabledIds);
 					} else {
 						selector.updateModels(availableModels);
+					}
+					if (this.session.scopedModels !== sessionScopedModels && !selectionChanged) {
+						currentEnabledIds =
+							this.session.scopedModels.length > 0
+								? this.session.scopedModels.map((scoped) => `${scoped.model.provider}/${scoped.model.id}`)
+								: null;
+						selector.updateModels(availableModels, currentEnabledIds);
 					}
 					if (currentEnabledIds !== null) updateSessionModels(currentEnabledIds);
 					if (result.aborted && timedOut) {

@@ -1053,6 +1053,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			initialMessage,
 			initialImages,
 			initialMessages: parsed.messages,
+			refreshSettingsDerivedModelScope: parsed.models === undefined,
 			verbose: parsed.verbose,
 			tuiMode: parsed.tuiMode,
 			initialThemeSetting: parsed.useTheme,
