@@ -16,20 +16,12 @@ import type { RegisteredTool } from "./types.ts";
  * Uses the runner's createToolContext() for consistent context across tools and event handlers.
  */
 export function wrapRegisteredTool(registeredTool: RegisteredTool, runner: ExtensionRunner): AgentTool {
-	const tool = wrapToolDefinition(registeredTool.definition);
+	const tool = wrapToolDefinition(registeredTool.definition, (toolCallId, signal) =>
+		runner.createToolContext(toolCallId, signal),
+	);
 	return {
 		...tool,
-		// The core AgentTool contract has four arguments; ToolDefinition.execute has five.
-		execute: (toolCallId, params, signal, onUpdate) =>
-			runInExtensionToolContext(() =>
-				registeredTool.definition.execute(
-					toolCallId,
-					params,
-					signal,
-					onUpdate,
-					runner.createToolContext(toolCallId, signal),
-				),
-			),
+		execute: (...args: Parameters<typeof tool.execute>) => runInExtensionToolContext(() => tool.execute(...args)),
 	};
 }
 
