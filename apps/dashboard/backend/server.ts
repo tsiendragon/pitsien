@@ -59,6 +59,7 @@ import { SupervisorRuntime } from './supervisor/runtime.js'
 import { registerSupervisorRoutes, protectSupervisorFiles } from './routes/supervisor.js'
 import { registerRepoRoutes } from './routes/repos.js'
 import { registerModelConfigRoutes } from './routes/model-config.js'
+import { registerCodexAuthRoutes } from './routes/codex-auth.js'
 import { RepoStore } from './repos/store.js'
 import { dashboardRepoConfigIo } from './repos/config-io.js'
 import { JiraStatusStore } from './jira/status.js'
@@ -1020,6 +1021,7 @@ app.use(protectSupervisorFiles(supervisorRoot, liveSessionAuth))
 registerFileRoutes(routeDeps)
 registerSystemRoutes(routeDeps, liveSessionAuth)
 registerModelConfigRoutes({ app, auth: liveSessionAuth })
+registerCodexAuthRoutes({ app, auth: liveSessionAuth })
 registerSessionRoutes(routeDeps)
 registerJobsRoutes(routeDeps)
 registerIntegrationRoutes(routeDeps)

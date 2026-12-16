@@ -153,6 +153,47 @@ class LiveSessionClientTest {
         assertTrue(calls.last().body.contains("synthetic-key"))
     }
 
+    @Test fun codexOAuthUsesAuthenticatedAttemptRoutesWithoutTokens() = runBlocking {
+        cookies.save(backend, cookie)
+        handler = { when {
+            it.requestURI.path == "/api/codex-auth/attempts" && it.requestMethod == "POST" ->
+                reply(it, """{"attempt":"attempt-fixture","method":"device_code"}""")
+            it.requestURI.path == "/api/codex-auth/attempts/attempt-fixture" ->
+                reply(it, """{"status":"working","events":[{"type":"device_code","userCode":"ABCD-1234","verificationUri":"https://auth.openai.com/codex/device","intervalSeconds":3}]}""")
+            it.requestURI.path.endsWith("/answer") -> reply(it, "{}")
+            it.requestURI.path.endsWith("/cancel") -> reply(it, "{}")
+            it.requestURI.path == "/api/codex-auth/status" -> reply(it, """{"signedIn":true,"accountId":"account-fixture"}""")
+            it.requestURI.path == "/api/codex-auth" && it.requestMethod == "DELETE" -> reply(it, "{}")
+            else -> reply(it, "{}", 404)
+        } }
+        val started = client.startCodexAuth("device_code")
+        assertEquals("attempt-fixture", started.attempt)
+        assertEquals("device_code", started.method)
+        assertEquals("ABCD-1234", client.codexAuthAttempt(started.attempt).deviceCode?.userCode)
+        client.answerCodexAuth(started.attempt, "https://localhost:1455/auth/callback?code=fixture")
+        client.cancelCodexAuth(started.attempt)
+        assertEquals("account-fixture", client.codexAuthStatus().accountId)
+        client.deleteCodexAuth()
+        assertEquals(listOf("POST", "GET", "POST", "POST", "GET", "DELETE"), calls.map { it.method })
+        assertEquals(listOf(
+            "/api/codex-auth/attempts",
+            "/api/codex-auth/attempts/attempt-fixture",
+            "/api/codex-auth/attempts/attempt-fixture/answer",
+            "/api/codex-auth/attempts/attempt-fixture/cancel",
+            "/api/codex-auth/status",
+            "/api/codex-auth",
+        ), calls.map { it.path })
+        assertEquals("""{"method":"device_code"}""", calls.first().body)
+        assertTrue(calls[2].body.contains("\"value\":"))
+        assertTrue(calls.all { it.cookie == "pi_live_session=$cookie" })
+        assertTrue(calls.none { it.body.contains("access") || it.body.contains("refresh") })
+        val count = calls.size
+        assertTrue(runCatching { client.startCodexAuth("other") }.isFailure)
+        assertTrue(runCatching { client.codexAuthAttempt("../../status") }.isFailure)
+        assertTrue(runCatching { client.answerCodexAuth(started.attempt, " ") }.isFailure)
+        assertEquals(count, calls.size)
+    }
+
     @Test fun voicePolishPostsTheSmallContextAndDecodesTheCleanup() = runBlocking {
         handler = { reply(it, """{"text":"帮我检查这个 API。","polished":true,"model":"qwen-small"}""") }
         val result = client.polishVoice(

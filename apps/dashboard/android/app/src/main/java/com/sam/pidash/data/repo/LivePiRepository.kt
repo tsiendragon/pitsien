@@ -1189,6 +1189,20 @@ class LivePiRepository(
     suspend fun saveModelProvider(id: String, providerId: String, request: ModelProviderRequest): Result<ModelProviderSaveResult> =
         result { client(id).saveModelProvider(providerId, request) }
 
+    /** Host-side Codex OAuth only: these DTOs expose codes and status, never credentials. */
+    suspend fun startCodexAuth(id: String, method: String): Result<CodexAuthAttemptStart> =
+        result { client(id).startCodexAuth(method) }
+    suspend fun codexAuthAttempt(id: String, attempt: String): Result<CodexAuthAttempt> =
+        result { client(id).codexAuthAttempt(attempt) }
+    suspend fun answerCodexAuth(id: String, attempt: String, value: String): Result<Unit> =
+        result { client(id).answerCodexAuth(attempt, value) }
+    suspend fun cancelCodexAuth(id: String, attempt: String): Result<Unit> =
+        result { client(id).cancelCodexAuth(attempt) }
+    suspend fun codexAuthStatus(id: String): Result<CodexAuthStatus> =
+        result { client(id).codexAuthStatus() }
+    suspend fun deleteCodexAuth(id: String): Result<Unit> =
+        result { client(id).deleteCodexAuth() }
+
     /** Skills for the session cwd; read-only and safe without a lease. */
     suspend fun skills(id: String, cwd: String?): Result<List<LiveSkill>> = result { client(id).skills(cwd) }
     /** Upload phone-side Word documents to the host; the prompt then references their paths. */

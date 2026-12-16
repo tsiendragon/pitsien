@@ -251,6 +251,43 @@ class LiveSessionClient(
         )
     }
 
+    /** Starts a Codex OAuth attempt on the Dashboard host; no token is returned to the phone. */
+    suspend fun startCodexAuth(method: String): CodexAuthAttemptStart {
+        require(method in setOf("device_code", "browser")) { "无效的 Codex 登录方式" }
+        return pidashJson.decodeFromJsonElement(
+            CodexAuthAttemptStart.serializer(),
+            post("/api/codex-auth/attempts", buildJsonObject { put("method", method) }),
+        )
+    }
+
+    suspend fun codexAuthAttempt(id: String): CodexAuthAttempt = pidashJson.decodeFromJsonElement(
+        CodexAuthAttempt.serializer(), get(codexAuthAttemptPath(id)))
+
+    suspend fun answerCodexAuth(id: String, value: String) {
+        require(value.isNotBlank()) { "请粘贴浏览器重定向 URL 或授权码" }
+        require(value.length <= 16 * 1024) { "授权码过长" }
+        post(codexAuthAttemptPath(id) + "/answer", buildJsonObject { put("value", value) })
+        Unit
+    }
+
+    suspend fun cancelCodexAuth(id: String) {
+        post(codexAuthAttemptPath(id) + "/cancel")
+        Unit
+    }
+
+    suspend fun codexAuthStatus(): CodexAuthStatus = pidashJson.decodeFromJsonElement(
+        CodexAuthStatus.serializer(), get("/api/codex-auth/status"))
+
+    suspend fun deleteCodexAuth() = withContext(Dispatchers.IO) {
+        execute(request("/api/codex-auth", "DELETE"))
+        Unit
+    }
+
+    private fun codexAuthAttemptPath(id: String): String {
+        require(id.matches(Regex("[A-Za-z0-9_-]{1,160}"))) { "无效的 Codex 登录标识" }
+        return "/api/codex-auth/attempts/$id"
+    }
+
     /** Whether this server has a DashScope key for voice input; the key itself never leaves it. */
     suspend fun asrConfig(): AsrConfig = pidashJson.decodeFromJsonElement(
         AsrConfig.serializer(), get("/api/asr/config"))

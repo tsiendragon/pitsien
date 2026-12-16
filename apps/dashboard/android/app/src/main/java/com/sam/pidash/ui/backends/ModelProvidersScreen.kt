@@ -262,6 +262,7 @@ private fun ModelProviderEditorSheet(
     var addModel by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
+    var codexLoginOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val keyManagedByPi = initial.piAuth && initial.keySource == "pi-oauth"
     val apiLabel = modelApiOptions.firstOrNull { it.first == api }?.second ?: api
@@ -352,6 +353,27 @@ private fun ModelProviderEditorSheet(
                     else -> "保存后不会回显；只通过 HTTPS 发送到 Dashboard。"
                 },
             )
+            if (initial.id == "openai-codex") {
+                HorizontalDivider(Modifier.padding(vertical = Spacing.sm), color = MaterialTheme.colorScheme.outline.copy(alpha = Tints.Hairline))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = Spacing.lg),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("OpenAI Codex 订阅登录", style = PiType.callout.copy(fontWeight = FontWeight.SemiBold))
+                        Text(
+                            if (initial.piAuth && initial.keySource == "pi-oauth") "已登录；可管理订阅账户或退出登录。"
+                            else "在 Dashboard 主机完成 ChatGPT 订阅授权；凭据不经过手机。",
+                            style = PiType.caption,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = { codexLoginOpen = true }) {
+                        Text(if (initial.piAuth && initial.keySource == "pi-oauth") "管理登录" else "登录 OpenAI Codex")
+                    }
+                }
+            }
             HorizontalDivider(Modifier.padding(vertical = Spacing.sm), color = MaterialTheme.colorScheme.outline.copy(alpha = Tints.Hairline))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = Spacing.lg),
@@ -401,6 +423,16 @@ private fun ModelProviderEditorSheet(
                 }
             }
         }
+    }
+
+    if (codexLoginOpen) {
+        CodexAuthSheet(
+            repo = repo,
+            backendId = backendId,
+            providerSignedIn = initial.piAuth && initial.keySource == "pi-oauth",
+            onDismiss = { codexLoginOpen = false },
+            onChanged = onSaved,
+        )
     }
 
     if (addModel || modelBeingEdited != null) {
