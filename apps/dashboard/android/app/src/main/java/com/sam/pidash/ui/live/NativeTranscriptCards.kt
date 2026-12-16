@@ -435,7 +435,7 @@ internal fun NativeMessageCard(
         LaunchedEffect(sheetItemId, sheetItem == null) {
             if (sheetItemId != null && sheetItem == null) sheetItemId = null
         }
-        Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        Column(Modifier.fillMaxWidth().animateContentSize()) {
             if (hasContent) {
                 val hasMenu = long || whole.isNotEmpty()
                 // A 336 dp reading column must not become 288 dp just to park a 48 dp

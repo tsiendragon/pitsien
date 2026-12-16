@@ -38,6 +38,7 @@ import com.sam.pidash.ui.live.ConversationListTag
 import com.sam.pidash.ui.live.ConversationRow
 import com.sam.pidash.ui.live.ConversationTail
 import com.sam.pidash.ui.live.ConversationTimeline
+import com.sam.pidash.ui.live.ConversationToolSummaryTag
 import com.sam.pidash.ui.live.conversationItemKeys
 import com.sam.pidash.ui.live.restoredConversationIndex
 import com.sam.pidash.ui.live.HistoryCappedNote
@@ -58,6 +59,7 @@ import com.sam.pidash.ui.live.WorkflowDetailSheetTag
 import com.sam.pidash.ui.live.WorkflowRowRunningTag
 import com.sam.pidash.ui.live.WorkflowRowTag
 import com.sam.pidash.ui.live.conversationRowKeys
+import com.sam.pidash.ui.live.conversationRowGap
 import com.sam.pidash.ui.live.groupConversation
 import com.sam.pidash.ui.live.toolArgumentPreview
 import com.sam.pidash.ui.live.toolOperationSummary
@@ -377,12 +379,10 @@ class ConversationTimelineTest {
     fun rowsKeepProjectionOrderAndSplitEveryToolRun() {
         val rows = groupConversation(conversation())
 
-        // Order, verbatim: message, thinking badge, 2-step run, reply, 1-step failed run,
-        // reply, message, 1-step running run.
+        // Thinking before a normal tool is shown with its work run, once; message order stays verbatim.
         assertEquals(
             listOf(
                 ConversationRow.Message::class.java,
-                ConversationRow.Thinking::class.java,
                 ConversationRow.Tools::class.java,
                 ConversationRow.Message::class.java,
                 ConversationRow.Tools::class.java,
@@ -395,9 +395,80 @@ class ConversationTimelineTest {
         val tools = rows.filterIsInstance<ConversationRow.Tools>()
         assertEquals(listOf(2, 1, 1), tools.map { it.items.size })
         assertEquals(listOf("s1", "s3", "s4"), tools.map { it.items.first().id })
-        // Thinking is a badge row of its own, never body text and never inside a message.
-        assertEquals(1, (rows[1] as ConversationRow.Thinking).count)
-        assertEquals("conv-thinking:t1", rows[1].id)
+        // The one thinking count is carried by the run summary, never repeated as its own row.
+        assertEquals(1, (rows[1] as ConversationRow.Tools).thinkingCount)
+        assertEquals("conv-tools:s1", rows[1].id)
+    }
+
+    @Test
+    fun alternatingThinkingAndToolsBecomeOneWorkRow() {
+        val rows = groupConversation(listOf(
+            thought("t1"),
+            step("s1", "read", "", "ok"),
+            thought("t2"),
+            step("s2", "bash", "", "ok"),
+            thought("t3"),
+        ))
+
+        val row = rows.single() as ConversationRow.Tools
+        assertEquals(listOf("s1", "s2"), row.items.map { it.id })
+        assertEquals(3, row.thinkingCount)
+        assertEquals(listOf("conv-tools:call-s1"), conversationRowKeys(rows))
+    }
+
+    @Test
+    fun thinkingStaysInsideMessageBoundariesAndExactRowsKeepTheirPosition() {
+        val launch = step("wf", "subagent_workflow", "", "accepted")
+        val rows = groupConversation(
+            listOf(
+                thought("before"),
+                step("s1", "read", "", "ok"),
+                thought("before-launch"),
+                launch,
+                thought("after-launch"),
+                step("s2", "bash", "", "ok"),
+                thought("before-message"),
+                reply("message", "reply"),
+                thought("next-turn"),
+                step("s3", "read", "", "ok"),
+                reply("last-message", "done"),
+            ),
+            workflows = listOf(workflow()),
+        )
+
+        assertEquals(
+            listOf(
+                ConversationRow.Tools::class.java,
+                ConversationRow.Workflow::class.java,
+                ConversationRow.Tools::class.java,
+                ConversationRow.Message::class.java,
+                ConversationRow.Tools::class.java,
+                ConversationRow.Message::class.java,
+            ),
+            rows.map { it.javaClass },
+        )
+        assertEquals(2, (rows[0] as ConversationRow.Tools).thinkingCount)
+        assertEquals("call-wf", (rows[1] as ConversationRow.Workflow).item.toolCallId)
+        assertEquals(2, (rows[2] as ConversationRow.Tools).thinkingCount)
+        assertEquals("message", (rows[3] as ConversationRow.Message).item.id)
+        assertEquals(1, (rows[4] as ConversationRow.Tools).thinkingCount)
+
+        val thoughtOnlyBeforeMessage = groupConversation(listOf(thought("solo"), reply("reply", "text")))
+        assertTrue(thoughtOnlyBeforeMessage.first() is ConversationRow.Thinking)
+        assertEquals("reply", (thoughtOnlyBeforeMessage.last() as ConversationRow.Message).item.id)
+    }
+
+    @Test
+    fun workGapsAreTightButMessageBoundariesKeepTheirReadingSpace() {
+        val first = ConversationRow.Tools(listOf(step("s1", "read", "", "ok")))
+        val next = ConversationRow.Tools(listOf(step("s2", "read", "", "ok")))
+        val thinking = ConversationRow.Thinking(listOf(thought("t")))
+        val message = ConversationRow.Message(reply("m", "reply"))
+
+        assertEquals(4.dp, conversationRowGap(first, next))
+        assertEquals(4.dp, conversationRowGap(first, thinking))
+        assertEquals(12.dp, conversationRowGap(first, message))
+        assertEquals(12.dp, conversationRowGap(message, next))
     }
 
     @Test
@@ -1333,7 +1404,10 @@ class ConversationTimelineTest {
      */
     @Test
     fun replyProseSpansTheFullWidthAndTheMenuSitsBelowIt() {
-        fixture(items = listOf(reply("a1", (1..40).joinToString(" ") { "第 $it 词" })))
+        fixture(items = listOf(
+            reply("a1", (1..40).joinToString(" ") { "第 $it 词" }),
+            step("s1", "bash", "", "完成"),
+        ))
         scrollTo(hasText("第 1 词", substring = true))
         val menuNode = compose.onAllNodesWithContentDescription("回复操作", substring = true).onFirst()
         val menu = menuNode.getUnclippedBoundsInRoot()
@@ -1344,7 +1418,10 @@ class ConversationTimelineTest {
         assertEquals("⋮ 的宽度就是它的 48 dp 触控目标", 48f, (menu.right - menu.left).value, 0.5f)
         menuNode.assertHeightIsAtLeast(48.dp)
         assertTrue("⋮ 应在正文下方，而不是正文右侧", menu.top >= body.bottom - 1.dp)
+        assertTrue("正文与 ⋮ 之间不应额外堆叠行距", menu.top - body.bottom <= 4.dp)
         assertEquals("⋮ 应在正文下方右对齐", body.right.value, menu.right.value, 1f)
+        val tools = compose.onNodeWithTag(ConversationToolSummaryTag).getUnclippedBoundsInRoot()
+        assertEquals("消息菜单与工具摘要间仅保留一个消息边界间距", 12f, (tools.top - menu.bottom).value, 1f)
     }
 
     @Test

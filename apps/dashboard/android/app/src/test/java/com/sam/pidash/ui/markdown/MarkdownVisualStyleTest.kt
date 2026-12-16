@@ -53,8 +53,8 @@ class MarkdownVisualStyleTest {
         val code = MdBlock.Code("kotlin", "val x = 1")
         val table = MdBlock.Table(listOf("列"), listOf(listOf("值")), listOf("start"))
 
-        assertEquals(16.dp, blockGap(paragraph, heading))
-        assertEquals(4.dp, blockGap(heading, paragraph))
+        assertEquals(12.dp, blockGap(paragraph, heading))
+        assertEquals(8.dp, blockGap(heading, paragraph))
         assertEquals(12.dp, blockGap(paragraph, nextParagraph))
         assertEquals(12.dp, blockGap(paragraph, code))
         assertEquals(12.dp, blockGap(code, paragraph))

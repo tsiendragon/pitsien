@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -38,6 +37,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sam.pidash.data.remote.LiveSubagentRecord
 import com.sam.pidash.data.remote.LiveSubagentWorkflow
@@ -56,11 +56,9 @@ import com.sam.pidash.ui.common.StatusDot
 import com.sam.pidash.ui.common.SuccessGlyph
 import com.sam.pidash.ui.common.ToolKindIcon
 import com.sam.pidash.ui.common.toolKind
-import com.sam.pidash.ui.theme.Hairline
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Radii
 import com.sam.pidash.ui.theme.Spacing
-import com.sam.pidash.ui.theme.Tints
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -76,7 +74,7 @@ import kotlinx.serialization.json.jsonObject
  * - a user turn keeps the existing compact bubble,
  * - an assistant turn keeps the existing card-less Markdown body,
  * - a run of tool calls becomes one quiet summary line that opens the existing
- *   [StepListSheet] → [StepDetailDialog] drill-down,
+ *   [StepListSheet] → [StepDetailDialog] drill-down, with adjacent thinking counts shown once,
  * - exactly associated workflow, background and subagent launches replace their generic tool
  *   rows in place and open their existing read-only details,
  * - the end of the conversation (the agent's own status line, subagent work and the real
@@ -128,7 +126,10 @@ internal sealed interface ConversationRow {
         override val id: String get() = "conv-agent:${item.toolCallId ?: item.id}"
     }
 
-    data class Tools(val items: List<LiveTimelineItem>) : ConversationRow {
+    data class Tools(
+        val items: List<LiveTimelineItem>,
+        val thinkingCount: Int = 0,
+    ) : ConversationRow {
         override val id: String get() = "conv-tools:${items.first().id}"
         val failed: Int get() = items.count { it.isError || it.status == "error" }
         val running: Int get() = items.count { !it.isError && it.status == "running" }
@@ -147,9 +148,9 @@ internal sealed interface ConversationRow {
 /**
  * Pure grouping, so order and counts are testable without Compose.
  *
- * A run of consecutive tool calls is one summary — even a single call, because that is the
- * line a reader taps; a thinking-only run never splits a tool run in two, and neither run is
- * merged across a message, so turns cannot bleed into each other.
+ * A run of consecutive ordinary tool calls is one summary — even a single call, because that is
+ * the line a reader taps. Thinking accumulates across those calls and is shown once with the run;
+ * exact associated launch rows and messages flush it so neither tools nor thoughts cross them.
  */
 internal fun groupConversation(
     items: List<LiveTimelineItem>,
@@ -175,10 +176,10 @@ internal fun groupConversation(
     }
     fun flush() {
         if (tools.isNotEmpty()) {
-            rows += ConversationRow.Tools(tools.toList())
+            rows += ConversationRow.Tools(tools.toList(), thoughts.sumOf { it.thinkingCount })
             tools.clear()
-        }
-        if (thoughts.isNotEmpty()) {
+            thoughts.clear()
+        } else if (thoughts.isNotEmpty()) {
             rows += ConversationRow.Thinking(thoughts.toList())
             thoughts.clear()
         }
@@ -206,16 +207,10 @@ internal fun groupConversation(
                         flush()
                         rows += ConversationRow.Agent(item, agent)
                     }
-                    else -> {
-                        if (thoughts.isNotEmpty()) flush()
-                        tools += item
-                    }
+                    else -> tools += item
                 }
             }
-            isDetailThinking(item) -> {
-                if (tools.isNotEmpty()) flush()
-                thoughts += item
-            }
+            isDetailThinking(item) -> thoughts += item
             // Nothing to draw: a blank assistant row without images, error or thinking would
             // only add an empty line to the conversation.
             item.role == "assistant" && item.text.isBlank() && item.images.isEmpty() &&
@@ -308,6 +303,7 @@ internal fun backgroundOutsideTimeline(
 
 /** Tag on the timeline list so tests can read it like a reader would. */
 internal const val ConversationListTag = "conversation-timeline"
+internal const val ConversationToolSummaryTag = "conversation-tool-summary"
 
 /**
  * Tag on the conversation's work summary line, so the tail order can be read by a test.
@@ -366,8 +362,17 @@ internal fun conversationRowKeys(rows: List<ConversationRow>): List<String> {
     }
 }
 
+/** Work rows sit close together; a message boundary keeps the wider reading gap. */
+internal fun conversationRowGap(previous: ConversationRow?, current: ConversationRow): Dp {
+    if (previous == null) return 0.dp
+    val previousWork = previous is ConversationRow.Tools || previous is ConversationRow.Thinking
+    val currentWork = current is ConversationRow.Tools || current is ConversationRow.Thinking
+    return if (previousWork && currentWork) Spacing.xs else Spacing.md
+}
+
 /** One quiet summary line per tool run: real counts, real first step, one door. */
 internal fun conversationSummaryDescription(row: ConversationRow.Tools): String = buildList {
+    if (row.thinkingCount > 0) add("思考 ${row.thinkingCount} 次")
     add("查看执行步骤：${row.items.size} 步")
     if (row.digest.isNotBlank()) add(row.digest)
     if (row.failed > 0) add("${row.failed} 失败")
@@ -531,7 +536,7 @@ internal fun ConversationTimeline(
         state = state,
         modifier = modifier.fillMaxWidth().testTag(ConversationListTag),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(Spacing.md),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         if (historyHeader != null) {
             item(key = ConversationHistoryKey) {
@@ -545,46 +550,53 @@ internal fun ConversationTimeline(
             }
         }
         itemsIndexed(rows, key = { index, _ -> rowKeys[index] }) { index, row ->
-            when (row) {
-                is ConversationRow.Message -> NativeMessageCard(
-                    item = row.item,
-                    onOpenPath = onOpenPath,
-                    onOpenUrl = onOpenUrl,
-                    onFork = onFork,
-                    enabled = enabled,
-                    onQuote = onQuote,
-                    onAnnotate = onAnnotate,
-                    compactUser = true,
-                    compactAssistant = !row.isUser,
-                    onLoadImages = onLoadImages,
-                )
-                is ConversationRow.Thinking -> ConversationThinkingRow(row.count)
-                is ConversationRow.Workflow -> ConversationWorkflowRow(
-                    row = row,
-                    stale = workStale,
-                    onOpen = { openWorkflowKey = rowKeys[index] },
-                )
-                is ConversationRow.BackgroundTask -> ConversationBackgroundTaskRow(
-                    row = row,
-                    stale = backgroundStale,
-                    onOpen = { onOpenBackgroundTask(row.task.taskId) },
-                )
-                is ConversationRow.Agent -> ConversationAgentRow(
-                    row = row,
-                    stale = workStale,
-                    onOpen = { onOpenAgent(row.agent.id) },
-                )
-                is ConversationRow.Tools -> ConversationToolSummary(
-                    row = row,
-                    onOpen = {
-                        openGroupKey = rowKeys[index]
-                        // Compact sync omits arguments/outputs; opening the sheet is the moment
-                        // the reader needs them, so reuse the screen's one loader.
-                        if (row.items.any { it.toolArgsOmitted || it.toolOutputOmitted || it.imagesOmitted }) {
-                            onLoadFullDetail()
-                        }
-                    },
-                )
+            Column(
+                Modifier.fillMaxWidth().padding(
+                    top = if (index == 0 && historyHeader != null) Spacing.md
+                    else conversationRowGap(rows.getOrNull(index - 1), row),
+                ),
+            ) {
+                when (row) {
+                    is ConversationRow.Message -> NativeMessageCard(
+                        item = row.item,
+                        onOpenPath = onOpenPath,
+                        onOpenUrl = onOpenUrl,
+                        onFork = onFork,
+                        enabled = enabled,
+                        onQuote = onQuote,
+                        onAnnotate = onAnnotate,
+                        compactUser = true,
+                        compactAssistant = !row.isUser,
+                        onLoadImages = onLoadImages,
+                    )
+                    is ConversationRow.Thinking -> ConversationThinkingRow(row.count)
+                    is ConversationRow.Workflow -> ConversationWorkflowRow(
+                        row = row,
+                        stale = workStale,
+                        onOpen = { openWorkflowKey = rowKeys[index] },
+                    )
+                    is ConversationRow.BackgroundTask -> ConversationBackgroundTaskRow(
+                        row = row,
+                        stale = backgroundStale,
+                        onOpen = { onOpenBackgroundTask(row.task.taskId) },
+                    )
+                    is ConversationRow.Agent -> ConversationAgentRow(
+                        row = row,
+                        stale = workStale,
+                        onOpen = { onOpenAgent(row.agent.id) },
+                    )
+                    is ConversationRow.Tools -> ConversationToolSummary(
+                        row = row,
+                        onOpen = {
+                            openGroupKey = rowKeys[index]
+                            // Compact sync omits arguments/outputs; opening the sheet is the moment
+                            // the reader needs them, so reuse the screen's one loader.
+                            if (row.items.any { it.toolArgsOmitted || it.toolOutputOmitted || it.imagesOmitted }) {
+                                onLoadFullDetail()
+                            }
+                        },
+                    )
+                }
             }
         }
         // The tail of the conversation, in reading order: what the main agent is doing now, the
@@ -594,7 +606,9 @@ internal fun ConversationTimeline(
         if (showTail) {
             item(key = ConversationTailKey) {
                 Column(
-                    Modifier.fillMaxWidth().padding(top = Spacing.xs),
+                    Modifier.fillMaxWidth().padding(
+                        top = if (rows.isNotEmpty() || historyHeader != null) Spacing.md else 0.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
                     visibleTail.statusLine?.let { ConversationStatusLine(it) }
@@ -891,68 +905,72 @@ private fun ConversationWorkLine(
 private fun ConversationToolSummary(row: ConversationRow.Tools, onOpen: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val description = remember(row) { conversationSummaryDescription(row) }
-    Column(Modifier.fillMaxWidth()) {
-        HorizontalDivider(thickness = Hairline, color = scheme.outline.copy(alpha = Tints.Hairline))
-        Row(
-            Modifier.fillMaxWidth()
-                .clip(Radii.chip)
-                .clickable(
-                    onClickLabel = "查看 ${row.items.size} 个执行步骤",
-                    role = Role.Button,
-                    onClick = onOpen,
-                )
-                .semantics(mergeDescendants = true) { contentDescription = description }
-                .heightIn(min = 48.dp)
-                .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-        ) {
-            when {
-                // A failure is a red cross, and the same line says `N 失败` in words: shape and
-                // text both carry the state, so colour is never the only signal.
-                row.failed > 0 -> FailureGlyph()
-                row.running > 0 -> PulsingDot(scheme.primary)
-                row.allDone -> SuccessGlyph()
-                else -> StatusDot(scheme.onSurfaceVariant, size = 6.dp)
-            }
+    Row(
+        Modifier.fillMaxWidth()
+            .testTag(ConversationToolSummaryTag)
+            .clip(Radii.chip)
+            .clickable(
+                onClickLabel = "查看 ${row.items.size} 个执行步骤",
+                role = Role.Button,
+                onClick = onOpen,
+            )
+            .semantics(mergeDescendants = true) { contentDescription = description }
+            .heightIn(min = 48.dp)
+            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+    ) {
+        when {
+            // A failure is a red cross, and the same line says `N 失败` in words: shape and
+            // text both carry the state, so colour is never the only signal.
+            row.failed > 0 -> FailureGlyph()
+            row.running > 0 -> PulsingDot(scheme.primary)
+            row.allDone -> SuccessGlyph()
+            else -> StatusDot(scheme.onSurfaceVariant, size = 6.dp)
+        }
+        if (row.thinkingCount > 0) {
+            ThinkingSpark(scheme.onSurfaceVariant)
             Text(
-                "${row.items.size} 步",
-                style = PiType.caption.copy(fontWeight = FontWeight.Medium),
+                thinkingLabel(row.thinkingCount),
+                style = PiType.caption,
                 color = scheme.onSurfaceVariant,
                 maxLines = 1,
-            )
-            // The focus step's tool kind, next to its digest; the leading status glyph and the
-            // row's merged description are untouched, and an unknown tool draws nothing here.
-            toolKind(row.focus.toolName)?.let { kind ->
-                ToolKindIcon(kind = kind, size = 14.dp)
-            }
-            Text(
-                row.digest,
-                style = PiType.monoMicro,
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            val status = when {
-                row.failed > 0 -> "${row.failed} 失败"
-                row.running > 0 -> "${row.running} 运行中"
-                else -> null
-            }
-            if (status != null) Text(
-                status,
-                style = PiType.micro,
-                color = if (row.failed > 0) scheme.error else scheme.primary,
-                maxLines = 1,
-            )
-            Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-                tint = scheme.onSurfaceVariant,
             )
         }
-        HorizontalDivider(thickness = Hairline, color = scheme.outline.copy(alpha = Tints.Hairline))
+        Text(
+            "${row.items.size} 步",
+            style = PiType.caption.copy(fontWeight = FontWeight.Medium),
+            color = scheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        toolKind(row.focus.toolName)?.let { kind ->
+            ToolKindIcon(kind = kind, size = 14.dp)
+        }
+        Text(
+            row.digest,
+            style = PiType.monoMicro,
+            color = scheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        val status = when {
+            row.failed > 0 -> "${row.failed} 失败"
+            row.running > 0 -> "${row.running} 运行中"
+            else -> null
+        }
+        if (status != null) Text(
+            status,
+            style = PiType.micro,
+            color = if (row.failed > 0) scheme.error else scheme.primary,
+            maxLines = 1,
+        )
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = scheme.onSurfaceVariant,
+        )
     }
 }
 

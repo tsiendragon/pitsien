@@ -169,12 +169,12 @@ internal const val MarkdownCodeBodyTag = "markdown-code-body"
 private val CodePreviewHeight = 264.dp
 
 /**
- * 正文块间距：标题上方留白、下方收紧；段落 12 dp，列表项 4 dp，代码与表格前后 12 dp。
- * 间距只由相邻块决定，流式解析追加块时不会改变已有块的布局。
+ * Block spacing follows one steady rhythm: 12 dp between major blocks and 8 dp after headings
+ * or around list-like blocks. The gap depends only on neighbours, so streaming append is stable.
  */
 internal fun blockGap(previous: MdBlock, next: MdBlock): Dp = when {
-    next is MdBlock.Heading -> Spacing.lg
-    previous is MdBlock.Heading -> Spacing.xs
+    next is MdBlock.Heading -> Spacing.md
+    previous is MdBlock.Heading -> Spacing.sm
     next is MdBlock.Code || next is MdBlock.Table ||
         previous is MdBlock.Code || previous is MdBlock.Table -> Spacing.md
     previous is MdBlock.Paragraph && next is MdBlock.Paragraph -> Spacing.md
