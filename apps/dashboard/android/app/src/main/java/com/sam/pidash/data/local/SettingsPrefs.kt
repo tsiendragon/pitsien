@@ -1,6 +1,8 @@
 package com.sam.pidash.data.local
 
 import android.content.Context
+import com.sam.pidash.ui.live.VoiceFabPosition
+import com.sam.pidash.ui.live.clampVoiceFabPosition
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,6 +50,9 @@ class SettingsPrefs(context: Context) {
 
     private val _voiceHand = MutableStateFlow(VoiceHand.fromStorage(prefs.getString(KEY_VOICE_HAND, null)))
     val voiceHand: StateFlow<VoiceHand> = _voiceHand.asStateFlow()
+
+    private val _voiceFabPosition = MutableStateFlow(readVoiceFabPosition())
+    val voiceFabPosition: StateFlow<VoiceFabPosition?> = _voiceFabPosition.asStateFlow()
 
     private val _defaultDeliver = MutableStateFlow(prefs.getString(KEY_DELIVER, null).orEmpty())
     val defaultDeliver: StateFlow<String> = _defaultDeliver.asStateFlow()
@@ -118,6 +123,30 @@ class SettingsPrefs(context: Context) {
         if (_voiceHand.value == value) return
         prefs.edit().putString(KEY_VOICE_HAND, value.storageValue).apply()
         _voiceHand.value = value
+    }
+
+    fun setVoiceFabPosition(value: VoiceFabPosition?) {
+        val clamped = value?.let { clampVoiceFabPosition(it.x, it.y) }
+        if (value != null && _voiceFabPosition.value == clamped) return
+        prefs.edit().apply {
+            if (clamped == null) remove(KEY_VOICE_FAB_POSITION)
+            else putString(KEY_VOICE_FAB_POSITION, "${clamped.x},${clamped.y}")
+        }.apply()
+        _voiceFabPosition.value = clamped
+    }
+
+    private fun readVoiceFabPosition(): VoiceFabPosition? {
+        val stored = try {
+            prefs.getString(KEY_VOICE_FAB_POSITION, null)
+        } catch (_: ClassCastException) {
+            return null
+        } ?: return null
+        val coordinates = stored.split(',')
+        if (coordinates.size != 2) return null
+        val x = coordinates[0].toFloatOrNull() ?: return null
+        val y = coordinates[1].toFloatOrNull() ?: return null
+        if (!x.isFinite() || !y.isFinite()) return null
+        return clampVoiceFabPosition(x, y)
     }
 
     fun setDefaultDeliver(value: String) {
@@ -205,6 +234,7 @@ class SettingsPrefs(context: Context) {
         const val KEY_CODE_SCALE = "code_scale"
         const val KEY_COLLAPSE_KEYBOARD = "collapse_keyboard"
         const val KEY_VOICE_HAND = "voice_hand"
+        const val KEY_VOICE_FAB_POSITION = "voice_fab_pos"
         const val KEY_DELIVER = "default_deliver"
         const val KEY_MODEL = "default_model"
         const val KEY_THINKING = "default_thinking"

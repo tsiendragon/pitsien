@@ -43,6 +43,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
@@ -56,6 +57,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+internal val VoiceFabAlphaSemantics = SemanticsPropertyKey<Float>("VoiceFabAlpha")
+
 /** A 56 dp voice FAB with a 72 dp hit area and no recording-controller dependency. */
 @Composable
 internal fun VoiceHoldFab(
@@ -68,14 +71,24 @@ internal fun VoiceHoldFab(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     testTag: String = "voice-hold-fab",
+    onDrag: (Offset) -> Unit = {},
+    onDragEnd: () -> Unit = {},
 ) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val dragThresholdPx = with(density) { 12.dp.toPx() }
+    val voiceFabAlpha = when {
+        !enabled -> VOICE_FAB_DISABLED_ALPHA
+        phase == VoiceInputPhase.Idle -> VOICE_FAB_IDLE_ALPHA
+        else -> VOICE_FAB_ACTIVE_ALPHA
+    }
     val currentPhase by rememberUpdatedState(phase)
     val currentOnStart by rememberUpdatedState(onStart)
     val currentOnStop by rememberUpdatedState(onStop)
     val currentOnCancel by rememberUpdatedState(onCancel)
     val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
     var locked by remember { mutableStateOf(false) }
 
     LaunchedEffect(phase) {
@@ -105,6 +118,7 @@ internal fun VoiceHoldFab(
             .size(VoiceFabSize + SpacingTouchPadding * 2)
             .testTag(testTag)
             .semantics {
+                this[VoiceFabAlphaSemantics] = voiceFabAlpha
                 contentDescription = voiceHoldDescription(currentPhase, side)
                 // Unavailable ASR keeps a disabled appearance, but its click explains the reason.
                 if (!enabled) disabled()
@@ -120,7 +134,12 @@ internal fun VoiceHoldFab(
                     awaitPointerEventScope {
                     while (true) {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        if (!enabled || currentPhase == VoiceInputPhase.Transcribing) {
+                        if (currentPhase == VoiceInputPhase.Transcribing) {
+                            currentOnClick()
+                            continue
+                        }
+                        val disabledIdle = !enabled && currentPhase == VoiceInputPhase.Idle
+                        if (!enabled && !disabledIdle) {
                             currentOnClick()
                             continue
                         }
@@ -134,8 +153,9 @@ internal fun VoiceHoldFab(
                         val origin = down.position
                         var offset = Offset.Zero
                         var started = false
+                        var dragging = false
                         var released = false
-                        val holdTimer = if (lockedTap) null else launch {
+                        val holdTimer = if (lockedTap || disabledIdle) null else launch {
                             delay(TAP_TIMEOUT_MS)
                             val action = resolveVoiceHoldAction(
                                 pressDurationMs = TAP_TIMEOUT_MS,
@@ -144,7 +164,7 @@ internal fun VoiceHoldFab(
                                 isLocked = false,
                                 dpPerPx = 1f / density.density,
                             )
-                            if (!released && !started && action != VoiceHoldAction.Ignore &&
+                            if (!released && !started && !dragging && action != VoiceHoldAction.Ignore &&
                                 action != VoiceHoldAction.Cancelled
                             ) {
                                 started = true
@@ -159,12 +179,29 @@ internal fun VoiceHoldFab(
                             change = awaitPointerEvent().changes.first { it.id == down.id }
                             if (change.pressed) {
                                 offset = change.position - origin
-                                if (change.positionChange() != Offset.Zero) change.consume()
+                                var beganDragging = false
+                                if (!dragging && !started && !lockedTap && currentPhase == VoiceInputPhase.Idle &&
+                                    change.uptimeMillis - down.uptimeMillis < TAP_TIMEOUT_MS &&
+                                    offset.getDistance() >= dragThresholdPx
+                                ) {
+                                    dragging = true
+                                    beganDragging = true
+                                    holdTimer?.cancel()
+                                    currentOnDrag(offset)
+                                }
+                                if (change.positionChange() != Offset.Zero) {
+                                    if (dragging && !beganDragging) currentOnDrag(change.positionChange())
+                                    change.consume()
+                                }
                             }
                         }
                         released = true
                         holdTimer?.cancel()
                         offset = change.position - origin
+                        if (dragging) {
+                            currentOnDragEnd()
+                            continue
+                        }
                         if (!change.changedToUp()) continue
 
                         if (started || lockedTap) {
@@ -192,6 +229,8 @@ internal fun VoiceHoldFab(
                                 }
                                 VoiceHoldAction.Ignore, VoiceHoldAction.StartListening -> Unit
                             }
+                        } else if (disabledIdle) {
+                            currentOnClick()
                         } else {
                             when (resolveVoiceHoldAction(
                                 pressDurationMs = change.uptimeMillis - down.uptimeMillis,
@@ -216,7 +255,7 @@ internal fun VoiceHoldFab(
     ) {
         if (phase == VoiceInputPhase.Listening) VoicePulseRing()
         Surface(
-            modifier = Modifier.size(VoiceFabSize).alpha(if (enabled) 1f else 0.38f),
+            modifier = Modifier.size(VoiceFabSize).alpha(voiceFabAlpha),
             shape = CircleShape,
             color = if (phase == VoiceInputPhase.Listening) {
                 MaterialTheme.colorScheme.errorContainer
@@ -243,6 +282,10 @@ internal fun VoiceHoldFab(
         }
     }
 }
+
+const val VOICE_FAB_IDLE_ALPHA = 0.62f
+const val VOICE_FAB_ACTIVE_ALPHA = 0.92f
+const val VOICE_FAB_DISABLED_ALPHA = 0.35f
 
 private val VoiceFabSize = 56.dp
 private val SpacingTouchPadding = 8.dp

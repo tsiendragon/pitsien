@@ -96,6 +96,7 @@ fun BackendsScreen(repo: PiDashRepository, onBack: () -> Unit) {
     val codeScale by settingsPrefs.codeScale.collectAsState()
     val collapseKeyboard by settingsPrefs.collapseKeyboard.collectAsState()
     val voiceHand by settingsPrefs.voiceHand.collectAsState()
+    val voiceFabPosition by settingsPrefs.voiceFabPosition.collectAsState()
     val voicePolish by settingsPrefs.voicePolish.collectAsState()
     val voicePolishContext by settingsPrefs.voicePolishContext.collectAsState()
     val voiceAsrContextEnabled by settingsPrefs.voiceAsrContext.collectAsState()
@@ -268,7 +269,7 @@ fun BackendsScreen(repo: PiDashRepository, onBack: () -> Unit) {
                     ) {
                         Text("单手语音", style = PiType.callout, maxLines = 1)
                         Text(
-                            "开启后语音入口变成输入区上方的悬浮按钮：点击开始/再点结束，按住说话松手结束，上滑免提，左滑取消。关闭时仍是输入框里的麦克风按钮。",
+                            "开启后语音入口变成输入区上方的悬浮按钮：点击开始/再点结束，按住说话松手结束，上滑免提，左滑取消。按钮半透明，可拖动到合适位置。关闭时仍是输入框里的麦克风按钮。",
                             style = PiType.caption,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -277,6 +278,11 @@ fun BackendsScreen(repo: PiDashRepository, onBack: () -> Unit) {
                             selected = voiceHand.storageValue,
                             onSelect = { value -> VoiceHand.fromStorage(value).let(settingsPrefs::setVoiceHand) },
                         )
+                        if (voiceFabPosition != null) {
+                            TextButton(onClick = { settingsPrefs.setVoiceFabPosition(null) }) {
+                                Text("重置位置")
+                            }
+                        }
                     }
                     Text(
                         "识别音频会发送给语音识别服务；可选的技术上下文只用于提高识别准确率。识别后的润色文本和可选上下文会发送给已配置的润色模型服务（DashScope / Anthropic API / OpenAI Codex 订阅）；录音本身仍不写入本机或服务器。",

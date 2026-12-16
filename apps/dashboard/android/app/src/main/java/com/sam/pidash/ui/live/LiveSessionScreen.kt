@@ -37,7 +37,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -113,6 +117,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import java.io.IOException
+import kotlin.math.roundToInt
 
 private data class LiveScrollObservation(
     val scrolling: Boolean,
@@ -214,6 +219,9 @@ fun LiveSessionScreen(
     val voicePolishUseContext by settingsPrefs.voicePolishContext.collectAsState()
     val voiceAsrUseContext by settingsPrefs.voiceAsrContext.collectAsState()
     val voiceHand by settingsPrefs.voiceHand.collectAsState()
+    val voiceFabPosition by settingsPrefs.voiceFabPosition.collectAsState()
+    var voiceFabContainerSize by remember { mutableStateOf(IntSize.Zero) }
+    var voiceFabDragOffset by remember { mutableStateOf(Offset.Zero) }
     val latestSummary by rememberUpdatedState(summary)
     val latestTimeline by rememberUpdatedState(timeline)
     val latestDraft by rememberUpdatedState(draft)
@@ -1430,7 +1438,10 @@ fun LiveSessionScreen(
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(
+            Modifier.fillMaxSize().padding(padding)
+                .onSizeChanged { voiceFabContainerSize = it },
+        ) {
         Column(Modifier.fillMaxSize()) {
             if (cachedSnapshot != null) {
                 Text(
@@ -1551,18 +1562,50 @@ fun LiveSessionScreen(
             }
         }
         if (voiceHand != VoiceHand.OFF) {
+            val basePosition = voiceFabPosition ?: defaultVoiceFabPosition(voiceHand)
+            val fabSizePx = with(LocalDensity.current) { (56.dp + 16.dp).toPx() }
+            val insetPx = with(LocalDensity.current) { 16.dp.toPx() }
+            val baseOffset = voiceFabOffsetPx(
+                basePosition,
+                voiceFabContainerSize.width,
+                voiceFabContainerSize.height,
+                fabSizePx,
+                insetPx,
+            )
+            val maxX = (voiceFabContainerSize.width - fabSizePx - insetPx).coerceAtLeast(insetPx)
+            val maxY = (voiceFabContainerSize.height - fabSizePx - insetPx).coerceAtLeast(insetPx)
             VoiceHoldFab(
-            phase = voiceState.phase,
-            side = voiceHand,
-            onStart = { startVoice() },
-            onStop = { voice.stop() },
-            onCancel = { voice.cancel() },
-            onClick = ::onVoiceAction,
-            enabled = asrAvailable,
-            modifier = Modifier
-                .align(if (voiceHand == VoiceHand.LEFT) Alignment.BottomStart else Alignment.BottomEnd)
-                .padding(16.dp),
-        )
+                phase = voiceState.phase,
+                side = voiceHand,
+                onStart = { startVoice() },
+                onStop = { voice.stop() },
+                onCancel = { voice.cancel() },
+                onClick = ::onVoiceAction,
+                enabled = asrAvailable,
+                onDrag = { delta ->
+                    val x = (baseOffset.first + voiceFabDragOffset.x + delta.x).coerceIn(insetPx, maxX)
+                    val y = (baseOffset.second + voiceFabDragOffset.y + delta.y).coerceIn(insetPx, maxY)
+                    voiceFabDragOffset = Offset(x - baseOffset.first, y - baseOffset.second)
+                },
+                onDragEnd = {
+                    val availableWidth = (voiceFabContainerSize.width - fabSizePx - 2 * insetPx).coerceAtLeast(0f)
+                    val availableHeight = (voiceFabContainerSize.height - fabSizePx - 2 * insetPx).coerceAtLeast(0f)
+                    val x = if (availableWidth > 0f) {
+                        (baseOffset.first + voiceFabDragOffset.x - insetPx) / availableWidth
+                    } else basePosition.x
+                    val y = if (availableHeight > 0f) {
+                        (baseOffset.second + voiceFabDragOffset.y - insetPx) / availableHeight
+                    } else basePosition.y
+                    settingsPrefs.setVoiceFabPosition(clampVoiceFabPosition(x, y))
+                    voiceFabDragOffset = Offset.Zero
+                },
+                modifier = Modifier.offset {
+                    IntOffset(
+                        (baseOffset.first + voiceFabDragOffset.x).roundToInt(),
+                        (baseOffset.second + voiceFabDragOffset.y).roundToInt(),
+                    )
+                },
+            )
         }
         }
         }

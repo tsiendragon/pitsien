@@ -24,6 +24,10 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.sam.pidash.data.local.VoiceHand
 import com.sam.pidash.domain.model.VoiceInputPhase
+import com.sam.pidash.ui.live.VoiceFabAlphaSemantics
+import com.sam.pidash.ui.live.VOICE_FAB_ACTIVE_ALPHA
+import com.sam.pidash.ui.live.VOICE_FAB_DISABLED_ALPHA
+import com.sam.pidash.ui.live.VOICE_FAB_IDLE_ALPHA
 import com.sam.pidash.ui.live.VoiceHoldFab
 import com.sam.pidash.ui.theme.PiDashTheme
 import org.junit.Assert.assertEquals
@@ -46,6 +50,8 @@ class VoiceHoldFabTest {
     private var stops = 0
     private var cancels = 0
     private var clicks = 0
+    private var dragEnds = 0
+    private var dragged = Offset.Zero
     private var phase by mutableStateOf(VoiceInputPhase.Idle)
     private var density = 1f
 
@@ -53,7 +59,10 @@ class VoiceHoldFabTest {
         initialPhase: VoiceInputPhase = VoiceInputPhase.Idle,
         side: VoiceHand = VoiceHand.OFF,
         enabled: Boolean = true,
+        dragEnabled: Boolean = false,
     ) {
+        dragged = Offset.Zero
+        dragEnds = 0
         phase = initialPhase
         compose.setContent {
             density = LocalDensity.current.density
@@ -75,6 +84,8 @@ class VoiceHoldFabTest {
                                 }
                             },
                             enabled = enabled,
+                            onDrag = { delta -> if (dragEnabled) dragged += delta },
+                            onDragEnd = { if (dragEnabled) dragEnds++ },
                         )
                     }
                 }
@@ -111,6 +122,62 @@ class VoiceHoldFabTest {
             assertEquals(1, stops)
             assertEquals(VoiceInputPhase.Transcribing, phase)
         }
+    }
+
+    @Test fun idleDragBeyondThresholdOnlyReportsMovementAndDragEnd() {
+        fixture(dragEnabled = true)
+        compose.onNodeWithTag("voice-hold-fab").performTouchInput {
+            down(center)
+            moveBy(Offset(30f, 0f), delayMillis = 20)
+            moveBy(Offset(20f, 10f), delayMillis = 20)
+            up()
+        }
+        compose.runOnIdle {
+            assertEquals(0, starts)
+            assertEquals(0, stops)
+            assertEquals(0, clicks)
+            assertEquals(1, dragEnds)
+            assertEquals(Offset(50f, 10f), dragged)
+        }
+    }
+
+    @Test fun idleTapBelowDragThresholdRetainsTapBehavior() {
+        fixture(dragEnabled = true)
+        compose.onNodeWithTag("voice-hold-fab").performTouchInput {
+            down(center)
+            moveBy(Offset(4f, 0f))
+            up()
+        }
+        compose.runOnIdle {
+            assertEquals(1, starts)
+            assertEquals(0, dragEnds)
+            assertEquals(Offset.Zero, dragged)
+        }
+    }
+
+    @Test fun idleAndActivePhasesExposeTheirSurfaceAlpha() {
+        fixture(initialPhase = VoiceInputPhase.Idle)
+        assertEquals(
+            VOICE_FAB_IDLE_ALPHA,
+            compose.onNodeWithTag("voice-hold-fab").fetchSemanticsNode().config[VoiceFabAlphaSemantics],
+            0f,
+        )
+        phase = VoiceInputPhase.Listening
+        compose.waitForIdle()
+        assertEquals(
+            VOICE_FAB_ACTIVE_ALPHA,
+            compose.onNodeWithTag("voice-hold-fab").fetchSemanticsNode().config[VoiceFabAlphaSemantics],
+            0f,
+        )
+    }
+
+    @Test fun disabledPhaseExposesItsSurfaceAlpha() {
+        fixture(enabled = false)
+        assertEquals(
+            VOICE_FAB_DISABLED_ALPHA,
+            compose.onNodeWithTag("voice-hold-fab").fetchSemanticsNode().config[VoiceFabAlphaSemantics],
+            0f,
+        )
     }
 
     @Test fun holdingPast150MsStartsBeforeRelease() {

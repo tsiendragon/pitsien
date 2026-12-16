@@ -3,6 +3,7 @@ package com.sam.pidash.data.local
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.sam.pidash.ui.live.VoiceFabPosition
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,6 +28,7 @@ class SettingsPrefsTest {
         assertEquals("", prefs.defaultDeliver.value)
         assertEquals("", prefs.defaultModel.value)
         assertEquals("", prefs.defaultThinking.value)
+        assertEquals(null, prefs.voiceFabPosition.value)
         assertTrue(prefs.cacheEnabled.value)
         assertTrue(prefs.voicePolish.value)
         assertTrue(prefs.voicePolishContext.value)
@@ -147,6 +149,27 @@ class SettingsPrefsTest {
         assertEquals(1024, limits.maxEntries)
         assertEquals(256L * 1024 * 1024, limits.maxTotalBytes)
         assertEquals(16 * 1024 * 1024, limits.maxEntryBytes)
+    }
+
+    @Test fun voiceFabPositionPersistsClampedValuesAndClearsToDefault() {
+        val prefs = SettingsPrefs(context)
+        prefs.setVoiceFabPosition(VoiceFabPosition(1.5f, -0.25f))
+        assertEquals(VoiceFabPosition(1f, 0f), prefs.voiceFabPosition.value)
+        assertEquals(VoiceFabPosition(1f, 0f), SettingsPrefs(context).voiceFabPosition.value)
+
+        prefs.setVoiceFabPosition(null)
+        assertEquals(null, prefs.voiceFabPosition.value)
+        assertEquals(null, SettingsPrefs(context).voiceFabPosition.value)
+    }
+
+    @Test fun corruptVoiceFabPositionFallsBackToNull() {
+        context.getSharedPreferences("pidash.settings", Context.MODE_PRIVATE).edit()
+            .putString("voice_fab_pos", "not-a-coordinate").commit()
+        assertEquals(null, SettingsPrefs(context).voiceFabPosition.value)
+
+        context.getSharedPreferences("pidash.settings", Context.MODE_PRIVATE).edit()
+            .putString("voice_fab_pos", "NaN,0.5").commit()
+        assertEquals(null, SettingsPrefs(context).voiceFabPosition.value)
     }
 
     @Test fun unknownStoredValuesFallBackToDefaults() {
