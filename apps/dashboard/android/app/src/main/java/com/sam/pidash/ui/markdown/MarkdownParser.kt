@@ -11,9 +11,11 @@ package com.sam.pidash.ui.markdown
 sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
     data class Paragraph(val text: String) : MdBlock
+    data class Image(val alt: String, val url: String) : MdBlock
     data class Code(val language: String?, val code: String) : MdBlock
     data class Bullets(val ordered: Boolean, val start: Int, val items: List<Item>) : MdBlock {
-        data class Item(val depth: Int, val text: String)
+        /** `checked == null` is an ordinary bullet; true/false is a completed/open task. */
+        data class Item(val depth: Int, val text: String, val checked: Boolean? = null)
     }
     data class Quote(val blocks: List<MdBlock>) : MdBlock
     data class Table(val header: List<String>, val rows: List<List<String>>, val align: List<String>) : MdBlock
@@ -48,6 +50,7 @@ sealed interface MdInline {
     data class Em(val children: List<MdInline>) : MdInline
     data class Strike(val children: List<MdInline>) : MdInline
     data class Link(val children: List<MdInline>, val href: String) : MdInline
+    data class Image(val alt: String, val url: String) : MdInline
 
     /**
      * A formula inside a paragraph. [display] is true only for `$$...$$` and `\[...\]` met in
@@ -61,6 +64,8 @@ object MarkdownParser {
     private val RULE = Regex("^ {0,3}(?:-{3,}|\\*{3,}|_{3,})$")
     private val LIST_ITEM = Regex("^(\\s*)([-*+]|(\\d{1,9})[.)])\\s+(.*)$")
     private val TABLE_DIVIDER = Regex("^\\s*\\|?\\s*:?-{1,}:?\\s*(\\|\\s*:?-{1,}:?\\s*)*\\|?\\s*$")
+    private val STANDALONE_IMAGE = Regex("^!\\[([^]]*)]\\(([^)]+)\\)$")
+    private val TASK_MARKER = Regex("^\\[([ xX])]\\s+(.*)$")
 
     /**
      * Characters a Markdown backslash really escapes.
@@ -176,6 +181,14 @@ object MarkdownParser {
                     i++
                     MdBlock.Rule
                 }
+                // `![图](/tmp/a.png)` on its own line is a block, while the same token next
+                // to prose stays inline. Otherwise a one-image paragraph would never reach
+                // the full-width image renderer, and prose beside an image would disappear.
+                STANDALONE_IMAGE.matches(trimmed) -> {
+                    val match = STANDALONE_IMAGE.matchEntire(trimmed)!!
+                    i++
+                    MdBlock.Image(match.groupValues[1], match.groupValues[2].trim())
+                }
                 // Display math owns whole lines: `\[ … \]` and `$$ … $$` may span several of
                 // them, so it is claimed before the paragraph branch below would fold them
                 // into running text.
@@ -222,7 +235,16 @@ object MarkdownParser {
                     while (i < lines.size) {
                         val match = LIST_ITEM.matchEntire(lines[i]) ?: break
                         val depth = match.groupValues[1].replace("\t", "  ").length / 2
-                        items += MdBlock.Bullets.Item(depth, match.groupValues[4].trim())
+                        val body = match.groupValues[4].trim()
+                        val task = TASK_MARKER.matchEntire(body)
+                        // Only `[ ]`/`[x]` at the start is a task. `[x]` elsewhere is plain
+                        // prose, and `[?]` must not silently turn a bullet into a checkbox.
+                        val item = if (task == null) {
+                            MdBlock.Bullets.Item(depth, body)
+                        } else {
+                            MdBlock.Bullets.Item(depth, task.groupValues[2], task.groupValues[1] != " ")
+                        }
+                        items += item
                         i++
                         // continuation lines belong to the previous item
                         while (i < lines.size && lines[i].isNotBlank() && !LIST_ITEM.matches(lines[i]) &&
@@ -253,7 +275,7 @@ object MarkdownParser {
         val trimmed = line.trim()
         if (trimmed.startsWith("```") || trimmed.startsWith(">")) return true
         if (HEADING.matches(trimmed) || RULE.matches(trimmed)) return true
-        if (LIST_ITEM.matches(line)) return true
+        if (LIST_ITEM.matches(line) || STANDALONE_IMAGE.matches(trimmed)) return true
         // A display formula may not be swallowed by the paragraph above it either.
         if (mathBlockAt(lines, index) != null) return true
         return isTableStart(lines, index)
@@ -444,6 +466,18 @@ object MarkdownParser {
             if (ch == '*' || ch == '_') {
                 val close = text.indexOf(ch, i + 1)
                 if (close > i + 1) { flush(); out += MdInline.Em(inline(text.substring(i + 1, close))); i = close + 1; continue }
+            }
+            if (text.startsWith("![", i)) {
+                val mid = text.indexOf("](", i + 2)
+                val end = if (mid >= i + 2) text.indexOf(')', mid + 2) else -1
+                if (mid >= i + 2 && end > mid) {
+                    flush()
+                    // Alt is deliberately not inline-parsed: `![*图*](a.png)` describes an
+                    // image, it is not an emphasis span hiding inside another inline node.
+                    out += MdInline.Image(text.substring(i + 2, mid), text.substring(mid + 2, end).trim())
+                    i = end + 1
+                    continue
+                }
             }
             if (ch == '[') {
                 val mid = text.indexOf("](", i + 1)

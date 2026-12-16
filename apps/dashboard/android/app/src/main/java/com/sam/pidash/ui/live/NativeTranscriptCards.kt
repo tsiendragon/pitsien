@@ -71,6 +71,13 @@ import com.sam.pidash.ui.common.Collapsible
 import com.sam.pidash.ui.common.MetaAction
 import com.sam.pidash.ui.common.StatusDot
 import com.sam.pidash.ui.common.PulsingDot
+import com.sam.pidash.ui.common.FileKindChip
+import com.sam.pidash.ui.common.ToolKindIcon
+import com.sam.pidash.ui.common.fileChipLabel
+import com.sam.pidash.ui.common.fileKind
+import com.sam.pidash.ui.common.fileKindColor
+import com.sam.pidash.ui.common.toolKind
+import com.sam.pidash.ui.common.toolPathArgument
 import com.sam.pidash.ui.markdown.MarkdownBody
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.codeTextStyle
@@ -153,11 +160,19 @@ internal fun NativeStepCard(
     val name = if (isRunCode(item)) "Run Code" else item.toolName ?: "工具"
     val detail = toolArgumentPreview(item)
     val output = toolOutput(item)
+    val diff = remember(item.toolName, output) {
+        if (isDiffToolName(item.toolName)) parseUnifiedDiff(output).takeIf { diffStats(it).hasChanges }
+        else null
+    }
     val arguments = item.toolArgs?.takeIf { showArguments && it.isNotBlank() }?.let {
         if (it.length > 65_536) it.take(65_536) + "\n（展示已截断；可复制原文，或在 WebUI 查看）" else it
     }
     val thinkingCount = precedingThinking.sumOf { it.thinkingCount } + item.thinkingCount
     val hasCopyableArgs = !item.toolArgs.isNullOrBlank()
+    val kind = toolKind(item.toolName)
+    val pathArgument = toolPathArgument(item.toolArgs)
+    val pathKind = fileKind(pathArgument)
+    val pathLabel = fileChipLabel(pathArgument)
     val expandable = detailMode || output.isNotEmpty() || hasCopyableArgs || (showArguments && item.images.isNotEmpty())
     val active = item.isError || item.status == "error" || item.status == "running"
     Column(Modifier.fillMaxWidth().animateContentSize()) {
@@ -175,6 +190,13 @@ internal fun NativeStepCard(
                 else PulsingDot(scheme.primary, size = 5.dp)
                 Spacer(Modifier.size(6.dp))
             }
+            if (kind != null) {
+                ToolKindIcon(
+                    kind = kind,
+                    tint = if (item.isError || item.status == "error") scheme.error else scheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.size(Spacing.xs))
+            }
             Text(
                 name,
                 style = PiType.monoMicro,
@@ -183,6 +205,17 @@ internal fun NativeStepCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = if (showArguments) Modifier.widthIn(max = 96.dp) else Modifier,
             )
+            if (pathKind != null && pathLabel != null) {
+                Spacer(Modifier.size(Spacing.xs))
+                FileKindChip(pathKind)
+                Spacer(Modifier.size(3.dp))
+                Text(
+                    pathLabel,
+                    style = PiType.micro,
+                    color = fileKindColor(pathKind),
+                    maxLines = 1,
+                )
+            }
             if (detail.isNotEmpty()) {
                 Spacer(Modifier.size(Spacing.sm))
                 Text(
@@ -246,7 +279,8 @@ internal fun NativeStepCard(
                     }
                     if (output.isNotEmpty()) {
                         if (arguments != null) Text("输出", style = PiType.caption, color = scheme.onSurfaceVariant)
-                        MarkdownBody(output, onOpenPath = onOpenPath, onOpenUrl = onOpenUrl, style = codeTextStyle(PiType.mono))
+                        if (diff != null) DiffView(diff)
+                        else MarkdownBody(output, onOpenPath = onOpenPath, onOpenUrl = onOpenUrl, style = codeTextStyle(PiType.mono))
                     }
                     if (showArguments) TimelineImages(item, onLoadImages)
                 }

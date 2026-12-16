@@ -1,0 +1,58 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'nonce-mermaid-bootstrap'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<style>
+  html,body { margin:0; padding:0; overflow:hidden; }
+  svg { display:block; }
+</style>
+<script src="./mermaid.min.js"></script>
+</head>
+<body><div id="out"></div>
+<script nonce="mermaid-bootstrap">
+const out = document.getElementById('out');
+let result;
+
+async function renderDiagram(source, dark, fontPx) {
+  mermaid.initialize({
+    startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true,
+    theme: dark ? 'dark' : 'default', themeVariables: {fontSize: fontPx + 'px'},
+    fontSize: fontPx, htmlLabels: false,
+    secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'maxEdges',
+      'suppressErrorRendering', 'htmlLabels', 'dompurifyConfig', 'themeCSS', 'theme', 'themeVariables']
+  });
+  const {svg} = await mermaid.render('diagram', source, out);
+  // Only insert Mermaid's strict-mode output. Never bind diagram events or links.
+  out.innerHTML = svg;
+  const image = out.querySelector('svg');
+  const {width, height} = image.viewBox.baseVal;
+  if (!(width > 0 && height > 0)) throw Error('empty diagram');
+  return {svg, width, height};
+}
+
+// evaluateJavascript does not await promises. Keep SVG on this side of the boundary;
+// only synchronous, small measurement/status snapshots cross back to Android.
+function startDiagram(source, dark, fontPx, density) {
+  result = {pending:true};
+  out.replaceChildren();
+  document.body.style.background = dark ? '#1f2020' : '#ffffff';
+  renderDiagram(source, dark, fontPx).then(async ({width, height}) => {
+    // Downsample the vector before capture, not the bitmap after allocation.
+    const scale = Math.min(1, 4096 / (density * Math.max(width, height)),
+      Math.sqrt(3000000 / (width * height)) / density);
+    const image = out.querySelector('svg');
+    image.style.maxWidth = 'none';
+    image.style.width = width * scale + 'px';
+    image.style.height = height * scale + 'px';
+    await document.fonts.ready;
+    const box = image.getBoundingClientRect();
+    result = {ok:true, w:box.width, h:box.height};
+  }).catch(() => { result = {ok:false}; });
+  return diagramStatus();
+}
+function diagramStatus() { return JSON.stringify(result); }
+</script>
+</body>
+</html>

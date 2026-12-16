@@ -1,6 +1,9 @@
 package com.sam.pidash.ui.markdown
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
@@ -11,6 +14,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +26,7 @@ import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -33,28 +39,42 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.ScrollAxisRange
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.horizontalScrollAxisRange
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -65,6 +85,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Constraints
@@ -72,6 +93,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import com.sam.pidash.ui.common.CopyTextAction
+import com.sam.pidash.ui.common.ImageViewerDialog
 import com.sam.pidash.ui.common.MetaAction
 import com.sam.pidash.ui.live.LocalServerCommandRunner
 import com.sam.pidash.ui.live.runnableLanguage
@@ -82,6 +104,16 @@ import com.sam.pidash.ui.theme.Radii
 import com.sam.pidash.ui.theme.Spacing
 import com.sam.pidash.ui.theme.Tints
 import com.sam.pidash.ui.theme.codeTextStyle
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.net.URI
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Native Markdown rendering for the transcript.
@@ -159,17 +191,41 @@ private fun Block(block: MdBlock, style: TextStyle, onOpenPath: (String) -> Unit
             )
         }
         is MdBlock.Paragraph -> InlineText(MarkdownParser.inline(block.text), style, onOpenPath, onOpenUrl)
+        is MdBlock.Image -> MarkdownImageBlock(block.alt, block.url, style)
         is MdBlock.MathBlock -> MathBlockContent(block.tex, style)
-        is MdBlock.Code -> CodeBlock(block)
+        is MdBlock.Code -> if (block.language.equals("mermaid", ignoreCase = true)) {
+            MermaidView(block.code, style) { CodeBlock(block) }
+        } else {
+            CodeBlock(block)
+        }
         is MdBlock.Bullets -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             block.items.forEachIndexed { index, item ->
-                Row(Modifier.padding(start = (item.depth * 12).dp)) {
-                    Text(
-                        text = if (block.ordered) "${block.start + index}." else "•",
-                        style = style, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.widthIn(min = 18.dp),
-                    )
-                    InlineText(MarkdownParser.inline(item.text), style, onOpenPath, onOpenUrl)
+                if (item.checked == null) {
+                    Row(Modifier.padding(start = (item.depth * 12).dp)) {
+                        Text(
+                            text = if (block.ordered) "${block.start + index}." else "•",
+                            style = style, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.widthIn(min = 18.dp),
+                        )
+                        InlineText(MarkdownParser.inline(item.text), style, onOpenPath, onOpenUrl)
+                    }
+                } else {
+                    Row(
+                        Modifier.padding(start = (item.depth * 12).dp).semantics(mergeDescendants = true) {
+                            // Transcript tasks are history, not controls: expose their state to
+                            // TalkBack without an onClick that would pretend the source changed.
+                            role = Role.Checkbox
+                            toggleableState = if (item.checked) ToggleableState.On else ToggleableState.Off
+                            stateDescription = if (item.checked) "已完成" else "未完成"
+                        },
+                    ) {
+                        Text(
+                            text = if (item.checked) "☑" else "☐",
+                            style = style, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.widthIn(min = 18.dp),
+                        )
+                        InlineText(MarkdownParser.inline(item.text), style, onOpenPath, onOpenUrl)
+                    }
                 }
             }
         }
@@ -187,6 +243,182 @@ private fun Block(block: MdBlock, style: TextStyle, onOpenPath: (String) -> Unit
         }
         is MdBlock.Table -> TableBlock(block, style, onOpenPath, onOpenUrl)
         MdBlock.Rule -> HorizontalDivider()
+    }
+}
+
+private const val MAX_REMOTE_IMAGE_BYTES = 8L * 1024 * 1024
+private const val MARKDOWN_IMAGE_MAX_PX = 1440
+private val MarkdownImageHttp = OkHttpClient.Builder()
+    .connectTimeout(10, TimeUnit.SECONDS)
+    .readTimeout(15, TimeUnit.SECONDS)
+    .build()
+
+private sealed interface MarkdownImageSource {
+    data class Local(val file: File) : MarkdownImageSource
+    data class Remote(val url: String, val host: String) : MarkdownImageSource
+}
+
+private sealed interface MarkdownImageState {
+    data object Waiting : MarkdownImageState
+    data object Loading : MarkdownImageState
+    data class Ready(val bitmap: ImageBitmap) : MarkdownImageState
+    data class Failed(val message: String) : MarkdownImageState
+}
+
+private fun markdownImageSource(url: String): MarkdownImageSource? = runCatching {
+    when {
+        url.startsWith("/") -> MarkdownImageSource.Local(File(url))
+        url.startsWith("file://") -> MarkdownImageSource.Local(File(URI(url)))
+        url.startsWith("https://") || url.startsWith("http://") -> {
+            val uri = URI(url)
+            // URI accepts strings such as `https:///a.png`; without a host there is no safe
+            // request to make and no useful chip label, so this is an invalid-image fallback.
+            val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+            MarkdownImageSource.Remote(url, host)
+        }
+        else -> null
+    }
+}.getOrNull()
+
+/** Local files load on IO; remote bytes are requested only after the reader taps the chip. */
+@Composable
+private fun rememberMarkdownImage(source: MarkdownImageSource, request: Int): State<MarkdownImageState> =
+    produceState<MarkdownImageState>(
+        initialValue = if (source is MarkdownImageSource.Local) MarkdownImageState.Loading else MarkdownImageState.Waiting,
+        key1 = source,
+        key2 = request,
+    ) {
+        if (source is MarkdownImageSource.Remote && request == 0) return@produceState
+        value = MarkdownImageState.Loading
+        value = withContext(Dispatchers.IO) {
+            try {
+                val bytes = when (source) {
+                    is MarkdownImageSource.Local -> source.file.readBytes()
+                    is MarkdownImageSource.Remote -> downloadMarkdownImage(source.url)
+                }
+                // Decode bounds before pixels just like the attachment renderer: a 6000 px
+                // screenshot must not become a full-size allocation first.
+                decodeMarkdownImage(bytes)?.let { MarkdownImageState.Ready(it) }
+                    ?: MarkdownImageState.Failed("无法解码图片")
+            } catch (cancelled: CancellationException) {
+                // Leaving a LazyColumn item cancels its producer; that is not an offline error
+                // and must not be turned into a failure card or swallowed coroutine cancellation.
+                throw cancelled
+            } catch (_: Exception) {
+                // A transcript may name a deleted file or an offline host. The URL remains
+                // visible in the fallback, so failure never turns into a crash or lost text.
+                MarkdownImageState.Failed("图片加载失败，请检查文件或网络")
+            }
+        }
+    }
+
+private fun downloadMarkdownImage(url: String): ByteArray {
+    val request = Request.Builder().url(url).build()
+    MarkdownImageHttp.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+        val body = response.body ?: throw IOException("empty image")
+        body.contentLength().takeIf { it > MAX_REMOTE_IMAGE_BYTES }?.let { throw IOException("image too large") }
+        // contentLength is optional and may lie, so the stream itself is capped as well. A
+        // malicious chunked response must not grow a transcript bitmap without bound.
+        val output = ByteArrayOutputStream()
+        val input = body.byteStream()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        var total = 0L
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            total += count
+            if (total > MAX_REMOTE_IMAGE_BYTES) throw IOException("image too large")
+            output.write(buffer, 0, count)
+        }
+        return output.toByteArray()
+    }
+}
+
+private fun decodeMarkdownImage(bytes: ByteArray): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val largest = maxOf(bounds.outWidth, bounds.outHeight)
+    var sample = 1
+    while (largest / (sample * 2) >= MARKDOWN_IMAGE_MAX_PX) sample *= 2
+    return BitmapFactory.decodeByteArray(
+        bytes,
+        0,
+        bytes.size,
+        BitmapFactory.Options().apply { inSampleSize = sample },
+    )?.asImageBitmap()
+}
+
+@Composable
+private fun MarkdownImageBlock(alt: String, url: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val source = remember(url) { markdownImageSource(url) }
+    var request by remember(url) { mutableIntStateOf(0) }
+    var open by remember(url) { mutableStateOf(false) }
+    // Keep the producer's composition position stable even for an unsupported URI: adding
+    // one in a later streaming update must not reuse another image's bitmap state.
+    val state by if (source == null) {
+        remember { mutableStateOf<MarkdownImageState>(MarkdownImageState.Failed("不支持的图片地址")) }
+    } else {
+        rememberMarkdownImage(source, request)
+    }
+    if (source == null) {
+        ImageFailure(alt, url, "不支持的图片地址", style, modifier)
+        return
+    }
+    val label = alt.ifBlank { "图片" }
+    when (val current = state) {
+        is MarkdownImageState.Ready -> {
+            Image(
+                bitmap = current.bitmap,
+                contentDescription = alt.takeIf { it.isNotBlank() },
+                contentScale = ContentScale.Fit,
+                modifier = modifier.fillMaxWidth()
+                    .aspectRatio(current.bitmap.width.toFloat() / current.bitmap.height)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { open = true },
+            )
+            if (open) ImageViewerDialog(current.bitmap) { open = false }
+        }
+        is MarkdownImageState.Failed -> ImageFailure(label, url, current.message, style, modifier)
+        MarkdownImageState.Loading -> ImageStatus(label, "正在加载图片", style, modifier)
+        MarkdownImageState.Waiting -> {
+            val remote = source as? MarkdownImageSource.Remote
+                ?: error("only remote images wait for a tap")
+            Column(
+                modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = Tints.Block))
+                    .clickable { request++ }
+                    .padding(Spacing.sm),
+            ) {
+                Text("$label · ${remote.host}", style = style, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text("点按加载远程图片", style = PiType.caption, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageStatus(label: String, status: String, style: TextStyle, modifier: Modifier) {
+    Box(
+        modifier.fillMaxWidth().height(96.dp)
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = Tints.Block), RoundedCornerShape(10.dp))
+            .padding(Spacing.sm),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text("$label · $status", style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun ImageFailure(alt: String, url: String, message: String, style: TextStyle, modifier: Modifier) {
+    Column(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = Tints.Block))
+            .padding(Spacing.sm),
+    ) {
+        Text("$alt · $message", style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(url, style = PiType.caption, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -624,17 +856,29 @@ private fun InlineText(
         taps.clear()
         buildInline(inlines, taps, linkColor, pathColor, codeBackground)
     }
-    val mathInline = buildMap {
+    val inlineContent = buildMap {
+        // Formulas and images share the placeholder walk, so a paragraph such as
+        // "x$ + ![图](a.png)" cannot give both children the same annotation id.
         inlines.flatMapMath().forEachIndexed { index, math ->
             put(MATH_PLACEHOLDER + index, InlineMathContent(math.tex, style, density))
+        }
+        inlines.flatMapImages().forEachIndexed { index, image ->
+            put(IMAGE_PLACEHOLDER + index, InlineTextContent(
+                Placeholder(style.fontSize * 8, style.fontSize * 5, PlaceholderVerticalAlign.AboveBaseline),
+            ) {
+                MarkdownImageBlock(image.alt, image.url, style, Modifier.fillMaxSize())
+            })
         }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(
         text = annotated,
-        style = withoutFixedLineHeightForInlineMath(style, hasInlineMath = mathInline.isNotEmpty()),
+        style = withoutFixedLineHeightForInlineMath(
+            style,
+            hasInlineMath = inlineContent.keys.any { it.startsWith(MATH_PLACEHOLDER) },
+        ),
         softWrap = softWrap,
-        inlineContent = mathInline,
+        inlineContent = inlineContent,
         onTextLayout = { layout = it },
         modifier = if (taps.isEmpty()) modifier else modifier.pointerInput(annotated) {
             detectTapGestures { offset ->
@@ -649,6 +893,9 @@ private fun InlineText(
 
 /** The placeholder id a formula uses inside the paragraph string. */
 private const val MATH_PLACEHOLDER = "math"
+
+/** The placeholder id an inline image uses inside the paragraph string. */
+private const val IMAGE_PLACEHOLDER = "image"
 
 /** Every formula in this inline tree, in the order [buildInline] emits its placeholders. */
 private fun List<MdInline>.flatMapMath(): List<MdInline.Math> = buildList {
@@ -665,6 +912,23 @@ private fun List<MdInline>.flatMapMath(): List<MdInline.Math> = buildList {
         }
     }
     walk(this@flatMapMath)
+}
+
+/** Inline images follow the same child order as [buildInline], including nested emphasis. */
+private fun List<MdInline>.flatMapImages(): List<MdInline.Image> = buildList {
+    fun walk(list: List<MdInline>) {
+        list.forEach { node ->
+            when (node) {
+                is MdInline.Image -> add(node)
+                is MdInline.Strong -> walk(node.children)
+                is MdInline.Em -> walk(node.children)
+                is MdInline.Strike -> walk(node.children)
+                is MdInline.Link -> walk(node.children)
+                else -> Unit
+            }
+        }
+    }
+    walk(this@flatMapImages)
 }
 
 /**
@@ -687,6 +951,7 @@ private fun buildInline(
     // The placeholder index must follow the order the formulas are collected in, so both walks
     // are the same recursion (see `flatMapMath`).
     var mathIndex = 0
+    var imageIndex = 0
     fun emit(list: List<MdInline>, style: SpanStyle?) {
         list.forEach { node ->
             when (node) {
@@ -702,6 +967,10 @@ private fun buildInline(
                     // then carry.
                     appendInlineContent(MATH_PLACEHOLDER + mathIndex, node.tex)
                     mathIndex++
+                }
+                is MdInline.Image -> {
+                    appendInlineContent(IMAGE_PLACEHOLDER + imageIndex, node.alt.ifBlank { "图片" })
+                    imageIndex++
                 }
                 is MdInline.Code -> {
                     pushStyle(SpanStyle(

@@ -137,6 +137,7 @@ internal data class TranscriptPreview(
 internal fun transcriptPreviewOmission(omitted: MdBlock?): String? = when (omitted) {
     is MdBlock.Table -> "表格较长，展开全文查看"
     is MdBlock.Code -> "代码较长，展开全文查看"
+    is MdBlock.Image -> "图片未显示，展开全文查看"
     else -> null
 }
 
@@ -163,7 +164,7 @@ internal fun transcriptPreview(text: String, expanded: Boolean): TranscriptPrevi
     // inside itself, which prose survives. A table or a fence gets no such cut.
     if (kept.isEmpty()) {
         spans.firstOrNull()?.let { first ->
-            if (first.block !is MdBlock.Table && first.block !is MdBlock.Code) {
+            if (first.block !is MdBlock.Table && first.block !is MdBlock.Code && first.block !is MdBlock.Image) {
                 kept += first
                 // It was dropped a moment ago; it is kept now, so it is no longer withheld.
                 dropped.remove(first)
@@ -199,7 +200,11 @@ internal fun transcriptPreview(text: String, expanded: Boolean): TranscriptPrevi
     // Only a table or a fence is ever withheld whole instead of cut; prose can be cut anywhere,
     // except through a formula, where the shared prefix retreats to its opener.
     val overChars = visible.length > PREVIEW_CHARS
-    val proseKept = kept.lastOrNull()?.block.let { it !is MdBlock.Table && it !is MdBlock.Code }
+    // Images share the atomic rule with tables/fences: cutting `![alt](url)` at 1200
+    // characters would turn one picture into half a URL and lose the whole image.
+    val proseKept = kept.lastOrNull()?.block.let {
+        it !is MdBlock.Table && it !is MdBlock.Code && it !is MdBlock.Image
+    }
     if (overChars && proseKept) {
         visible = markdownPreviewPrefix(visible, PREVIEW_CHARS).also {
             backedOutOfMath = backedOutOfMath || it.length < PREVIEW_CHARS
@@ -213,6 +218,8 @@ internal fun transcriptPreview(text: String, expanded: Boolean): TranscriptPrevi
         visible = visible,
         long = true,
         lineCount = lines.size,
-        omitted = dropped.firstOrNull { it.block is MdBlock.Table || it.block is MdBlock.Code }?.block,
+        omitted = dropped.firstOrNull {
+            it.block is MdBlock.Table || it.block is MdBlock.Code || it.block is MdBlock.Image
+        }?.block,
     )
 }

@@ -22,7 +22,9 @@ import androidx.compose.ui.unit.Density
 import com.sam.pidash.domain.model.SessionKey
 import com.sam.pidash.ui.markdown.CachingMathRenderer
 import com.sam.pidash.ui.markdown.LocalMathRenderer
+import com.sam.pidash.ui.markdown.LocalMermaidRenderer
 import com.sam.pidash.ui.markdown.WebViewMathRenderer
+import com.sam.pidash.ui.markdown.WebViewMermaidRenderer
 import com.sam.pidash.ui.nav.AppNav
 import com.sam.pidash.ui.theme.PiDashTheme
 
@@ -30,8 +32,10 @@ import com.sam.pidash.ui.theme.PiDashTheme
 class MainActivity : ComponentActivity() {
     internal lateinit var mathRenderer: WebViewMathRenderer
         private set
+    private lateinit var mermaidRenderer: WebViewMermaidRenderer
 
     override fun onDestroy() {
+        mermaidRenderer.dispose()
         mathRenderer.dispose()
         super.onDestroy()
     }
@@ -79,6 +83,7 @@ class MainActivity : ComponentActivity() {
         val settingsPrefs = (application as PiDashApp).settingsPrefs
         mathRenderer = WebViewMathRenderer(this)
         val cachedMath = CachingMathRenderer(mathRenderer)
+        mermaidRenderer = WebViewMermaidRenderer(this)
         setContent {
             val fontScale by displayPrefs.fontScale.collectAsState()
             val theme by displayPrefs.theme.collectAsState()
@@ -103,11 +108,13 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(
                 LocalDensity provides adjustedDensity,
                 LocalMathRenderer provides cachedMath,
+                LocalMermaidRenderer provides mermaidRenderer.renderer,
                 com.sam.pidash.ui.theme.LocalCodeScale provides codeScale.multiplier,
             ) {
                 PiDashTheme(darkTheme = dark) {
                     Box {
                         AndroidView(factory = { mathRenderer.host }, modifier = Modifier.size(1.dp))
+                        AndroidView(factory = { mermaidRenderer.host }, modifier = Modifier.size(1.dp))
                         AppNav(repo)
                     }
                 }

@@ -51,6 +51,8 @@ import com.sam.pidash.ui.common.FailureGlyph
 import com.sam.pidash.ui.common.PulsingDot
 import com.sam.pidash.ui.common.StatusDot
 import com.sam.pidash.ui.common.SuccessGlyph
+import com.sam.pidash.ui.common.ToolKindIcon
+import com.sam.pidash.ui.common.toolKind
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Radii
 import com.sam.pidash.ui.theme.Spacing
@@ -922,6 +924,11 @@ private fun ConversationToolSummary(row: ConversationRow.Tools, onOpen: () -> Un
             color = scheme.onSurfaceVariant,
             maxLines = 1,
         )
+        // The focus step's tool kind, next to its digest; the leading status glyph and the
+        // row's merged description are untouched, and an unknown tool draws nothing here.
+        toolKind(row.focus.toolName)?.let { kind ->
+            ToolKindIcon(kind = kind, size = 14.dp)
+        }
         Text(
             row.digest,
             style = PiType.monoMicro,

@@ -31,6 +31,7 @@ class MarkdownMathTest {
             is MdInline.Em -> texts(node.children)
             is MdInline.Strike -> texts(node.children)
             is MdInline.Link -> texts(node.children)
+            is MdInline.Image -> node.alt
         }
     }
 
