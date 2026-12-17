@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PiDash · 输入框融合「正在回复…」Mock</title>
+<style>
+  :root {
+    --page: #ECECF1;
+    --ink: #1C1C1E;
+    --ink-2: rgba(60,60,67,.62);
+    --ink-3: rgba(60,60,67,.38);
+    --line: rgba(60,60,67,.14);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    padding: 36px 24px 56px;
+  }
+  header.page { max-width: 860px; margin: 0 auto 28px; }
+  .eyebrow { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2); font-weight: 600; }
+  header.page h1 { margin: 8px 0 8px; font-size: 28px; line-height: 36px; letter-spacing: -.02em; }
+  header.page p { margin: 0; font-size: 14px; line-height: 22px; color: var(--ink-2); }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 380px));
+    justify-content: center;
+    gap: 32px 28px;
+    max-width: 820px;
+    margin: 0 auto;
+  }
+  .cell { min-width: 0; }
+  .cell-head { display: flex; align-items: center; gap: 8px; margin: 0 0 12px 4px; }
+  .badge {
+    font-size: 11px; font-weight: 700; letter-spacing: .02em;
+    padding: 3px 8px; border-radius: 999px;
+    background: rgba(60,60,67,.10); color: var(--ink-2);
+  }
+  .badge.new { background: rgba(0,122,255,.12); color: #0062CC; }
+  .badge.dark { background: rgba(0,0,0,.14); color: #3A3A3C; }
+  .cell-title { font-size: 14px; font-weight: 600; }
+  .notes { margin: 12px 4px 0; padding: 0; list-style: none; font-size: 12px; line-height: 19px; color: var(--ink-2); }
+  .notes li { position: relative; padding-left: 12px; margin-top: 3px; }
+  .notes li::before { content: ""; position: absolute; left: 0; top: 8px; width: 4px; height: 4px; border-radius: 50%; background: #A0A0AA; }
+  .notes b { color: var(--ink); font-weight: 600; }
+
+  .phone {
+    --bg: #FFFFFF;
+    --label: #000000;
+    --secondary: rgba(60,60,67,.62);
+    --tertiary: rgba(60,60,67,.34);
+    --grouped: #F2F2F7;
+    --surface: #FFFFFF;
+    --separator: #C6C6C8;
+    --hairline: rgba(60,60,67,.14);
+    --accent: #007AFF;
+    --accent-wash: rgba(0,122,255,.12);
+    --success: #34C759;
+    --error: #FF3B30;
+    --error-wash: rgba(255,59,48,.10);
+    width: 380px;
+    max-width: 100%;
+    height: 772px;
+    border-radius: 40px;
+    background: var(--bg);
+    color: var(--label);
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid rgba(0,0,0,.10);
+    box-shadow: 0 1px 0 rgba(255,255,255,.7) inset, 0 18px 40px rgba(30,30,50,.14), 0 2px 6px rgba(30,30,50,.08);
+  }
+  .phone.dark {
+    --bg: #000000;
+    --label: #FFFFFF;
+    --secondary: rgba(235,235,245,.60);
+    --tertiary: rgba(235,235,245,.30);
+    --grouped: #1C1C1E;
+    --surface: #2C2C2E;
+    --separator: #38383A;
+    --hairline: rgba(235,235,245,.14);
+    --accent: #0A84FF;
+    --accent-wash: rgba(10,132,255,.20);
+    --success: #30D158;
+    --error: #FF453A;
+    --error-wash: rgba(255,69,58,.12);
+    border-color: rgba(255,255,255,.12);
+    box-shadow: 0 18px 40px rgba(20,20,30,.22), 0 2px 6px rgba(20,20,30,.14);
+  }
+
+  /* app bar */
+  .appbar { display: flex; align-items: center; gap: 6px; padding: 14px 6px 8px 4px; flex: none; }
+  .iconbtn { width: 40px; height: 40px; display: grid; place-items: center; flex: none; }
+  .emoji {
+    width: 30px; height: 30px; border-radius: 8px; flex: none;
+    background: var(--grouped); border: 1.5px solid var(--accent);
+    display: grid; place-items: center; font-size: 15px;
+  }
+  .titles { flex: 1; min-width: 0; padding-left: 2px; }
+  .t-title { font-size: 16px; font-weight: 600; line-height: 21px; letter-spacing: -.01em; }
+  .t-sub { font-size: 11px; line-height: 15px; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* transcript */
+  .transcript { flex: 1; min-height: 0; overflow: hidden; padding: 6px 12px 0; display: flex; flex-direction: column; gap: 12px; }
+  .msg { display: flex; flex-direction: column; }
+  .msg.out { align-items: flex-end; }
+  .bubble {
+    max-width: 268px; background: var(--accent-wash); border-radius: 18px;
+    padding: 8px 12px; font-size: 14px; line-height: 20px;
+  }
+  .assistant { font-size: 15px; line-height: 24px; color: var(--label); }
+  .thinking { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--secondary); }
+  .toolrow {
+    display: flex; align-items: center; gap: 8px; padding: 11px 0;
+    font-size: 12px; line-height: 17px;
+  }
+  .toolrow .txt { flex: 1; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .toolrow .lead { font-size: 13px; color: var(--secondary); }
+  .chev { color: var(--tertiary); font-size: 16px; line-height: 1; flex: none; }
+  .spacer { flex: 1; min-height: 8px; }
+
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
+  .dot.small { width: 5px; height: 5px; }
+  .pulse { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: .38; transform: scale(.82); } }
+  .check { color: var(--secondary); font-size: 13px; width: 14px; text-align: center; flex: none; }
+  .check.ok { color: var(--success); }
+
+  /* old separate status line above composer */
+  .tail-status {
+    display: flex; align-items: center; gap: 8px;
+    padding: 0 4px 8px; font-size: 12px; line-height: 16px; color: var(--secondary);
+  }
+
+  /* bottom composer */
+  .bottombar { flex: none; padding: 0 8px 14px; background: var(--bg); }
+  .composer {
+    background: var(--surface);
+    border: 0.5px solid var(--separator);
+    border-radius: 24px;
+    padding: 2px;
+    display: flex; align-items: center; gap: 0;
+  }
+  .dark .composer { border-color: rgba(235,235,245,.16); }
+  .composer .plus { width: 44px; height: 44px; display: grid; place-items: center; flex: none; color: var(--secondary); }
+  .composer .field {
+    flex: 1; min-width: 0; min-height: 44px;
+    display: flex; align-items: center; padding-left: 2px;
+    font-size: 14px; line-height: 20px; color: var(--tertiary);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .composer .field .placeholder { display: flex; align-items: center; gap: 6px; color: var(--secondary); min-width: 0; }
+  .composer .field .placeholder span { overflow: hidden; text-overflow: ellipsis; }
+  .composer .field .draft { color: var(--label); overflow: hidden; text-overflow: ellipsis; }
+  .composer .actions { display: flex; align-items: center; gap: 2px; flex: none; }
+  .composer .action { width: 44px; height: 44px; display: grid; place-items: center; }
+  .composer .action .circle {
+    width: 34px; height: 34px; border-radius: 50%;
+    display: grid; place-items: center;
+  }
+  .composer .abort .circle { background: var(--error-wash); color: var(--error); }
+  .composer .send .circle { background: rgba(60,60,67,.10); color: var(--tertiary); }
+  .dark .composer .send .circle { background: rgba(235,235,245,.12); }
+
+  /* new: status fused inside the composer pill */
+  .composer.fused { flex-direction: column; align-items: stretch; gap: 0; }
+  .composer.fused .row { display: flex; align-items: center; min-width: 0; }
+  .composer .in-status {
+    display: flex; align-items: center; gap: 6px;
+    padding: 6px 12px 0 12px;
+    font-size: 12px; line-height: 16px; color: var(--secondary);
+    min-width: 0;
+  }
+  .composer .in-status span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* legend */
+  footer.rules {
+    max-width: 820px; margin: 36px auto 0; background: #fff; border-radius: 16px;
+    padding: 20px 24px; border: 1px solid rgba(60,60,67,.10);
+    box-shadow: 0 6px 18px rgba(30,30,50,.06);
+  }
+  footer.rules h2 { margin: 0 0 10px; font-size: 15px; letter-spacing: -.01em; }
+  footer.rules ol { margin: 0; padding-left: 18px; font-size: 13px; line-height: 21px; color: #3A3A3C; }
+  footer.rules li + li { margin-top: 5px; }
+  footer.rules b { color: #000; }
+  footer.rules .foot { margin: 12px 0 0; font-size: 11px; color: var(--ink-2); }
+</style>
+</head>
+<body>
+
+<header class="page">
+  <div class="eyebrow">PiDash Android · UI Mock</div>
+  <h1>输入框融合「正在回复…」</h1>
+  <p>把原来挂在会话末尾、输入框上方的那行操作状态（正在回复… / 正在思考… / 正在执行命令…）收进输入胶囊内部。空闲时替换占位文字，有草稿时在胶囊内上方显示一行小字；状态为空时与现在完全一致。</p>
+</header>
+
+<div class="grid">
+
+  <!-- ① current separate line -->
+  <div class="cell">
+    <div class="cell-head"><span class="badge">当前 · 5.115</span><span class="cell-title">状态行独立挂在输入框上方</span></div>
+    <div class="phone">
+      <div class="appbar">
+        <span class="iconbtn" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="emoji">🚀</span>
+        <div class="titles"><div class="t-title">发布检查</div><div class="t-sub">pitsien · deepseek-v4.1-flash</div></div>
+        <span class="iconbtn" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></span>
+      </div>
+      <div class="transcript">
+        <div class="msg out"><div class="bubble">把持续集成跑一遍</div></div>
+        <div class="assistant">类型检查通过，接着跑测试。</div>
+        <div class="assistant">构建通过，测试有一处失败。</div>
+        <div class="spacer"></div>
+        <div class="toolrow" style="margin-top:-4px"><span class="check">•</span><span class="txt">1 步　执行 npm test</span><span class="chev">›</span></div>
+        <div class="tail-status"><span class="dot small pulse"></span><span>正在回复…</span></div>
+      </div>
+      <div class="bottombar">
+        <div class="composer">
+          <span class="plus" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+          <span class="field">输入消息…</span>
+          <span class="actions">
+            <span class="action abort" aria-hidden="true"><span class="circle"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l8 8M11 3l-8 8"/></svg></span></span>
+            <span class="action send" aria-hidden="true"><span class="circle"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4l17.4-8.4L3.4 3.6l.02 6.6L15 12 3.42 13.8z"/></svg></span></span>
+          </span>
+        </div>
+      </div>
+    </div>
+    <ul class="notes">
+      <li>状态行属于会话列表的最后一项，换行或滚动时会跟着动。</li>
+      <li>输入框里只看得到「输入消息…」，状态和输入是两个分开的视觉块。</li>
+    </ul>
+  </div>
+
+  <!-- ② new idle draft empty -->
+  <div class="cell">
+    <div class="cell-head"><span class="badge new">新版 · 回复中 · 草稿为空</span><span class="cell-title">胶囊内占位显示状态，不增高</span></div>
+    <div class="phone">
+      <div class="appbar">
+        <span class="iconbtn" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="emoji">🚀</span>
+        <div class="titles"><div class="t-title">发布检查</div><div class="t-sub">pitsien · deepseek-v4.1-flash</div></div>
+        <span class="iconbtn" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></span>
+      </div>
+      <div class="transcript">
+        <div class="msg out"><div class="bubble">把持续集成跑一遍</div></div>
+        <div class="assistant">类型检查通过，接着跑测试。</div>
+        <div class="assistant">构建通过，测试有一处失败。</div>
+        <div class="spacer"></div>
+        <div class="toolrow" style="margin-top:-4px"><span class="check">•</span><span class="txt">1 步　执行 npm test</span><span class="chev">›</span></div>
+      </div>
+      <div class="bottombar">
+        <div class="composer fused">
+          <div class="row">
+            <span class="plus" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+            <span class="field"><span class="placeholder"><span class="dot small pulse"></span><span>正在回复…</span></span></span>
+            <span class="actions">
+              <span class="action abort" aria-hidden="true"><span class="circle"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l8 8M11 3l-8 8"/></svg></span></span>
+              <span class="action send" aria-hidden="true"><span class="circle"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4l17.4-8.4L3.4 3.6l.02 6.6L15 12 3.42 13.8z"/></svg></span></span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <ul class="notes">
+      <li>草稿为空时，占位内容由「输入消息…」换成 <b>● 正在回复…</b>（5 dp 圆点 + 12–14 sp 文字），胶囊高度不变。</li>
+      <li>不再有独立的尾部状态行；输入框本身成为唯一入口。</li>
+    </ul>
+  </div>
+
+  <!-- ③ new draft typed -->
+  <div class="cell">
+    <div class="cell-head"><span class="badge new">新版 · 回复中 · 有草稿</span><span class="cell-title">胶囊内上方一行小字状态</span></div>
+    <div class="phone">
+      <div class="appbar">
+        <span class="iconbtn" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="emoji">🚀</span>
+        <div class="titles"><div class="t-title">发布检查</div><div class="t-sub">pitsien · deepseek-v4.1-flash</div></div>
+        <span class="iconbtn" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></span>
+      </div>
+      <div class="transcript">
+        <div class="msg out"><div class="bubble">把持续集成跑一遍</div></div>
+        <div class="assistant">类型检查通过，接着跑测试。</div>
+        <div class="assistant">构建通过，测试有一处失败。</div>
+        <div class="spacer"></div>
+        <div class="toolrow" style="margin-top:-4px"><span class="check">•</span><span class="txt">1 步　执行 npm test</span><span class="chev">›</span></div>
+      </div>
+      <div class="bottombar">
+        <div class="composer fused">
+          <div class="in-status"><span class="dot small pulse"></span><span>正在回复…</span></div>
+          <div class="row">
+            <span class="plus" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+            <span class="field"><span class="draft">那处失败我看一下，先别改测试…</span></span>
+            <span class="actions">
+              <span class="action abort" aria-hidden="true"><span class="circle"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l8 8M11 3l-8 8"/></svg></span></span>
+              <span class="action send" aria-hidden="true"><span class="circle"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4l17.4-8.4L3.4 3.6l.02 6.6L15 12 3.42 13.8z"/></svg></span></span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <ul class="notes">
+      <li>有字时不能覆盖草稿：状态以 <b>12 sp 小字</b>放在同一胶囊内的文本域上方（圆点 + 文案）。</li>
+      <li>整块仍是同一个圆角背景与边框，状态被视觉上“包含”在输入框内。</li>
+    </ul>
+  </div>
+
+  <!-- ④ other operations -->
+  <div class="cell">
+    <div class="cell-head"><span class="badge new">新版 · 其他操作状态</span><span class="cell-title">文案直接沿用现有 operationLabel</span></div>
+    <div class="phone">
+      <div class="appbar">
+        <span class="iconbtn" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="emoji">🧪</span>
+        <div class="titles"><div class="t-title">CI 排查</div><div class="t-sub">pitsien · gpt-6.3-astra</div></div>
+        <span class="iconbtn" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></span>
+      </div>
+      <div class="transcript">
+        <div class="msg out"><div class="bubble">为什么测试挂了？</div></div>
+        <div class="assistant">我先复现失败的那条用例。</div>
+        <div class="spacer"></div>
+      </div>
+      <div class="bottombar">
+        <div class="composer fused">
+          <div class="row">
+            <span class="plus" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+            <span class="field"><span class="placeholder"><span class="dot small pulse"></span><span>正在执行命令：npm test</span></span></span>
+            <span class="actions">
+              <span class="action abort" aria-hidden="true"><span class="circle"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l8 8M11 3l-8 8"/></svg></span></span>
+              <span class="action send" aria-hidden="true"><span class="circle"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4l17.4-8.4L3.4 3.6l.02 6.6L15 12 3.42 13.8z"/></svg></span></span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <ul class="notes">
+      <li>「正在思考…」「正在执行命令：npm test」「正在读取文件：…」等文案与现在一致，只是位置移进胶囊。</li>
+      <li>过长文案在胶囊内单行截断（Ellipsis），不会挤走右侧按钮。</li>
+    </ul>
+  </div>
+
+  <!-- ⑤ dark empty -->
+  <div class="cell">
+    <div class="cell-head"><span class="badge new dark">深色 · 草稿为空</span><span class="cell-title">同一结构在暗色下</span></div>
+    <div class="phone dark">
+      <div class="appbar">
+        <span class="iconbtn" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="emoji">🚀</span>
+        <div class="titles"><div class="t-title">发布检查</div><div class="t-sub">pitsien · deepseek-v4.1-flash</div></div>
+        <span class="iconbtn" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></span>
+      </div>
+      <div class="transcript">
+        <div class="msg out"><div class="bubble">把持续集成跑一遍</div></div>
+        <div class="assistant">类型检查通过，接着跑测试。</div>
+        <div class="spacer"></div>
+      </div>
+      <div class="bottombar">
+        <div class="composer fused">
+          <div class="row">
+            <span class="plus" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+            <span class="field"><span class="placeholder"><span class="dot small pulse"></span><span>正在思考…</span></span></span>
+            <span class="actions">
+              <span class="action abort" aria-hidden="true"><span class="circle"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 3l8 8M11 3l-8 8"/></svg></span></span>
+              <span class="action send" aria-hidden="true"><span class="circle"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4l17.4-8.4L3.4 3.6l.02 6.6L15 12 3.42 13.8z"/></svg></span></span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <ul class="notes">
+      <li>圆点用主题 primary，文字用 onSurfaceVariant，与现有状态行配色一致。</li>
+    </ul>
+  </div>
+
+  <!-- ⑥ new idle -->
+  <div class="cell">
+    <div class="cell-head"><span class="badge">新版 · 空闲 / 无操作状态</span><span class="cell-title">与现在完全一致</span></div>
+    <div class="phone">
+      <div class="appbar">
+        <span class="iconbtn" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M15 5l-7 7 7 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <span class="emoji">🚀</span>
+        <div class="titles"><div class="t-title">发布检查</div><div class="t-sub">pitsien · deepseek-v4.1-flash</div></div>
+        <span class="iconbtn" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></span>
+      </div>
+      <div class="transcript">
+        <div class="msg out"><div class="bubble">把持续集成跑一遍</div></div>
+        <div class="assistant">类型检查通过，接着跑测试。</div>
+        <div class="spacer"></div>
+      </div>
+      <div class="bottombar">
+        <div class="composer">
+          <span class="plus" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+          <span class="field">输入消息…</span>
+          <span class="actions">
+            <span class="action send" aria-hidden="true"><span class="circle"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.4l17.4-8.4L3.4 3.6l.02 6.6L15 12 3.42 13.8z"/></svg></span></span>
+          </span>
+        </div>
+      </div>
+    </div>
+    <ul class="notes">
+      <li>没有操作状态时：占位仍是「输入消息…」，没有任何额外元素。</li>
+    </ul>
+  </div>
+
+</div>
+
+<footer class="rules">
+  <h2>规则与边界</h2>
+  <ol>
+    <li><b>只收纳操作状态</b>：原来由 <code>conversationStatusLine(operationText, runningStepRows)</code> 决定是否显示；没有运行中的工具摘要行时显示 operationText，否则不显示。</li>
+    <li><b>草稿为空</b>：状态作为输入框占位内容（5 dp 脉冲圆点 + 文案），替换「输入消息…」，不增加胶囊高度。</li>
+    <li><b>草稿非空</b>：状态作为胶囊内顶部一行小字（12 sp，Caption 样式），文本域在其下方；胶囊仍是一个整体圆角框。</li>
+    <li><b>状态为空</b>：完全不渲染状态、不改占位文字；行为与 5.115 一致。</li>
+    <li><b>不动的内容</b>：输入框上方的 composer 局部行（处理中…/本机接管中/运行中…）、语音状态行、输入框内 + / 语音 / 中止 / 发送按钮与所有交互逻辑。</li>
+    <li><b>会话尾部</b>：<code>ConversationTail.statusLine</code> 删除；会话列表只剩消息行 + 可选的后台/证明任务卡。</li>
+  </ol>
+  <p class="foot">State mock only. 排版按当前 360 dp 屏，浅色/深色取现有 iOS 风格 token；实现前请先看这份 mock 确认视觉方向。</p>
+</footer>
+
+</body>
+</html>

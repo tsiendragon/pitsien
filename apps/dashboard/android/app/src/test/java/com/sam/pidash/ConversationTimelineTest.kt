@@ -555,11 +555,17 @@ class ConversationTimelineTest {
         compose.onAllNodesWithText(WorkSummaryTitle).assertCountEquals(0)
         assertEquals(rows.size, listState.layoutInfo.totalItemsCount)
         assertEquals(rows.size, conversationItemCount(rows, ConversationTail()))
-        // A status line still owns exactly one tail item, independently of delegated work.
-        compose.runOnIdle { tail.value = ConversationTail(statusLine = "正在思考…") }
+        // Operation status now belongs to the composer and never adds a conversation item.
+        compose.runOnIdle { tail.value = ConversationTail() }
         compose.waitForIdle()
-        assertEquals(rows.size + 1, conversationItemCount(rows, ConversationTail(statusLine = "正在思考…")))
-        assertEquals(rows.size + 1, listState.layoutInfo.totalItemsCount)
+        assertEquals(rows.size, conversationItemCount(rows, ConversationTail()))
+        assertEquals(rows.size, listState.layoutInfo.totalItemsCount)
+        val backgroundTail = ConversationTail(background = com.sam.pidash.ui.live.backgroundSummary(
+            com.sam.pidash.domain.model.LiveBackgroundSnapshot(tasks = listOf(
+                com.sam.pidash.domain.model.LiveBackgroundTask("tail-task", status = "running"),
+            )),
+        ))
+        assertEquals(rows.size + 1, conversationItemCount(rows, backgroundTail))
     }
 
     @Test

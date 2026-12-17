@@ -35,7 +35,6 @@ import com.sam.pidash.ui.live.BackgroundTaskRunningTag
 import com.sam.pidash.ui.live.ConversationBackgroundTag
 import com.sam.pidash.ui.live.ConversationProofJobsTag
 import com.sam.pidash.ui.live.ConversationRow
-import com.sam.pidash.ui.live.ConversationStatusLineTag
 import com.sam.pidash.ui.live.ConversationTail
 import com.sam.pidash.ui.live.ConversationListTag
 import com.sam.pidash.ui.live.ConversationTimeline
@@ -44,7 +43,7 @@ import com.sam.pidash.ui.live.backgroundOutsideTimeline
 import com.sam.pidash.ui.live.backgroundSummary
 import com.sam.pidash.ui.live.conversationItemCount
 import com.sam.pidash.ui.live.composerStatusLine
-import com.sam.pidash.ui.live.conversationStatusLine
+import com.sam.pidash.ui.live.composerOperationStatus
 import com.sam.pidash.ui.live.groupConversation
 import com.sam.pidash.ui.theme.PiDashTheme
 import org.junit.Assert.assertEquals
@@ -64,7 +63,7 @@ import org.robolectric.annotation.Config
  * - each lifecycle state is named with its own real count (running / succeeded / failed /
  *   timed_out / cancelled / a newer producer's state), failures first, and never a duration or
  *   an exit code the protocol did not send;
- * - the status line disappears when a running tool summary already says the same thing;
+ * - the composer operation status disappears when a running tool summary already says the same thing;
  * - delegated work is an original transcript row or inline result, never a tail summary;
  * - the appended tail is one list item, and `conversationItemCount` counts exactly the items the
  *   list lays out (the transcript rows plus at most one tail item), so the screen's
@@ -218,7 +217,7 @@ class ConversationTailTest {
         assertNull(composerStatusLine(
             busy = false, sessionRunning = true, owned = false, hasOperationText = true,
         ))
-        assertEquals("正在回复…", conversationStatusLine("正在回复…", runningStepRows = 0))
+        assertEquals("正在回复…", composerOperationStatus("正在回复…", runningStepRows = 0))
 
         assertEquals("处理中…", composerStatusLine(
             busy = true, sessionRunning = true, owned = true, hasOperationText = true,
@@ -235,15 +234,15 @@ class ConversationTailTest {
     }
 
     @Test
-    fun statusLineStaysHiddenWhileAToolSummaryAlreadySaysIt() {
-        assertEquals("正在思考…", conversationStatusLine("正在思考…", runningStepRows = 0))
-        assertEquals("正在执行命令：npm test", conversationStatusLine("  正在执行命令：npm test ", runningStepRows = 0))
+    fun composerOperationStatusStaysHiddenWhileAToolSummaryAlreadySaysIt() {
+        assertEquals("正在思考…", composerOperationStatus("正在思考…", runningStepRows = 0))
+        assertEquals("正在执行命令：npm test", composerOperationStatus("  正在执行命令：npm test ", runningStepRows = 0))
         // A running tool summary in the transcript says it already.
-        assertNull(conversationStatusLine("正在思考…", runningStepRows = 1))
-        assertNull(conversationStatusLine("正在思考…", runningStepRows = 2))
-        // No text, no line.
-        assertNull(conversationStatusLine(null, runningStepRows = 0))
-        assertNull(conversationStatusLine("   ", runningStepRows = 0))
+        assertNull(composerOperationStatus("正在思考…", runningStepRows = 1))
+        assertNull(composerOperationStatus("正在思考…", runningStepRows = 2))
+        // No text, no status.
+        assertNull(composerOperationStatus(null, runningStepRows = 0))
+        assertNull(composerOperationStatus("   ", runningStepRows = 0))
     }
 
     /* ------------------------------------------------------------- tail shape */
@@ -252,14 +251,13 @@ class ConversationTailTest {
     fun rowCountCountsExactlyTheRowsTheTailDraws() {
         assertTrue(ConversationTail().isEmpty)
         assertEquals(0, ConversationTail().rowCount)
-        assertEquals(1, ConversationTail(statusLine = "正在思考…").rowCount)
+        // Operation status belongs to ComposerPill and never contributes to the tail.
         assertEquals(1, ConversationTail(proofJobs = "证明任务 无运行中 · 共 1 个").rowCount)
         // A stale flag alone draws nothing: the card it belongs to is what needs records.
         assertEquals(0, ConversationTail(backgroundStale = true).rowCount)
         assertEquals(
-            3,
+            2,
             ConversationTail(
-                statusLine = "正在回复…",
                 background = backgroundSummary(snapshot(task("a", "succeeded"))),
                 proofJobs = "证明任务 无运行中 · 共 1 个",
             ).rowCount,
@@ -554,7 +552,6 @@ class ConversationTailTest {
         // Empty snapshot → backgroundSummary is null → nothing but the transcript.
         h.push(tail = ConversationTail(background = backgroundSummary(LiveBackgroundSnapshot())))
         compose.onNodeWithTag(ConversationBackgroundTag).assertDoesNotExist()
-        compose.onNodeWithTag(ConversationStatusLineTag).assertDoesNotExist()
         compose.onNodeWithTag(ConversationProofJobsTag).assertDoesNotExist()
         assertEquals(2, h.listState.layoutInfo.totalItemsCount)
         assertListMatchesVisibleCount(h)
@@ -576,27 +573,20 @@ class ConversationTailTest {
     }
 
     @Test
-    fun statusLineIsDrawnOnceAndStaysHiddenWhenAToolRunIsRunning() {
+    fun operationStatusNeverAppearsInTheConversationTail() {
         val h = harness()
-        h.push(tail = ConversationTail(statusLine = conversationStatusLine("正在思考…", runningStepRows = 0)))
-        compose.onAllNodesWithText("正在思考…").assertCountEquals(1)
-        compose.onNodeWithTag(ConversationStatusLineTag).assertIsDisplayed()
+        h.push(tail = ConversationTail())
+        compose.onAllNodesWithText("正在思考…").assertCountEquals(0)
 
-        // A running tool run already says it: the screen computes zero status rows, so the tail
-        // collapses and no duplicate line is drawn under the summary.
+        // The running tool remains an original transcript row; it is not repeated in the tail.
         val runningItems = conversation + runningStep("t1", "running")
         val runningStepRows = groupConversation(runningItems).count {
             it is ConversationRow.Tools && it.running > 0
         }
         assertEquals(1, runningStepRows)
-        h.push(
-            items = runningItems,
-            tail = ConversationTail(
-                statusLine = conversationStatusLine("正在执行命令：npm test", runningStepRows),
-            ),
-        )
-        compose.onNodeWithTag(ConversationStatusLineTag).assertDoesNotExist()
+        h.push(items = runningItems, tail = ConversationTail())
         compose.onAllNodesWithText("正在执行命令：npm test").assertCountEquals(0)
+        assertListMatchesVisibleCount(h)
     }
 
     @Test
@@ -623,12 +613,11 @@ class ConversationTailTest {
     fun itemCountTracksTheListAsTheTailGrowsAndShrinks() {
         val h = harness()
         assertListMatchesVisibleCount(h)
-        h.push(tail = ConversationTail(statusLine = "正在回复…"))
-        assertEquals(3, h.listState.layoutInfo.totalItemsCount)
+        h.push(tail = ConversationTail())
+        assertEquals(2, h.listState.layoutInfo.totalItemsCount)
         assertListMatchesVisibleCount(h)
         h.push(
             tail = ConversationTail(
-                statusLine = "正在回复…",
                 background = backgroundSummary(snapshot(task("a", "timed_out"))),
                 proofJobs = "证明任务 无运行中 · 共 1 个",
             ),

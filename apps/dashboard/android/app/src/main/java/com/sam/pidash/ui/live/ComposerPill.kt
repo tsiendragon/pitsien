@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.sam.pidash.domain.model.VoiceInputPhase
+import com.sam.pidash.ui.common.PulsingDot
 import com.sam.pidash.ui.theme.Hairline
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Spacing
@@ -72,6 +74,7 @@ internal fun ComposerPill(
     aborting: Boolean = false,
     voicePhase: VoiceInputPhase = VoiceInputPhase.Idle,
     voiceInterim: String = "",
+    statusText: String? = null,
     onVoice: (() -> Unit)? = null,
     voiceEnabled: Boolean = true,
     leading: @Composable () -> Unit = {},
@@ -96,15 +99,37 @@ internal fun ComposerPill(
     } else {
         MaterialTheme.colorScheme.outline.copy(alpha = Tints.Border)
     }
-    Row(
+    val visibleStatus = statusText?.takeIf { it.isNotBlank() }
+    Column(
         modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(24.dp))
             // The active field gets a primary hairline without changing its 44 dp controls.
             .border(Hairline, borderColor, RoundedCornerShape(24.dp))
-            .padding(horizontal = 2.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(0.dp),
+            .padding(horizontal = 2.dp, vertical = 2.dp)
+            .testTag("composer-pill"),
     ) {
+        if (visibleStatus != null && draft.isNotEmpty()) Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, top = 6.dp, end = 12.dp)
+                .semantics(mergeDescendants = true) { contentDescription = visibleStatus }
+                .testTag("composer-status"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PulsingDot(MaterialTheme.colorScheme.primary, size = 5.dp)
+            Text(
+                visibleStatus,
+                modifier = Modifier.weight(1f),
+                style = PiType.caption,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
         leading()
         // The field keeps the same 44 dp height as the buttons so a single line is vertically
         // centred; growing text expands upward while the buttons stay on the bottom edge.
@@ -127,7 +152,22 @@ internal fun ComposerPill(
             enabled = enabled,
             decorationBox = { innerTextField ->
                 Box(Modifier.fillMaxWidth()) {
-                    if (draft.isEmpty()) Text(
+                    if (draft.isEmpty() && visibleStatus != null && voicePhase == VoiceInputPhase.Idle) Row(
+                        Modifier.fillMaxWidth()
+                            .semantics(mergeDescendants = true) { contentDescription = visibleStatus }
+                            .testTag("composer-status"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PulsingDot(MaterialTheme.colorScheme.primary, size = 5.dp)
+                        Text(
+                            visibleStatus,
+                            style = PiType.userMessage,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else if (draft.isEmpty()) Text(
                         voicePlaceholder, style = PiType.userMessage,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -198,6 +238,7 @@ internal fun ComposerPill(
                     )
                 }
             }
+        }
         }
     }
 }

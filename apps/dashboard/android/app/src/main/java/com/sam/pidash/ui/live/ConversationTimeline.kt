@@ -78,8 +78,8 @@ import kotlinx.serialization.json.jsonObject
  * - exactly associated workflow, background and subagent launches replace their generic tool
  *   rows in place and open their existing read-only details,
  * - an unanchored Workbench completion stays at its real transcript position,
- * - the end of the conversation (the agent's own status line and the real background card) is
- *   one appended item at the current tail of the transcript.
+ * - the end of the conversation (the real background card and proof-job entry) is one appended
+ *   item at the current tail of the transcript.
  *
  * A completion with an exact launch is absorbed by that launch; every other result is drawn
  * inline. No delegated work is moved into a persistent bottom summary.
@@ -453,9 +453,8 @@ internal fun ConversationTimeline(
     /** An unanchored result opens the same read-only sheet with its full, untruncated record. */
     onOpenCompletion: (LiveWorkCompletion) -> Unit = {},
     /**
-     * The real end of the conversation — the agent's own status line, the background card and
-     * the proof-job entry — appended as one list item after the transcript (see
-     * docs/conversation-unified-view-plan.md).
+     * The real end of the conversation — the background card and proof-job entry — appended as
+     * one list item after the transcript (see docs/conversation-unified-view-plan.md).
      */
     tail: ConversationTail = ConversationTail(),
     onOpenBackground: () -> Unit = {},
@@ -598,8 +597,7 @@ internal fun ConversationTimeline(
                 }
             }
         }
-        // The tail of the conversation, in reading order: what the main agent is doing now,
-        // then background commands and proof jobs.
+        // The tail of the conversation, in reading order: background commands and proof jobs.
         // One item, so the screen's count is `rows.size + (0 or 1)` — see
         // [conversationItemCount].
         if (showTail) {
@@ -610,7 +608,6 @@ internal fun ConversationTimeline(
                     ),
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs),
                 ) {
-                    visibleTail.statusLine?.let { ConversationStatusLine(it) }
                     visibleTail.background?.let { background ->
                         ConversationBackgroundCard(
                             summary = background,
@@ -656,14 +653,14 @@ internal fun ConversationTimeline(
 
 }
 
-/** Key of the single appended end-of-conversation item (status line, background, proof jobs). */
+/** Key of the single appended end-of-conversation item (background, proof jobs). */
 internal const val ConversationTailKey = "conv-tail"
 
 /**
  * Exact number of `LazyColumn` items [ConversationTimeline] will lay out for one snapshot.
  *
  * Work completions are ordinary transcript rows, never an additional tail item. Only real
- * status/background/proof content appends one item after the transcript.
+ * background/proof content appends one item after the transcript.
  */
 internal fun conversationItemCount(
     rows: List<ConversationRow>,

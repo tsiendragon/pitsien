@@ -51,7 +51,8 @@ class ComposerPillTest {
                         showAbort: Boolean = false, aborting: Boolean = false,
                         abortEnabled: Boolean = true, showVoice: Boolean = false,
                         voicePhase: VoiceInputPhase = VoiceInputPhase.Idle,
-                        voiceInterim: String = "") {
+                        voiceInterim: String = "",
+                        statusText: String? = null) {
         compose.setContent {
             var draft by remember { mutableStateOf(initial) }
             typed = draft
@@ -75,6 +76,7 @@ class ComposerPillTest {
                                 aborting = aborting,
                                 voicePhase = voicePhase,
                                 voiceInterim = voiceInterim,
+                                statusText = statusText,
                                 onVoice = if (showVoice) ({ voiceClicks++ }) else null,
                             ) {
                                 IconButton(onClick = {}, modifier = Modifier.size(44.dp).testTag("leading")) {
@@ -107,6 +109,40 @@ class ComposerPillTest {
         compose.runOnIdle { assertEquals("你好", typed) }
         compose.onNodeWithContentDescription("发送").assertExists()
     }
+    @Test fun operationStatusReplacesEmptyDraftPlaceholderInsidePill() {
+        fixture(statusText = "正在回复…")
+        compose.onNodeWithText("正在回复…").assertIsDisplayed()
+        compose.onNodeWithText("输入消息…").assertDoesNotExist()
+        val pill = compose.onNodeWithTag("composer-pill").getUnclippedBoundsInRoot()
+        val status = compose.onNodeWithTag("composer-status").getUnclippedBoundsInRoot()
+        assertTrue("empty-draft status must remain inside the pill", status.left >= pill.left && status.right <= pill.right)
+        assertTrue("empty-draft status must remain inside the pill", status.top >= pill.top && status.bottom <= pill.bottom)
+    }
+
+    @Test fun operationStatusSitsAboveNonemptyDraftInsidePill() {
+        fixture(initial = "继续", statusText = "正在执行命令：npm test")
+        compose.onNodeWithText("正在执行命令：npm test").assertIsDisplayed()
+        compose.onNodeWithText("继续").assertIsDisplayed()
+        val pill = compose.onNodeWithTag("composer-pill").getUnclippedBoundsInRoot()
+        val status = compose.onNodeWithTag("composer-status").getUnclippedBoundsInRoot()
+        val field = compose.onNodeWithTag("composer-field").getUnclippedBoundsInRoot()
+        assertTrue("status must remain inside the pill", status.left >= pill.left && status.right <= pill.right)
+        assertTrue("status must remain inside the pill", status.top >= pill.top && status.bottom <= pill.bottom)
+        assertTrue("status must sit above the text field", status.bottom <= field.top)
+    }
+
+    @Test fun absentOperationStatusKeepsPlaceholderAndHasNoStatusRow() {
+        fixture(initial = "", statusText = "")
+        compose.onNodeWithText("输入消息…").assertIsDisplayed()
+        compose.onNodeWithTag("composer-status").assertDoesNotExist()
+    }
+
+    @Test fun absentOperationStatusDoesNotAddARowAboveANonemptyDraft() {
+        fixture(initial = "继续")
+        compose.onNodeWithText("继续").assertIsDisplayed()
+        compose.onNodeWithTag("composer-status").assertDoesNotExist()
+    }
+
     @Test fun emptyDraftKeepsSendDisabled() {
         fixture(initial = "", canSend = false)
         compose.onNodeWithTag("composer-send").assertIsNotEnabled()

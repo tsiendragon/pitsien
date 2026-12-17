@@ -40,11 +40,9 @@ import com.sam.pidash.ui.theme.Tints
 /**
  * The end of the one continuous conversation (docs/conversation-unified-view-plan.md).
  *
- * The main agent's current operation and the real background-command snapshot used to be a
- * permanent band under the title bar plus a view switcher. Both are conversation facts, so they
- * now read as the last lines of the transcript: the agent says what it is doing, the background
- * card says what is still running or how it ended. Nothing here is invented — no duration, no
- * exit code when the protocol has none, and no "unknown" placeholder when there is no record.
+ * The real background-command snapshot and proof-job label remain at the end of the conversation.
+ * The main agent's current operation is displayed inside the composer pill. Background records
+ * use only protocol data — no duration, synthesized exit code or "unknown" placeholder.
  */
 
 /** Background task lifecycle as the extension publishes it (`BackgroundTaskState`). */
@@ -126,13 +124,13 @@ internal fun backgroundSummary(snapshot: LiveBackgroundSnapshot?): BackgroundSum
 }
 
 /**
- * The agent's own status line at the end of the conversation.
+ * The agent's operation status for the composer.
  *
  * The operation text already names the running tool (via `operationLabel`), so when the
- * transcript itself shows a running tool summary the line would repeat it — then it stays
- * hidden. No text, no line.
+ * transcript itself shows a running tool summary the composer would repeat it — then it stays
+ * hidden. No text, no status.
  */
-internal fun conversationStatusLine(operationText: String?, runningStepRows: Int): String? =
+internal fun composerOperationStatus(operationText: String?, runningStepRows: Int): String? =
     operationText?.trim()?.takeIf { it.isNotEmpty() && runningStepRows <= 0 }
 
 /**
@@ -143,45 +141,19 @@ internal fun conversationStatusLine(operationText: String?, runningStepRows: Int
  * append this tail (docs/conversation-unified-view-plan.md).
  */
 internal data class ConversationTail(
-    val statusLine: String? = null,
     val background: BackgroundSummary? = null,
     /** Cached snapshot, reconnect or a lost backend: the card must say it is the last sync. */
     val backgroundStale: Boolean = false,
     /** `LiveProofJobs` label, kept from the status band so the entry does not disappear. */
     val proofJobs: String? = null,
 ) {
-    val rowCount: Int get() = listOfNotNull(statusLine, background, proofJobs).size
+    val rowCount: Int get() = listOfNotNull(background, proofJobs).size
     val isEmpty: Boolean get() = rowCount == 0
 }
 
-internal const val ConversationStatusLineTag = "conversation-status-line"
 internal const val ConversationBackgroundTag = "conversation-background"
 internal const val ConversationProofJobsTag = "conversation-proof-jobs"
 
-/** One muted line: the pulsing dot plus the agent's own current operation, nothing else. */
-@Composable
-internal fun ConversationStatusLine(text: String, modifier: Modifier = Modifier) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier = modifier.fillMaxWidth()
-            .testTag(ConversationStatusLineTag)
-            .semantics(mergeDescendants = true) { contentDescription = text }
-            .heightIn(min = 32.dp)
-            .padding(horizontal = Spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-    ) {
-        PulsingDot(scheme.primary, size = 6.dp)
-        Text(
-            text,
-            modifier = Modifier.weight(1f),
-            style = PiType.caption,
-            color = scheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
 
 /**
  * Background commands as one card at the end of the conversation: real running count while it

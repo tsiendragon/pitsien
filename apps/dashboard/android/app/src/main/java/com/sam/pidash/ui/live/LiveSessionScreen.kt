@@ -611,14 +611,14 @@ fun LiveSessionScreen(
     }
     // Expansion used to live above the list for the "完整" view; the conversation's tool runs
     // now open their own step sheet, so the reader's expansion state is gone with it.
-    // The real end of the conversation, appended as one list item: the agent's own current
-    // operation (only when no running tool summary already says it) and the background card.
+    // The real end of the conversation, appended as one list item: the background card and
+    // proof-job entry. The agent's operation status is shown inside the composer instead.
     val runningStepRows = conversationRows.count { it is ConversationRow.Tools && it.running > 0 }
+    val composerOperationText = composerOperationStatus(operationText, runningStepRows)
     val backgroundTail = remember(background) { backgroundSummary(background) }
     val backgroundStale = backgroundTail != null && !workState.isLive
     // Delegated work belongs to transcript rows, never to this appended tail.
     val conversationTail = ConversationTail(
-        statusLine = conversationStatusLine(operationText, runningStepRows),
         background = backgroundTail,
         backgroundStale = backgroundStale,
         proofJobs = workState.proofJobsLabel,
@@ -1404,6 +1404,7 @@ fun LiveSessionScreen(
                     ImageAttachments.validate(attachments) == null
                 ComposerPill(
                     draft = draft,
+                    statusText = composerOperationText,
                     onDraftChange = { draft = it },
                     enabled = !busy,
                     canSend = canSend,
