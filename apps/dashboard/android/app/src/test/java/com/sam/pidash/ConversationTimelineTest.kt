@@ -52,6 +52,7 @@ import com.sam.pidash.ui.live.MessageBodyTag
 import com.sam.pidash.ui.live.MessageBubbleTag
 import com.sam.pidash.ui.live.MessageContentSheetTag
 import com.sam.pidash.ui.live.MessageContentTitle
+import com.sam.pidash.ui.live.NativeMessageCard
 import com.sam.pidash.ui.live.StepListTag
 import com.sam.pidash.ui.live.WorkSummaryTitle
 import com.sam.pidash.ui.live.WorkflowDetailSheetTag
@@ -778,6 +779,46 @@ class ConversationTimelineTest {
         // The conversation kept its clipped shape: the door is still the way in.
         scrollTo(hasText("展开全文（60 行）"))
         compose.onAllNodesWithText("第 60 行结论").assertCountEquals(0)
+    }
+
+    @Test
+    fun omittedCodeBlockLeavesOnlyItsOwnExpandDoor() {
+        val code = (1..60).joinToString("\n") { "val line$it = $it" }
+        fixture(items = listOf(reply("a", "先看实现：\n```kotlin\n$code\n```")))
+
+        scrollTo(hasText("代码较长，展开全文查看"))
+        compose.onAllNodesWithText("展开全文", substring = true).assertCountEquals(1)
+        compose.onAllNodesWithText("展开全文（", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithContentDescription("展开全文，共", substring = true).assertCountEquals(0)
+
+        // The one remaining door keeps the compact assistant's full-text sheet behavior.
+        compose.onNodeWithText("代码较长，展开全文查看").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(MessageContentSheetTag).assertExists()
+        compose.onNodeWithTag(MessageContentSheetTag)
+            .performScrollToNode(hasText("val line60 = 60", substring = true))
+        compose.onNode(hasText("val line60 = 60", substring = true)).assertExists()
+    }
+
+    @Test
+    fun omittedCodeBlockLeavesOnlyItsOwnExpandDoorOutsideCompactMode() {
+        val code = (1..60).joinToString("\n") { "val line$it = $it" }
+        compose.setContent {
+            PiDashTheme {
+                NativeMessageCard(
+                    item = reply("a", "先看实现：\n```kotlin\n$code\n```"),
+                    onOpenPath = {},
+                    onOpenUrl = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("代码较长，展开全文查看").assertExists()
+        compose.onAllNodesWithText("展开全部", substring = true).assertCountEquals(0)
+        compose.onNodeWithText("代码较长，展开全文查看").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("收起").assertExists()
+        compose.onNodeWithText("val line60 = 60", substring = true).assertExists()
     }
 
     @Test

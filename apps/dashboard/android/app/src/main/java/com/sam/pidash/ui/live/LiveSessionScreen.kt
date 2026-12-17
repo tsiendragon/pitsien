@@ -123,6 +123,19 @@ import kotlinx.coroutines.flow.first
 import java.io.IOException
 import kotlin.math.roundToInt
 
+/** Composer-local status; the operation text belongs only to the conversation tail. */
+internal fun composerStatusLine(
+    busy: Boolean,
+    sessionRunning: Boolean,
+    owned: Boolean,
+    hasOperationText: Boolean,
+): String? = when {
+    busy -> "处理中…"
+    owned -> "本机接管中"
+    sessionRunning && !hasOperationText -> "运行中…"
+    else -> null
+}
+
 private data class LiveScrollObservation(
     val scrolling: Boolean,
     val automatic: Boolean,
@@ -1187,12 +1200,12 @@ fun LiveSessionScreen(
                         }
                     }
                 }
-                val liveLine = operationText ?: when {
-                    busy -> "处理中…"
-                    sessionRunning -> "运行中…"
-                    owned -> "本机接管中"
-                    else -> null
-                }
+                val liveLine = composerStatusLine(
+                    busy = busy,
+                    sessionRunning = sessionRunning,
+                    owned = owned,
+                    hasOperationText = !operationText.isNullOrBlank(),
+                )
                 if (voiceHand != VoiceHand.OFF && voiceState.phase != VoiceInputPhase.Idle) {
                     val voiceLine = when (voiceState.phase) {
                         VoiceInputPhase.Connecting -> "正在连接语音识别…"
@@ -1209,23 +1222,24 @@ fun LiveSessionScreen(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (liveLine != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (sessionRunning || busy) {
-                        PulsingDot(MaterialTheme.colorScheme.primary, size = 5.dp)
-                        Spacer(Modifier.size(6.dp))
-                    }
-                    Text(
-                        liveLine,
-                        modifier = Modifier.weight(1f),
-                        style = PiType.action,
-                        color = if (operationText != null) MaterialTheme.colorScheme.onSurface
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (sessionRunning && heldElsewhere) {
-                        Spacer(Modifier.size(6.dp))
-                        Text("其他端控制中", style = PiType.action, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (liveLine != null || (sessionRunning && heldElsewhere)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (sessionRunning || busy) {
+                            PulsingDot(MaterialTheme.colorScheme.primary, size = 5.dp)
+                            Spacer(Modifier.size(6.dp))
+                        }
+                        if (liveLine != null) Text(
+                            liveLine,
+                            modifier = Modifier.weight(1f),
+                            style = PiType.action,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        ) else Spacer(Modifier.weight(1f))
+                        if (sessionRunning && heldElsewhere) {
+                            Spacer(Modifier.size(6.dp))
+                            Text("其他端控制中", style = PiType.action, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
                 // Collapse this auxiliary row while not editing; its actions remain in the + menu.

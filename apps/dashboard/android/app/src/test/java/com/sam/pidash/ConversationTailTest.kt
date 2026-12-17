@@ -43,6 +43,7 @@ import com.sam.pidash.ui.live.WorkSummaryTitle
 import com.sam.pidash.ui.live.backgroundOutsideTimeline
 import com.sam.pidash.ui.live.backgroundSummary
 import com.sam.pidash.ui.live.conversationItemCount
+import com.sam.pidash.ui.live.composerStatusLine
 import com.sam.pidash.ui.live.conversationStatusLine
 import com.sam.pidash.ui.live.groupConversation
 import com.sam.pidash.ui.theme.PiDashTheme
@@ -208,6 +209,30 @@ class ConversationTailTest {
     }
 
     /* ------------------------------------------------------------ status line */
+
+    @Test
+    fun operationTextNeverRepeatsInTheComposerStatus() {
+        assertEquals("本机接管中", composerStatusLine(
+            busy = false, sessionRunning = true, owned = true, hasOperationText = true,
+        ))
+        assertNull(composerStatusLine(
+            busy = false, sessionRunning = true, owned = false, hasOperationText = true,
+        ))
+        assertEquals("正在回复…", conversationStatusLine("正在回复…", runningStepRows = 0))
+
+        assertEquals("处理中…", composerStatusLine(
+            busy = true, sessionRunning = true, owned = true, hasOperationText = true,
+        ))
+        assertEquals("本机接管中", composerStatusLine(
+            busy = false, sessionRunning = false, owned = true, hasOperationText = false,
+        ))
+        assertEquals("运行中…", composerStatusLine(
+            busy = false, sessionRunning = true, owned = false, hasOperationText = false,
+        ))
+        assertNull(composerStatusLine(
+            busy = false, sessionRunning = false, owned = false, hasOperationText = false,
+        ))
+    }
 
     @Test
     fun statusLineStaysHiddenWhileAToolSummaryAlreadySaysIt() {

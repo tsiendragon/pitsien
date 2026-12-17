@@ -463,7 +463,7 @@ internal fun NativeMessageCard(
                             if (omission != null) OmittedBlockNotice(omission) { sheetItemId = item.id }
                             // Outside the MoreVert menu and under the clipped body: a long reply
                             // always says in words how to read all of it.
-                            if (long && !expanded) MessageExpandAction(
+                            else if (long && !expanded) MessageExpandAction(
                                 lineCount = preview.lineCount,
                                 onClick = { sheetItemId = item.id },
                             )
@@ -529,7 +529,7 @@ internal fun NativeMessageCard(
                 style = PiType.body.copy(color = if (item.isError) scheme.error else scheme.onSurface),
             )
             if (omission != null) OmittedBlockNotice(omission) { expanded = true }
-            if (long) MetaAction(if (expanded) "收起" else "展开全部（${preview.lineCount} 行）", { expanded = !expanded })
+            else if (long) MetaAction(if (expanded) "收起" else "展开全部（${preview.lineCount} 行）", { expanded = !expanded })
         }
         if (item.isError && item.text.isBlank()) Text("出错了", style = PiType.meta, color = scheme.error)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {

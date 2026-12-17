@@ -14,8 +14,8 @@ android {
         applicationId = "com.sam.pidash"
         minSdk = 26
         targetSdk = 35
-        versionCode = 148
-        versionName = "5.114"
+        versionCode = 149
+        versionName = "5.115"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
