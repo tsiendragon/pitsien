@@ -769,7 +769,7 @@ private fun inlineTextForMeasurement(inlines: List<MdInline>): AnnotatedString =
                         fontFamily = PiType.codeFamily,
                         fontFeatureSettings = PiType.codeFeatureSettings,
                     ))
-                    append(" "); append(node.value); append(" ")
+                    append(' '); append(node.value); append(' ')
                     pop()
                 }
                 is MdInline.Strong -> emit(node.children, (style ?: SpanStyle()).copy(fontWeight = FontWeight.Bold))
@@ -995,8 +995,9 @@ private val URL_TOKEN = Regex("https?://[^\\s<>()\\[\\]]+")
 
 /**
  * Android's inter-word justification has nothing to stretch in continuous CJK prose. Distribute
- * only its remaining space over ordinary, non-code glyphs. Measurement is synchronous and bounded;
- * the original string and every annotation/tap index stay unchanged.
+ * its remaining space after CJK glyphs and at ordinary word spaces, never inside an ASCII word.
+ * Hard line breaks and code glyphs keep their natural advance. Measurement is synchronous and
+ * bounded; the original string and every annotation/tap index stay unchanged.
  */
 private fun cjkJustifiedText(
     text: AnnotatedString,
@@ -1009,8 +1010,7 @@ private fun cjkJustifiedText(
     val codeRanges = text.spanStyles.filter { it.item.fontFamily == PiType.codeFamily }
     fun stretchable(index: Int): Boolean {
         val char = text[index]
-        return !char.isWhitespace() && char != '\u200B' && char != '\u200C' &&
-            char != '\u200D' && char != '\uFEFF' &&
+        return (char == ' ' || char in '\u2E80'..'\u9FFF' || char in '\uF900'..'\uFAFF') &&
             codeRanges.none { index >= it.start && index < it.end }
     }
     fun measure(spacings: FloatArray): Pair<AnnotatedString, TextLayoutResult> {
@@ -1034,8 +1034,11 @@ private fun cjkJustifiedText(
             constraints = Constraints(maxWidth = widthPx),
         )
     }
+    fun justifiableLine(layout: TextLayoutResult, line: Int): Boolean =
+        line < layout.lineCount - 1 && text[layout.getLineEnd(line) - 1] != '\n'
+
     fun residualScore(layout: TextLayoutResult): Float =
-        (0 until layout.lineCount - 1).maxOfOrNull { line ->
+        (0 until layout.lineCount - 1).filter { justifiableLine(layout, it) }.maxOfOrNull { line ->
             kotlin.math.abs(widthPx - layout.getLineRight(line))
         } ?: 0f
 
@@ -1047,13 +1050,14 @@ private fun cjkJustifiedText(
         // One pixel of slack avoids Android's wrap rounding turning an exactly full line into
         // an extra line; the visible edge is still within the justification tolerance.
         val residual = widthPx - original.getLineRight(line) - 1f
-        if (residual < 1f) continue
+        if (residual < 1f || !justifiableLine(original, line)) continue
         val start = original.getLineStart(line)
         val end = original.getLineEnd(line)
         val indices = (start until end).filter(::stretchable)
-        // Letter spacing adds advance after its glyph. Leave the last glyph untouched so the
-        // residual is distributed over gaps inside the line, not beyond its right edge.
-        val gaps = indices.dropLast(1)
+        // Letter spacing adds advance after its glyph. Exclude only an actual line-end glyph;
+        // dropping the last stretchable index unconditionally also loses an internal word space
+        // when the line ends in an ASCII word.
+        val gaps = indices.filter { it < end - 1 }
         if (gaps.isEmpty()) continue
         val correction = residual / gaps.size
         gaps.forEach { index -> spacings[index] = correction }
@@ -1062,11 +1066,11 @@ private fun cjkJustifiedText(
         for (iteration in 0 until 3) {
             val (_, candidate) = measure(spacings)
             val actualLine = candidate.getLineForOffset(start)
-            if (actualLine >= candidate.lineCount - 1) break
+            if (!justifiableLine(candidate, actualLine)) break
             val remaining = widthPx - candidate.getLineRight(actualLine)
             if (remaining >= 0f && remaining < 2f) break
             val actualEnd = candidate.getLineEnd(actualLine).coerceAtMost(end)
-            val actual = (start until actualEnd).filter(::stretchable).dropLast(1)
+            val actual = (start until actualEnd).filter { stretchable(it) && it < actualEnd - 1 }
             if (actual.isEmpty()) break
             val delta = (remaining - 1f) / actual.size
             actual.forEach { index -> spacings[index] = (spacings[index] + delta).coerceAtLeast(0f) }
@@ -1131,21 +1135,28 @@ private fun InlineText(
         style,
         hasInlineMath = inlineContent.keys.any { it.startsWith(MATH_PLACEHOLDER) },
     )
+    // Justify on MarkdownBody's public style selects our synchronous distribution below. The
+    // platform must not also stretch word spaces or the line before a hard break.
+    val renderStyle = if (style.textAlign == TextAlign.Justify) {
+        textStyle.copy(textAlign = TextAlign.Start)
+    } else {
+        textStyle
+    }
     if (style.textAlign == TextAlign.Justify && inlineContent.isEmpty() && softWrap) {
         val measurer = rememberTextMeasurer()
         BoxWithConstraints(modifier) {
             val widthPx = with(density) { maxWidth.roundToPx() }
-            val justified = remember(annotated, textStyle, maxWidth, density, measurer) {
-                cjkJustifiedText(annotated, textStyle, widthPx, density, measurer)
+            val justified = remember(annotated, renderStyle, maxWidth, density, measurer) {
+                cjkJustifiedText(annotated, renderStyle, widthPx, density, measurer)
             }
             Text(
                 text = justified,
-                style = textStyle,
+                style = renderStyle,
                 softWrap = true,
                 onTextLayout = { layout = it },
                 // Keep pointer handling on the Text itself: SelectionContainer consumes child
                 // events, so a BoxWithConstraints-level detector would never receive the tap.
-                // Natural width also keeps a short link's hit bounds on the actual glyphs.
+                // Natural width keeps a short link's hit bounds on the actual glyphs.
                 modifier = tapModifier,
             )
         }
@@ -1248,7 +1259,7 @@ private fun buildInline(
                         fontFeatureSettings = PiType.codeFeatureSettings,
                         background = codeBackground,
                     ))
-                    append(" "); append(node.value); append(" ")
+                    append(' '); append(node.value); append(' ')
                     pop()
                 }
                 is MdInline.Strong -> emit(node.children, (style ?: SpanStyle()).copy(fontWeight = FontWeight.Bold))
