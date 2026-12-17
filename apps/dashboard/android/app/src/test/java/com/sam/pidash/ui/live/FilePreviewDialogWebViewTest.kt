@@ -106,6 +106,7 @@ class FilePreviewDialogWebViewTest {
 
     @Test fun htmlOpensInPreviewWithASourceSwitch() {
         var dismissed = false
+        var downloaded = false
         compose.setContent {
             PiDashTheme {
                 FilePreviewDialog(
@@ -113,6 +114,7 @@ class FilePreviewDialogWebViewTest {
                     content = mockHtml,
                     onOpenPath = {},
                     onOpenUrl = {},
+                    onDownload = { downloaded = true },
                     onDismiss = { dismissed = true },
                 )
             }
@@ -122,6 +124,13 @@ class FilePreviewDialogWebViewTest {
         compose.onNodeWithText("源码").assertIsDisplayed()
         // The HTML source is not rendered as escaped text until the user asks for it.
         compose.onNodeWithText("已交给浏览器打开", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("下载").performClick()
+        compose.runOnIdle {
+            assertTrue(downloaded)
+            assertFalse(dismissed)
+        }
+        compose.onNodeWithText("预览").assertIsDisplayed()
+        compose.onNodeWithText("源码").assertIsDisplayed()
         compose.onNodeWithText("关闭").performClick()
         compose.runOnIdle { assertTrue(dismissed) }
     }
@@ -134,6 +143,7 @@ class FilePreviewDialogWebViewTest {
                     content = "<h1>Mock 预览</h1>",
                     onOpenPath = {},
                     onOpenUrl = {},
+                    onDownload = {},
                     onDismiss = {},
                 )
             }
@@ -152,6 +162,7 @@ class FilePreviewDialogWebViewTest {
                     content = null,
                     onOpenPath = {},
                     onOpenUrl = {},
+                    onDownload = {},
                     onDismiss = {},
                 )
             }
@@ -167,6 +178,7 @@ class FilePreviewDialogWebViewTest {
                     content = "   \n",
                     onOpenPath = {},
                     onOpenUrl = {},
+                    onDownload = {},
                     onDismiss = {},
                 )
             }
@@ -183,6 +195,7 @@ class FilePreviewDialogWebViewTest {
                     content = "# 标题\n\n正文段落",
                     onOpenPath = {},
                     onOpenUrl = {},
+                    onDownload = {},
                     onDismiss = {},
                 )
             }
@@ -200,6 +213,7 @@ class FilePreviewDialogWebViewTest {
                     content = "line one\nline two",
                     onOpenPath = {},
                     onOpenUrl = {},
+                    onDownload = {},
                     onDismiss = {},
                 )
             }

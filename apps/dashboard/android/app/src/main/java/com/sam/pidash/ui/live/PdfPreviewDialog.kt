@@ -100,7 +100,7 @@ private fun PdfPage(document: PdfDocument, index: Int) {
 
 /** In-app PDF viewer: pages render to bitmaps, so no external PDF app or file URL is needed. */
 @Composable
-internal fun PdfPreviewDialog(path: String, bytes: ByteArray, onDismiss: () -> Unit) {
+internal fun PdfPreviewDialog(path: String, bytes: ByteArray, onDownload: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var document by remember(path) { mutableStateOf<PdfDocument?>(null) }
     var error by remember(path) { mutableStateOf<String?>(null) }
@@ -137,6 +137,7 @@ internal fun PdfPreviewDialog(path: String, bytes: ByteArray, onDismiss: () -> U
             Column(Modifier.fillMaxSize().padding(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SelectionContainer { Text(path, Modifier.weight(1f), style = PiType.action, maxLines = 2) }
+                    TextButton(onClick = onDownload) { Text("下载") }
                     TextButton(onClick = onDismiss) { Text("关闭") }
                 }
                 HorizontalDivider()

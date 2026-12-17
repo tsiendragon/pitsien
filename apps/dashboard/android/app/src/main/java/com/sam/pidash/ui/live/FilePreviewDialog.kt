@@ -63,6 +63,7 @@ internal fun FilePreviewDialog(
     content: String?,
     onOpenPath: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onDownload: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val html = isHtmlPreviewPath(path)
@@ -73,6 +74,7 @@ internal fun FilePreviewDialog(
             Column(Modifier.fillMaxSize().padding(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SelectionContainer { Text(path, Modifier.weight(1f), style = PiType.action, maxLines = 2) }
+                    TextButton(onClick = onDownload) { Text("下载") }
                     TextButton(onClick = onDismiss) { Text("关闭") }
                 }
                 if (html) {

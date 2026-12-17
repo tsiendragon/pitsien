@@ -2,6 +2,7 @@ package com.sam.pidash.ui.live
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.provider.DocumentsContract
 import androidx.core.app.ActivityCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -60,6 +61,8 @@ import com.sam.pidash.data.local.DiagnosticsConnectionState
 import com.sam.pidash.data.local.VoiceHand
 import com.sam.pidash.data.remote.FileAttachments
 import com.sam.pidash.data.remote.ImageAttachments
+import com.sam.pidash.data.remote.downloadFileName
+import com.sam.pidash.data.remote.isBinaryDownloadPath
 import com.sam.pidash.data.voice.VoiceInputController
 import com.sam.pidash.domain.model.LiveImage
 import androidx.compose.material3.*
@@ -129,6 +132,8 @@ private data class LiveScrollObservation(
     val lastEnd: Int,
     val viewportEnd: Int,
 )
+
+private data class PendingFileDownload(val path: String, val bytes: ByteArray)
 
 private sealed interface LivePreviewState {
     val path: String
@@ -206,6 +211,8 @@ fun LiveSessionScreen(
     var preview by remember(sessionKey) { mutableStateOf<LivePreviewState?>(null) }
     var previewError by remember(sessionKey) { mutableStateOf<String?>(null) }
     var previewRequest by remember(sessionKey) { mutableIntStateOf(0) }
+    var pendingDownload by remember(sessionKey) { mutableStateOf<PendingFileDownload?>(null) }
+    var downloadingFile by remember(sessionKey) { mutableStateOf(false) }
     var fullDetailLoading by remember(sessionKey) { mutableStateOf(false) }
     var fullDetailError by remember(sessionKey) { mutableStateOf<String?>(null) }
     var busy by remember(sessionKey) { mutableStateOf(false) }
@@ -441,6 +448,28 @@ fun LiveSessionScreen(
                         )
                         else -> notice = "不支持：$name${mime?.let { "（$it）" } ?: ""}。支持图片、PDF、文本文件、Word 与 Excel。"
                     }
+                }
+            }
+        }
+    }
+    // Fetch the complete bounded body before SAF creates the destination, so a failed download
+    // never creates an empty/partial target. A write failure removes that target when possible.
+    val downloadSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val download = pendingDownload
+        pendingDownload = null
+        when {
+            download == null -> Unit
+            uri == null -> notice = "已取消保存，未写入本地文件"
+            else -> scope.launch {
+                notice = withContext(Dispatchers.IO) {
+                    saveDownloadedBytes(
+                        bytes = download.bytes,
+                        openTarget = { context.contentResolver.openOutputStream(uri, "wt") },
+                        deleteTarget = { DocumentsContract.deleteDocument(context.contentResolver, uri) },
+                    ).fold(
+                        onSuccess = { "已保存：${downloadFileName(download.path)}" },
+                        onFailure = { error -> error.message ?: "保存文件失败" },
+                    )
                 }
             }
         }
@@ -732,6 +761,23 @@ fun LiveSessionScreen(
         preview = null
     }
 
+    fun startFileDownload(path: String) {
+        if (downloadingFile) {
+            notice = "已有文件正在下载，请稍候"
+            return
+        }
+        downloadingFile = true
+        notice = "正在下载：${downloadFileName(path)}"
+        scope.launch {
+            val loaded = live.downloadFile(sessionKey.backendId, path)
+            downloadingFile = false
+            loaded.fold(
+                onSuccess = { bytes -> pendingDownload = PendingFileDownload(path, bytes) },
+                onFailure = { error -> notice = "下载失败：${error.message ?: "请检查服务器"}" },
+            )
+        }
+    }
+
     fun loadFullDetail() {
         if (fullDetailLoading || detail?.compact != true) return
         fullDetailLoading = true
@@ -751,6 +797,12 @@ fun LiveSessionScreen(
         val resolved = FileLinkPath.resolve(path, cwd)
         if (resolved == null) {
             previewError = "无法识别文件路径：$path"
+            return
+        }
+        if (isBinaryDownloadPath(resolved)) {
+            closePreview()
+            notice = "此类型不支持文本预览，将下载原文件：${downloadFileName(resolved)}"
+            startFileDownload(resolved)
             return
         }
         val request = ++previewRequest
@@ -774,6 +826,10 @@ fun LiveSessionScreen(
                 },
             )
         }
+    }
+
+    LaunchedEffect(pendingDownload) {
+        pendingDownload?.let { downloadSaver.launch(downloadFileName(it.path)) }
     }
 
     // Every action reports through one channel: a snackbar that leaves on its own, so the
@@ -1959,12 +2015,13 @@ fun LiveSessionScreen(
         }
         preview?.let { current ->
             when (current) {
-                is LivePreviewState.Pdf -> PdfPreviewDialog(current.path, current.bytes, ::closePreview)
+                is LivePreviewState.Pdf -> PdfPreviewDialog(current.path, current.bytes, { startFileDownload(current.path) }, ::closePreview)
                 is LivePreviewState.Loading, is LivePreviewState.Text -> FilePreviewDialog(
                     path = current.path,
                     content = (current as? LivePreviewState.Text)?.content,
                     onOpenPath = ::openPathPreview,
                     onOpenUrl = ::openExternalUrl,
+                    onDownload = { startFileDownload(current.path) },
                     onDismiss = ::closePreview,
                 )
             }

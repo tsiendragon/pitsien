@@ -106,7 +106,7 @@ class LiveSessionClient(
     }
 
     /** Raw bytes for the native PDF renderer; the server sends them only for `raw=1`. */
-    suspend fun readBinaryFile(path: String, maxBytes: Int = 32 * 1024 * 1024): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun readBinaryFile(path: String, maxBytes: Long = 32L * 1024 * 1024): ByteArray = withContext(Dispatchers.IO) {
         require(filePathValid(path)) { "无效文件路径" }
         val query = java.net.URLEncoder.encode(path, "UTF-8")
         executeBytes(request("/api/file-read?raw=1&path=" + query), maxBytes)
@@ -124,7 +124,7 @@ class LiveSessionClient(
             return text
         }
     }
-    private fun executeBytes(request: Request, limit: Int): ByteArray {
+    private fun executeBytes(request: Request, limit: Long): ByteArray {
         http.newCall(request).execute().use { response ->
             val body = response.body
             val declared = body?.contentLength() ?: 0L
@@ -145,10 +145,47 @@ class LiveSessionClient(
             if (contentType.startsWith("text/", ignoreCase = true) || contentType.contains("json", ignoreCase = true)) {
                 throw IOException("服务器没有返回 PDF 原始数据；请更新并重启 Dashboard")
             }
-            val bytes = body.bytes()
-            if (bytes.size > limit) throw IOException("文件过大，无法在 App 内预览")
-            return bytes
+            return readBytesBounded(body, limit, "文件过大，无法在 App 内预览")
         }
+    }
+
+    /** Download any referenced local file as bytes; never decode its body as preview text. */
+    suspend fun downloadFile(path: String, maxBytes: Long = 64L * 1024 * 1024): ByteArray = withContext(Dispatchers.IO) {
+        require(filePathValid(path)) { "无效文件路径" }
+        require(maxBytes > 0) { "下载大小上限必须大于零" }
+        val query = java.net.URLEncoder.encode(path, "UTF-8")
+        executeDownload(request("/api/local-file/download?path=" + query), maxBytes)
+    }
+
+    private fun executeDownload(request: Request, limit: Long): ByteArray {
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                val text = responseText(response)
+                val parsed = runCatching { pidashJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+                val code = parsed?.get("error")?.jsonPrimitive?.contentOrNull ?: "file_download_failed"
+                if (response.code == 401 && code == "authentication_required") cookies.save(backend, null)
+                throw LiveApiException(response.code, code, when (response.code) {
+                    404 -> "文件不存在或已被删除"
+                    403 -> "服务器拒绝下载该文件"
+                    401 -> "Live 授权失效或服务器凭据无效，请检查连接并重新配对"
+                    413 -> "文件过大，无法下载到 App"
+                    else -> "下载文件失败：HTTP ${response.code}"
+                })
+            }
+            val body = response.body ?: throw IOException("服务器没有返回文件内容")
+            if (body.contentLength() > limit) throw IOException("文件过大，无法下载到 App")
+            // res.download uses the extension MIME (application/zip, text/plain, JSON, …).
+            // Every successful body is opaque bytes; a text MIME must not become a preview or an error.
+            return readBytesBounded(body, limit, "文件过大，无法下载到 App")
+        }
+    }
+
+    private fun readBytesBounded(body: ResponseBody, limit: Long, message: String): ByteArray {
+        require(limit in 1..Int.MAX_VALUE) { "无效文件大小上限" }
+        val source = body.source()
+        source.request(limit + 1L)
+        if (source.buffer.size > limit) throw IOException(message)
+        return source.readByteArray()
     }
 
     suspend fun get(path: String): JsonObject = withContext(Dispatchers.IO) {

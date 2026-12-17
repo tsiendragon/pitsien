@@ -118,6 +118,95 @@ class LiveSessionClientTest {
         assertEquals("/api/file-read", calls.single().path)
     }
 
+    @Test fun fileDownloadUsesEncodedPathFixedOriginAndBothCredentials() = runBlocking {
+        cookies.save(backend, cookie)
+        val payload = byteArrayOf(0x50, 0x4b, 0, 1, -1)
+        var rawQuery: String? = null
+        handler = {
+            rawQuery = it.requestURI.rawQuery
+            replyBytes(it, payload, "application/zip")
+        }
+        val bytes = client.downloadFile("/tmp/知识库/a+b & report.zip")
+        assertArrayEquals(payload, bytes)
+        assertEquals("path=%2Ftmp%2F%E7%9F%A5%E8%AF%86%E5%BA%93%2Fa%2Bb+%26+report.zip", rawQuery)
+        assertEquals("GET", calls.single().method)
+        assertEquals("/api/local-file/download", calls.single().path)
+        assertEquals(backend.baseUrl, calls.single().origin)
+        assertEquals("Bearer edge-fixture", calls.single().authorization)
+        assertEquals("pi_live_session=$cookie", calls.single().cookie)
+    }
+
+    @Test fun fileDownloadMapsReadableErrorsAndClearsOnlyExpiredLiveAuthorization() = runBlocking {
+        cookies.save(backend, cookie)
+        mapOf(
+            404 to "文件不存在",
+            403 to "拒绝下载",
+            401 to "授权失效",
+            413 to "文件过大",
+            500 to "HTTP 500",
+        ).forEach { (status, message) ->
+            handler = { reply(it, """{"error":"download_fixture"}""", status) }
+            val error = runCatching { client.downloadFile("/tmp/archive.zip") }.exceptionOrNull()
+            assertTrue("HTTP $status: ${error?.message}", error is LiveApiException && error.message.orEmpty().contains(message))
+        }
+        assertTrue("an edge/ordinary 401 must not erase the paired cookie", client.authorized)
+        handler = { reply(it, """{"error":"authentication_required"}""", 401) }
+        assertTrue(runCatching { client.downloadFile("/tmp/archive.zip") }.isFailure)
+        assertFalse(client.authorized)
+    }
+
+    @Test fun fileDownloadRejectsDeclaredAndUndeclaredOversizeBodies() = runBlocking {
+        handler = {
+            it.sendResponseHeaders(200, 33)
+            it.close()
+        }
+        val declared = runCatching { client.downloadFile("/tmp/archive.zip", maxBytes = 32) }.exceptionOrNull()
+        assertTrue(declared?.message.orEmpty().contains("文件过大"))
+
+        handler = {
+            it.sendResponseHeaders(200, -1)
+            it.responseBody.use { output -> output.write(ByteArray(33)) }
+        }
+        val streamed = runCatching { client.downloadFile("/tmp/archive.zip", maxBytes = 32) }.exceptionOrNull()
+        assertTrue(streamed?.message.orEmpty().contains("文件过大"))
+    }
+
+    @Test fun fileDownloadTreatsEverySuccessfulMimeAsOpaqueBytesAndNeverFollowsRedirects() = runBlocking {
+        listOf(
+            "application/zip", "application/octet-stream", "application/vnd.example.binary",
+            "text/plain", "text/plain; charset=utf-8", "application/json", "application/problem+json",
+        ).forEach { mime ->
+            val payload = "content served as $mime".toByteArray()
+            handler = { replyBytes(it, payload, mime) }
+            assertArrayEquals(mime, payload, client.downloadFile("/tmp/file"))
+        }
+
+        val before = calls.size
+        handler = {
+            it.responseHeaders.add("Location", "http://127.0.0.1:1/stolen")
+            reply(it, "{}", 307)
+        }
+        assertTrue(runCatching { client.downloadFile("/tmp/archive.zip") }.isFailure)
+        assertEquals(before + 1, calls.size)
+    }
+
+    @Test fun invalidDownloadPathsFailBeforeSendingCredentials() = runBlocking {
+        cookies.save(backend, cookie)
+        listOf("relative.zip", "/tmp/a\u0000b.zip", "", "/tmp/" + "a".repeat(5000)).forEach { path ->
+            assertTrue(runCatching { client.downloadFile(path) }.isFailure)
+        }
+        assertTrue(runCatching { client.downloadFile("/tmp/a.zip", maxBytes = 0) }.isFailure)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun repositoryExposesTheSameBoundedDownload() = runBlocking {
+        val repo = repository()
+        handler = { replyBytes(it, byteArrayOf(0, 1, 2), "application/octet-stream") }
+        assertArrayEquals(byteArrayOf(0, 1, 2), repo.downloadFile(backend.id, "/tmp/archive.zip").getOrThrow())
+        assertEquals("/api/local-file/download", calls.single().path)
+        assertTrue(calls.none { it.path.endsWith("/claim") || it.path.endsWith("/commands") })
+    }
+
     @Test fun skillsPassTheSessionCwdAndDecodeTheList() = runBlocking {
         var query = ""
         handler = {

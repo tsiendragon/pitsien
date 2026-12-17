@@ -1183,6 +1183,8 @@ class LivePiRepository(
     suspend fun readFile(id: String, path: String): Result<String> = result { client(id).readTextFile(path) }
     /** Raw PDF bytes for the in-app page renderer. */
     suspend fun readFileBytes(id: String, path: String): Result<ByteArray> = result { client(id).readBinaryFile(path) }
+    /** Any host file for the system save-to-document flow; the body is never decoded as text. */
+    suspend fun downloadFile(id: String, path: String): Result<ByteArray> = result { client(id).downloadFile(path) }
     /** Read/write model provider metadata on the Dashboard host. */
     suspend fun modelProviders(id: String): Result<List<ModelProvider>> = result { client(id).modelProviders() }
 
