@@ -16,9 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -53,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -202,13 +201,20 @@ internal fun markdownHeadingStyle(style: TextStyle, level: Int): TextStyle {
 
 @Composable
 private fun Block(block: MdBlock, style: TextStyle, onOpenPath: (String) -> Unit, onOpenUrl: (String) -> Unit) {
+    val quoteLineColor = MaterialTheme.colorScheme.primary.copy(alpha = Tints.Border)
     when (block) {
         is MdBlock.Heading -> InlineText(
             MarkdownParser.inline(block.text),
             markdownHeadingStyle(style, block.level),
             onOpenPath, onOpenUrl,
         )
-        is MdBlock.Paragraph -> InlineText(MarkdownParser.inline(block.text), style, onOpenPath, onOpenUrl)
+        is MdBlock.Paragraph -> InlineText(
+            MarkdownParser.inline(block.text),
+            style.copy(textAlign = TextAlign.Justify),
+            onOpenPath,
+            onOpenUrl,
+            modifier = Modifier.fillMaxWidth(),
+        )
         is MdBlock.Image -> MarkdownImageBlock(block.alt, block.url, style)
         is MdBlock.MathBlock -> MathBlockContent(block.tex, style)
         is MdBlock.Code -> if (block.language.equals("mermaid", ignoreCase = true)) {
@@ -225,7 +231,13 @@ private fun Block(block: MdBlock, style: TextStyle, onOpenPath: (String) -> Unit
                             style = style, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.widthIn(min = 18.dp),
                         )
-                        InlineText(MarkdownParser.inline(item.text), style, onOpenPath, onOpenUrl)
+                        InlineText(
+                            MarkdownParser.inline(item.text),
+                            style.copy(textAlign = TextAlign.Justify),
+                            onOpenPath,
+                            onOpenUrl,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 } else {
                     Row(
@@ -242,18 +254,29 @@ private fun Block(block: MdBlock, style: TextStyle, onOpenPath: (String) -> Unit
                             style = style, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.widthIn(min = 18.dp),
                         )
-                        InlineText(MarkdownParser.inline(item.text), style, onOpenPath, onOpenUrl)
+                        InlineText(
+                            MarkdownParser.inline(item.text),
+                            style.copy(textAlign = TextAlign.Justify),
+                            onOpenPath,
+                            onOpenUrl,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
         }
-        is MdBlock.Quote -> Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-            Box(
-                Modifier.width(2.dp).fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = Tints.Border)),
-            )
+        is MdBlock.Quote -> Box(
+            Modifier.fillMaxWidth().drawBehind {
+                // A drawn rule avoids intrinsic sizing, which cannot measure the synchronous
+                // CJK justification container used by the quote's paragraphs and list items.
+                drawRect(
+                    color = quoteLineColor,
+                    size = size.copy(width = 2.dp.toPx()),
+                )
+            },
+        ) {
             Column(
-                Modifier.padding(start = Spacing.md),
+                Modifier.fillMaxWidth().padding(start = Spacing.md),
             ) {
                 block.blocks.forEachIndexed { index, child ->
                     if (index > 0) Spacer(Modifier.height(blockGap(block.blocks[index - 1], child)))
@@ -970,6 +993,96 @@ private class TapSpan(val start: Int, val end: Int, val url: String?, val path: 
 private val PATH_TOKEN = Regex("(?:~|\\.{0,2})?/[\\w.@~+-]+(?:/[\\w.@~+-]+)*\\.[A-Za-z0-9]{1,8}")
 private val URL_TOKEN = Regex("https?://[^\\s<>()\\[\\]]+")
 
+/**
+ * Android's inter-word justification has nothing to stretch in continuous CJK prose. Distribute
+ * only its remaining space over ordinary, non-code glyphs. Measurement is synchronous and bounded;
+ * the original string and every annotation/tap index stay unchanged.
+ */
+private fun cjkJustifiedText(
+    text: AnnotatedString,
+    style: TextStyle,
+    widthPx: Int,
+    density: Density,
+    measurer: TextMeasurer,
+): AnnotatedString {
+    if (widthPx <= 0 || text.isEmpty()) return text
+    val codeRanges = text.spanStyles.filter { it.item.fontFamily == PiType.codeFamily }
+    fun stretchable(index: Int): Boolean {
+        val char = text[index]
+        return !char.isWhitespace() && char != '\u200B' && char != '\u200C' &&
+            char != '\u200D' && char != '\uFEFF' &&
+            codeRanges.none { index >= it.start && index < it.end }
+    }
+    fun measure(spacings: FloatArray): Pair<AnnotatedString, TextLayoutResult> {
+        val candidate = if (spacings.all { it == 0f }) text else buildAnnotatedString {
+            append(text)
+            var start = 0
+            while (start < spacings.size) {
+                val spacing = spacings[start]
+                var end = start + 1
+                while (end < spacings.size && spacings[end] == spacing) end++
+                if (spacing > 0f) {
+                    addStyle(SpanStyle(letterSpacing = with(density) { spacing.toSp() }), start, end)
+                }
+                start = end
+            }
+        }
+        return candidate to measurer.measure(
+            text = candidate,
+            style = style,
+            softWrap = true,
+            constraints = Constraints(maxWidth = widthPx),
+        )
+    }
+    fun residualScore(layout: TextLayoutResult): Float =
+        (0 until layout.lineCount - 1).maxOfOrNull { line ->
+            kotlin.math.abs(widthPx - layout.getLineRight(line))
+        } ?: 0f
+
+    var (bestText, bestLayout) = measure(FloatArray(text.length))
+    if (bestLayout.lineCount <= 1 || residualScore(bestLayout) < 1f) return bestText
+    val original = bestLayout
+    val spacings = FloatArray(text.length)
+    for (line in 0 until original.lineCount - 1) {
+        // One pixel of slack avoids Android's wrap rounding turning an exactly full line into
+        // an extra line; the visible edge is still within the justification tolerance.
+        val residual = widthPx - original.getLineRight(line) - 1f
+        if (residual < 1f) continue
+        val start = original.getLineStart(line)
+        val end = original.getLineEnd(line)
+        val indices = (start until end).filter(::stretchable)
+        // Letter spacing adds advance after its glyph. Leave the last glyph untouched so the
+        // residual is distributed over gaps inside the line, not beyond its right edge.
+        val gaps = indices.dropLast(1)
+        if (gaps.isEmpty()) continue
+        val correction = residual / gaps.size
+        gaps.forEach { index -> spacings[index] = correction }
+        // Keep this original line independent: if the first estimate moves its last character,
+        // fit only the characters that actually remain on its rendered line.
+        for (iteration in 0 until 3) {
+            val (_, candidate) = measure(spacings)
+            val actualLine = candidate.getLineForOffset(start)
+            if (actualLine >= candidate.lineCount - 1) break
+            val remaining = widthPx - candidate.getLineRight(actualLine)
+            if (remaining >= 0f && remaining < 2f) break
+            val actualEnd = candidate.getLineEnd(actualLine).coerceAtMost(end)
+            val actual = (start until actualEnd).filter(::stretchable).dropLast(1)
+            if (actual.isEmpty()) break
+            val delta = (remaining - 1f) / actual.size
+            actual.forEach { index -> spacings[index] = (spacings[index] + delta).coerceAtLeast(0f) }
+            // The line end and characters that moved into a later visual line retain natural advance.
+            ((actual.lastOrNull()?.plus(1) ?: start) until end).forEach { index -> spacings[index] = 0f }
+        }
+    }
+    val (candidateText, candidateLayout) = measure(spacings)
+    if (candidateLayout.lineCount <= original.lineCount &&
+        residualScore(candidateLayout) < residualScore(bestLayout)) {
+        bestText = candidateText
+        bestLayout = candidateLayout
+    }
+    return bestText
+}
+
 @Composable
 private fun InlineText(
     inlines: List<MdInline>,
@@ -1006,24 +1119,46 @@ private fun InlineText(
         }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    Text(
-        text = annotated,
-        style = withoutFixedLineHeightForInlineMath(
-            style,
-            hasInlineMath = inlineContent.keys.any { it.startsWith(MATH_PLACEHOLDER) },
-        ),
-        softWrap = softWrap,
-        inlineContent = inlineContent,
-        onTextLayout = { layout = it },
-        modifier = if (taps.isEmpty()) modifier else modifier.pointerInput(annotated) {
-            detectTapGestures { offset ->
-                val result = layout ?: return@detectTapGestures
-                val index = result.getOffsetForPosition(offset)
-                val span = taps.firstOrNull { index in it.start until it.end } ?: return@detectTapGestures
-                span.url?.let(onOpenUrl) ?: span.path?.let(onOpenPath)
-            }
-        },
+    val tapModifier = if (taps.isEmpty()) Modifier else Modifier.pointerInput(annotated) {
+        detectTapGestures { offset ->
+            val result = layout ?: return@detectTapGestures
+            val index = result.getOffsetForPosition(offset)
+            val span = taps.firstOrNull { index in it.start until it.end } ?: return@detectTapGestures
+            span.url?.let(onOpenUrl) ?: span.path?.let(onOpenPath)
+        }
+    }
+    val textStyle = withoutFixedLineHeightForInlineMath(
+        style,
+        hasInlineMath = inlineContent.keys.any { it.startsWith(MATH_PLACEHOLDER) },
     )
+    if (style.textAlign == TextAlign.Justify && inlineContent.isEmpty() && softWrap) {
+        val measurer = rememberTextMeasurer()
+        BoxWithConstraints(modifier) {
+            val widthPx = with(density) { maxWidth.roundToPx() }
+            val justified = remember(annotated, textStyle, maxWidth, density, measurer) {
+                cjkJustifiedText(annotated, textStyle, widthPx, density, measurer)
+            }
+            Text(
+                text = justified,
+                style = textStyle,
+                softWrap = true,
+                onTextLayout = { layout = it },
+                // Keep pointer handling on the Text itself: SelectionContainer consumes child
+                // events, so a BoxWithConstraints-level detector would never receive the tap.
+                // Natural width also keeps a short link's hit bounds on the actual glyphs.
+                modifier = tapModifier,
+            )
+        }
+    } else {
+        Text(
+            text = annotated,
+            style = textStyle,
+            softWrap = softWrap,
+            inlineContent = inlineContent,
+            onTextLayout = { layout = it },
+            modifier = modifier.then(tapModifier),
+        )
+    }
 }
 
 /** The placeholder id a formula uses inside the paragraph string. */

@@ -6,6 +6,7 @@ import com.sam.pidash.domain.model.LiveDetail
 import com.sam.pidash.domain.model.LiveSummary
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -213,7 +214,55 @@ class LiveFeaturesTest {
         assertEquals(2, work.workflowsActive)
         assertEquals(1, work.workflowsFailed)
         assertEquals("1 个子 Agent 运行中 · 2 个工作流进行中 · 1 个工作流失败", work.summaryLabel)
+        assertFalse(work.hasAttention)
+        assertEquals(0, work.pendingCount)
+    }
+
+    @Test fun failedAgentsAreHistoryButRealAttentionStillCounts() {
+        val work = decodeSubagentWorkflow(
+            Json.parseToJsonElement("""{"conversations":{"total":4,"needsAttention":3,"items":[
+                {"id":"failed","status":"failed"},
+                {"id":"stalled","status":"running","stalled":true},
+                {"id":"approval","status":"running","needsAttention":true},
+                {"id":"child","status":"running","workflowId":"wf-1","needsAttention":true}
+            ]},"workflows":{"items":[]}}""").jsonObject,
+        )!!
+        assertFalse(work.agents.single { it.id == "failed" }.hasAttention)
+        assertTrue(work.agents.single { it.id == "stalled" }.hasAttention)
+        assertTrue(work.agents.single { it.id == "approval" }.hasAttention)
+        assertEquals(2, work.agentsAttention)
+        assertEquals(2, work.pendingCount)
+        assertFalse(work.agents.any { it.id == "child" })
+        val failedOnly = decodeSubagentWorkflow(Json.parseToJsonElement(
+            """{"conversations":{"items":[{"id":"failed","status":"failed"}]},"workflows":{"items":[]}}""",
+        ).jsonObject)!!
+        assertEquals(0, failedOnly.agentsAttention)
+        assertEquals(0, failedOnly.pendingCount)
+    }
+
+    @Test fun snapshotWithoutItemsUsesItsPublishedNeedsAttentionCount() {
+        val work = decodeSubagentWorkflow(Json.parseToJsonElement(
+            """{"conversations":{"total":2,"running":0,"needsAttention":2},"workflows":{"failed":1}}""",
+        ).jsonObject)!!
+        assertEquals(2, work.agentsAttention)
+        assertEquals(1, work.workflowsFailed)
+        assertEquals(2, work.pendingCount)
+    }
+
+    @Test fun failedWorkflowsAreHistoryAndOnlyPausedWorkflowsArePending() {
+        val work = decodeSubagentWorkflow(Json.parseToJsonElement(
+            """{"conversations":{"items":[]},"workflows":{"items":[
+                {"id":"failed","status":"failed","stages":[]},
+                {"id":"paused","status":"paused","stages":[]}
+            ]}}""",
+        ).jsonObject)!!
+        assertEquals(1, work.workflowsFailed)
+        assertEquals(1, work.workflowsPaused)
+        assertEquals(1, work.pendingCount)
         assertTrue(work.hasAttention)
+        val failedOnly = work.copy(workflowsPaused = 0)
+        assertEquals(0, failedOnly.pendingCount)
+        assertFalse(failedOnly.hasAttention)
     }
 
     @Test fun subagentWorkflowNeedsAPublishedFeatureObject() {

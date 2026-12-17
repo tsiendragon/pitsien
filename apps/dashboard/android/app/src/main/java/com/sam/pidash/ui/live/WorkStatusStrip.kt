@@ -27,9 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.sam.pidash.data.remote.LiveSubagentWorkflow
-import com.sam.pidash.ui.common.FailureGlyph
 import com.sam.pidash.ui.common.PulsingDot
-import com.sam.pidash.ui.common.StatusDot
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Spacing
 
@@ -40,67 +38,34 @@ internal const val WorkStatusStripRunningTag = "work-status-strip-running"
 internal data class WorkStatusStripModel(
     val focusText: String,
     val restText: String = "",
-    val trailingText: String? = null,
-    val failed: Boolean,
-    val pending: Boolean,
-    val running: Boolean,
     val description: String,
 ) {
     val primaryText: String get() = focusText + restText
 }
 
 /**
- * Project only current running/pending work; settled and stale snapshots leave no empty strip.
+ * Project only current running work; attention/failed history stays in the read-only sheet.
  * Aggregate counts remain authoritative when an older snapshot omitted the matching item list.
  */
 internal fun workStatusStrip(work: LiveSubagentWorkflow?, stale: Boolean): WorkStatusStripModel? {
     if (work == null || stale) return null
     val summary = liveWorkSummary(work)
-    if (summary.running == 0 && summary.pending == 0) return null
+    if (summary.running == 0) return null
 
-    val failedItem = summary.pendingItems.firstOrNull { it.failed }
     val focusedRunning = summary.runningItems.firstOrNull()
-    val focusText: String
-    val restText: String
-    if (summary.pending > 0) {
-        if (failedItem != null) {
-            focusText = "${summary.pending} 项待处理"
-            restText = " · ${failedItem.label}失败"
-        } else if (summary.pending == 1 && summary.pendingItems.isNotEmpty()) {
-            focusText = summary.pendingItems.first().label
-            restText = "待处理"
-        } else {
-            focusText = "${summary.pending} 项待处理"
-            restText = ""
-        }
-    } else if (focusedRunning != null) {
-        focusText = focusedRunning.label
-        restText = buildString {
-            if (summary.running > 1) append(" 等 ${summary.running} 项")
-            focusedRunning.progress?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
-        }
-    } else {
-        focusText = "${summary.running} 项进行中"
-        restText = ""
+    val focusText = focusedRunning?.label ?: "${summary.running} 项进行中"
+    val restText = if (focusedRunning == null) "" else buildString {
+        if (summary.running > 1) append(" 等 ${summary.running} 项")
+        focusedRunning.progress?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
     }
-    val trailingText = if (summary.pending > 0 && summary.running > 0) {
-        "${summary.running} 项进行中"
-    } else null
-    val description = buildList {
-        add("查看$WorkSummaryTitle")
-        if (summary.running > 0) add("${summary.running} 项运行中")
-        if (summary.pending > 0) add("${summary.pending} 项待处理")
-        if (failedItem != null) add("${failedItem.label}失败")
-        if (summary.pending == 0) add(focusText + restText)
-    }.joinToString("，")
     return WorkStatusStripModel(
         focusText = focusText,
         restText = restText,
-        trailingText = trailingText,
-        failed = failedItem != null,
-        pending = summary.pending > 0,
-        running = summary.running > 0,
-        description = description,
+        description = listOf(
+            "查看$WorkSummaryTitle",
+            "${summary.running} 项运行中",
+            focusText + restText,
+        ).joinToString("，"),
     )
 }
 
@@ -112,8 +77,8 @@ internal fun WorkStatusStrip(
     modifier: Modifier = Modifier,
 ) {
     val scheme = MaterialTheme.colorScheme
-    val bodyColor = if (model.pending) scheme.error else scheme.onSurfaceVariant
-    val focusColor = if (model.pending) scheme.error else scheme.onSurface
+    val bodyColor = scheme.onSurfaceVariant
+    val focusColor = scheme.onSurface
     val primary = buildAnnotatedString {
         withStyle(SpanStyle(color = focusColor, fontWeight = FontWeight.SemiBold)) {
             append(model.focusText)
@@ -129,11 +94,7 @@ internal fun WorkStatusStrip(
             .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        when {
-            model.failed -> FailureGlyph()
-            model.pending -> StatusDot(scheme.error)
-            else -> PulsingDot(scheme.primary, modifier = Modifier.testTag(WorkStatusStripRunningTag))
-        }
+        PulsingDot(scheme.primary, modifier = Modifier.testTag(WorkStatusStripRunningTag))
         Spacer(Modifier.width(Spacing.sm))
         Text(
             primary,
@@ -144,16 +105,6 @@ internal fun WorkStatusStrip(
             overflow = TextOverflow.Ellipsis,
             softWrap = false,
         )
-        model.trailingText?.let { trailing ->
-            Spacer(Modifier.width(Spacing.xs))
-            Text(
-                trailing,
-                style = PiType.caption,
-                color = scheme.onSurfaceVariant,
-                maxLines = 1,
-                softWrap = false,
-            )
-        }
         Spacer(Modifier.width(Spacing.sm))
         Icon(
             Icons.AutoMirrored.Filled.KeyboardArrowRight,

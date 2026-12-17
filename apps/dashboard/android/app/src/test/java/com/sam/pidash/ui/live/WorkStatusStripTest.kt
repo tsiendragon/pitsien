@@ -60,19 +60,20 @@ class WorkStatusStripTest {
         workflowsActive = count,
     )
 
-    private fun pendingWork(failed: Boolean): LiveSubagentWorkflow = LiveSubagentWorkflow(
-        agents = if (failed) emptyList() else listOf(
-            LiveSubagentRecord("agent-1", "人工复核", "blocked", needsAttention = true),
+    private fun mixedWork(withAttention: Boolean): LiveSubagentWorkflow = LiveSubagentWorkflow(
+        agents = listOfNotNull(
+            LiveSubagentRecord("agent-failed", "历史失败", "failed"),
+            if (withAttention) LiveSubagentRecord("agent-1", "人工复核", "blocked", needsAttention = true) else null,
         ),
         workflows = listOf(
-            LiveWorkflowRecord("wf-failed", "发布检查", if (failed) "failed" else "completed"),
+            LiveWorkflowRecord("wf-failed", "发布检查", "failed"),
             LiveWorkflowRecord("wf-running", "代码审查", "running"),
         ),
-        agentsTotal = if (failed) 0 else 1,
-        agentsAttention = if (failed) 0 else 1,
+        agentsTotal = if (withAttention) 2 else 1,
+        agentsAttention = if (withAttention) 1 else 0,
         workflowsTotal = 2,
         workflowsActive = 1,
-        workflowsFailed = if (failed) 1 else 0,
+        workflowsFailed = 1,
     )
 
     private fun model(work: LiveSubagentWorkflow): WorkStatusStripModel =
@@ -99,7 +100,7 @@ class WorkStatusStripTest {
     }
 
     @Test
-    fun absentEmptySettledAndStaleSnapshotsLeaveNoStrip() {
+    fun absentEmptyAttentionSettledAndStaleSnapshotsLeaveNoStrip() {
         assertNull(workStatusStrip(null, stale = false))
         assertNull(workStatusStrip(LiveSubagentWorkflow(), stale = false))
         val settled = LiveSubagentWorkflow(
@@ -107,6 +108,15 @@ class WorkStatusStripTest {
             workflowsTotal = 1,
         )
         assertNull(workStatusStrip(settled, stale = false))
+        assertNull(workStatusStrip(LiveSubagentWorkflow(workflowsFailed = 1), stale = false))
+        assertNull(workStatusStrip(LiveSubagentWorkflow(
+            workflows = listOf(LiveWorkflowRecord("wf", "已暂停", "paused")),
+            workflowsTotal = 1, workflowsPaused = 1,
+        ), stale = false))
+        assertNull(workStatusStrip(LiveSubagentWorkflow(
+            agents = listOf(LiveSubagentRecord("agent", "已停滞", "idle", stalled = true)),
+            agentsTotal = 1, agentsAttention = 1,
+        ), stale = false))
         assertNull(workStatusStrip(runningWork(), stale = true))
     }
 
@@ -116,10 +126,6 @@ class WorkStatusStripTest {
         assertEquals("发布检查", model.focusText)
         assertEquals(" · 阶段 2/3 · 任务 4/7 完成", model.restText)
         assertEquals("发布检查 · 阶段 2/3 · 任务 4/7 完成", model.primaryText)
-        assertNull(model.trailingText)
-        assertTrue(model.running)
-        assertFalse(model.pending)
-        assertFalse(model.failed)
         assertTrue(model.description.startsWith("查看$WorkSummaryTitle"))
         assertTrue(model.description.contains("1 项运行中"))
         assertTrue(model.description.contains("阶段 2/3"))
@@ -129,35 +135,21 @@ class WorkStatusStripTest {
     fun severalRunningWorkflowsKeepTheFocusAndAggregateCount() {
         val model = model(runningWork(count = 2))
         assertEquals("发布检查 等 2 项 · 阶段 2/3 · 任务 4/7 完成", model.primaryText)
-        assertNull(model.trailingText)
         assertTrue(model.description.contains("2 项运行中"))
     }
 
     @Test
-    fun failedPendingWorkWinsAndKeepsRunningCountTrailing() {
-        val model = model(pendingWork(failed = true))
-        assertEquals("1 项待处理 · 发布检查失败", model.primaryText)
-        assertEquals("1 项进行中", model.trailingText)
-        assertTrue(model.failed)
-        assertTrue(model.pending)
-        assertTrue(model.running)
-        assertTrue(model.description.startsWith("查看$WorkSummaryTitle"))
-        assertTrue(model.description.contains("1 项待处理"))
-        assertTrue(model.description.contains("发布检查失败"))
-        assertTrue(model.description.contains("1 项运行中"))
-    }
-
-    @Test
-    fun nonFailedPendingWorkNamesItsLabelWithoutClaimingFailure() {
-        val model = model(pendingWork(failed = false))
-        assertEquals("人工复核待处理", model.primaryText)
-        assertEquals("1 项进行中", model.trailingText)
-        assertFalse(model.failed)
-        assertTrue(model.pending)
-        assertFalse(model.primaryText.contains("失败"))
-        assertFalse(model.description.contains("失败"))
-        assertTrue(model.description.contains("1 项待处理"))
-        assertTrue(model.description.contains("1 项运行中"))
+    fun runningStripContainsOnlyRunningWorkWhenAttentionAndFailureAreMixedIn() {
+        listOf(false, true).forEach { withAttention ->
+            val model = model(mixedWork(withAttention))
+            assertEquals("代码审查", model.primaryText)
+            assertTrue(model.description.startsWith("查看$WorkSummaryTitle"))
+            assertFalse(model.description.contains("待处理"))
+            assertFalse(model.description.contains("需关注"))
+            assertFalse(model.description.contains("失败"))
+            assertFalse(model.primaryText.contains("人工复核"))
+            assertTrue(model.description.contains("1 项运行中"))
+        }
     }
 
     @Test
@@ -165,9 +157,7 @@ class WorkStatusStripTest {
         val running = model(LiveSubagentWorkflow(agentsRunning = 2, agentsTotal = 2))
         assertEquals("2 项进行中", running.primaryText)
         assertTrue(running.description.contains("2 项运行中"))
-        val pending = model(LiveSubagentWorkflow(agentsAttention = 2, agentsTotal = 2))
-        assertEquals("2 项待处理", pending.primaryText)
-        assertFalse(pending.failed)
+        assertNull(workStatusStrip(LiveSubagentWorkflow(agentsAttention = 2, agentsTotal = 2), stale = false))
     }
 
     @Test
@@ -186,43 +176,30 @@ class WorkStatusStripTest {
     }
 
     @Test
-    fun failedPendingStripUsesCrossAndNeverTheRunningPulse() {
-        val model = model(pendingWork(failed = true))
+    fun attentionAndFailedHistoryWithRunningWorkKeepTheRunningGlyph() {
+        val model = model(mixedWork(withAttention = true))
         render(model)
         compose.onNodeWithText(model.primaryText, useUnmergedTree = true).assertExists()
-        compose.onNodeWithText("1 项进行中", useUnmergedTree = true).assertExists()
-        compose.onNodeWithTag(FailureGlyphTag, useUnmergedTree = true).assertExists()
-        compose.onNodeWithTag(WorkStatusStripRunningTag, useUnmergedTree = true).assertDoesNotExist()
-    }
-
-    @Test
-    fun nonFailedPendingStripUsesADotWithoutFailureOrRunningTags() {
-        val model = model(pendingWork(failed = false))
-        render(model)
-        compose.onNodeWithText("人工复核待处理", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("人工复核", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("历史失败", substring = true, useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag(FailureGlyphTag, useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithTag(WorkStatusStripRunningTag, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag(WorkStatusStripRunningTag, useUnmergedTree = true).assertExists()
     }
 
     @Test
-    fun longPrimaryTextDoesNotPushTrailingOntoASecondLine() {
-        val work = pendingWork(failed = true).let { current ->
+    fun longRunningTextRemainsOnOneLineAtLargeFont() {
+        val work = runningWork().let { current ->
             current.copy(workflows = current.workflows.map { workflow ->
-                if (workflow.id == "wf-failed") workflow.copy(label = "发布检查".repeat(16)) else workflow
+                workflow.copy(label = "发布检查".repeat(16))
             })
         }
         val model = model(work)
         render(model, fontScale = 2f)
         val strip = compose.onNodeWithTag(WorkStatusStripTag).getUnclippedBoundsInRoot()
-        val primary = compose.onNodeWithText(model.primaryText, useUnmergedTree = true)
-            .getUnclippedBoundsInRoot()
-        val trailing = compose.onNodeWithText("1 项进行中", useUnmergedTree = true)
-            .getUnclippedBoundsInRoot()
+        compose.onNodeWithText(model.primaryText, useUnmergedTree = true).assertExists()
         compose.onNodeWithTag(WorkStatusStripTag).assertHeightIsAtLeast(48.dp)
         val stripHeight = strip.bottom - strip.top
         assertTrue("单行状态条不应增长到两行：$stripHeight", stripHeight <= 48.dp)
-        assertEquals(primary.top.value, trailing.top.value, 0.5f)
-        assertEquals(primary.bottom.value, trailing.bottom.value, 0.5f)
     }
 
     @Test
@@ -232,14 +209,14 @@ class WorkStatusStripTest {
     }
 
     @Test
-    fun pendingLightScreenshot() {
-        render(model(pendingWork(failed = true)))
+    fun mixedWorkLightScreenshotShowsOnlyRunningWork() {
+        render(model(mixedWork(withAttention = true)))
         compose.onRoot().captureRoboImage("src/test/screenshots/work-status-strip-pending.png")
     }
 
     @Test
-    fun pendingDarkScreenshot() {
-        render(model(pendingWork(failed = true)), dark = true)
+    fun mixedWorkDarkScreenshotShowsOnlyRunningWork() {
+        render(model(mixedWork(withAttention = true)), dark = true)
         compose.onRoot().captureRoboImage("src/test/screenshots/work-status-strip-dark.png")
     }
 }

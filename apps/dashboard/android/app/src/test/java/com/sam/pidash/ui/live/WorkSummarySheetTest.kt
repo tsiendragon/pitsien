@@ -31,6 +31,7 @@ import com.sam.pidash.data.remote.LiveSubagentRecord
 import com.sam.pidash.data.remote.LiveSubagentWorkflow
 import com.sam.pidash.domain.model.LiveWorkCompletion
 import com.sam.pidash.data.remote.LiveWorkflowRecord
+import com.sam.pidash.ui.common.FailureGlyphTag
 import com.sam.pidash.ui.theme.PiDashTheme
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -196,6 +197,26 @@ class WorkSummarySheetTest {
         compose.onAllNodesWithTag(CompletionGlyphFailedTag).assertCountEquals(1)
         compose.onAllNodesWithTag(CompletionGlyphDoneTag).assertCountEquals(1)
         compose.onNodeWithText("失败").assertExists()
+    }
+
+    @Test
+    fun failedAgentKeepsItsFailureRowWithoutBecomingPending() {
+        val failed = LiveSubagentRecord("work-failed", "历史失败", "failed")
+        val paused = com.sam.pidash.data.remote.LiveWorkflowRecord("wf-paused", "等待继续", "paused")
+        val current = LiveSubagentWorkflow(
+            agents = listOf(failed), agentsTotal = 1,
+            workflows = listOf(paused), workflowsTotal = 1, workflowsPaused = 1,
+        )
+        val summary = liveWorkSummary(current)
+        assertEquals(0, summary.agentsPending)
+        assertEquals(1, summary.workflowsPending)
+        assertEquals(1, summary.pending)
+        assertEquals(listOf("等待继续"), summary.pendingItems.map { it.label })
+        open(current)
+        compose.onNodeWithText("历史失败").assertExists()
+        compose.onAllNodesWithText("失败").assertCountEquals(1)
+        compose.onNodeWithTag(FailureGlyphTag, useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("1 项需关注").assertExists()
     }
 
     @Test

@@ -39,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sam.pidash.data.remote.LIVE_WORK_FAILED_STATUSES
 import com.sam.pidash.data.remote.LiveSubagentRecord
 import com.sam.pidash.data.remote.LiveSubagentWorkflow
 import com.sam.pidash.domain.model.LiveWorkCompletion
@@ -97,8 +98,8 @@ internal data class LiveWorkItem(
  * can never disagree.
  *
  * - running: agents and workflows the Workbench reports as active;
- * - pending: the ones that need a human (attention/stalled agents, failed or paused workflows)
- *   — the Workbench owns retry and approval, so this client only counts them;
+ * - pending: the ones that need attention (attention/stalled agents or paused workflows)
+ *   — failed work remains visible history, and this client only counts the others;
  * - completed: records that already settled, where a `subagent-workbench-completion` record
  *   covers a job the current snapshot no longer lists.
  *
@@ -126,7 +127,7 @@ internal data class LiveWorkSummary(
     val parts: List<String>
         get() = buildList {
             if (running > 0) add("$running 项进行中")
-            if (pending > 0) add("$pending 项待处理")
+            if (pending > 0) add("$pending 项需关注")
             if (completed > 0) add("$completed 项已完成")
         }
 
@@ -147,7 +148,7 @@ internal fun liveWorkSummary(work: LiveSubagentWorkflow?): LiveWorkSummary {
         agentsRunning = work.agentsRunning,
         agentsPending = work.agentsAttention,
         workflowsActive = work.workflowsActive,
-        workflowsPending = work.workflowsFailed + work.workflowsPaused,
+        workflowsPending = work.workflowsPaused,
         completed = work.agents.count { it.status in WORK_SETTLED_STATUSES } +
             work.workflows.count { it.status in WORK_SETTLED_STATUSES } +
             unlistedCompletions,
@@ -157,8 +158,8 @@ internal fun liveWorkSummary(work: LiveSubagentWorkflow?): LiveWorkSummary {
             work.workflows.filter { it.isActive }
                 .map { LiveWorkItem(it.label, it.progressLabel, it.hasFailed) },
         pendingItems = work.agents.filter { it.hasAttention && !it.isActive }.map { LiveWorkItem(it.label) } +
-            work.workflows.filter { (it.hasFailed || it.isPaused) && !it.isActive }
-                .map { LiveWorkItem(it.label, it.progressLabel, it.hasFailed) },
+            work.workflows.filter { it.isPaused && !it.isActive }
+                .map { LiveWorkItem(it.label, it.progressLabel) },
     )
 }
 
@@ -402,6 +403,8 @@ private fun WorkGlyph(failed: Boolean, attention: Boolean, running: Boolean) {
 @Composable
 private fun AgentRow(agent: LiveSubagentRecord) {
     val scheme = MaterialTheme.colorScheme
+    val failed = agent.status in LIVE_WORK_FAILED_STATUSES
+    val attention = agent.hasAttention || failed
     Row(
         Modifier.fillMaxWidth()
             .heightIn(min = 48.dp)
@@ -409,12 +412,12 @@ private fun AgentRow(agent: LiveSubagentRecord) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
     ) {
-        WorkGlyph(failed = false, attention = agent.hasAttention, running = agent.isActive)
+        WorkGlyph(failed = failed, attention = attention, running = agent.isActive)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
             Text(
                 agent.label,
                 style = PiType.rowTitle,
-                color = if (agent.hasAttention) scheme.error else scheme.onSurface,
+                color = if (attention) scheme.error else scheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -426,7 +429,7 @@ private fun AgentRow(agent: LiveSubagentRecord) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        WorkStatusText(agent.status, attention = agent.hasAttention, running = agent.isActive)
+        WorkStatusText(agent.status, attention = attention, running = agent.isActive)
     }
 }
 

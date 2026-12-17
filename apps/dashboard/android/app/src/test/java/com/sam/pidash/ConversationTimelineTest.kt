@@ -31,6 +31,8 @@ import com.sam.pidash.data.remote.LiveWorkflowRecord
 import com.sam.pidash.data.remote.LiveWorkflowStage
 import com.sam.pidash.data.remote.LiveWorkflowTask
 import com.sam.pidash.domain.model.LiveTimelineItem
+import com.sam.pidash.ui.common.FailureGlyphTag
+import com.sam.pidash.ui.live.AgentRowTag
 import com.sam.pidash.ui.live.ConversationHistoryHeader
 import com.sam.pidash.ui.live.ConversationScrollAnchor
 import com.sam.pidash.ui.live.ConversationHistoryHeaderTag
@@ -536,6 +538,22 @@ class ConversationTimelineTest {
         assertEquals(2, tools.size)
         assertEquals(listOf("s1"), tools[0].items.map { it.id })
         assertEquals(listOf("s2"), tools[1].items.map { it.id })
+    }
+
+    @Test
+    fun failedAgentKeepsItsFailureGlyphAndStatus() {
+        val launch = step("agent", "subagent_start", "", "accepted")
+        val failed = LiveSubagentRecord(
+            "work-failed", "历史失败", "failed", toolCallId = launch.toolCallId,
+        )
+        compose.setContent {
+            PiDashTheme {
+                ConversationTimeline(rows = groupConversation(listOf(launch), agents = listOf(failed)))
+            }
+        }
+        compose.onNodeWithTag(AgentRowTag).assertExists()
+        compose.onNodeWithText("子 Agent · 失败").assertExists()
+        compose.onNodeWithTag(FailureGlyphTag, useUnmergedTree = true).assertExists()
     }
 
     @Test

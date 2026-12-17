@@ -265,10 +265,7 @@ internal fun LiveBackgroundTask.elapsedSeconds(now: Long): Long {
 private val LIVE_WORK_ACTIVE_STATUSES = setOf(
     "running", "queued", "in_progress", "active", "starting", "pending", "busy",
 )
-private val LIVE_WORK_ATTENTION_STATUSES = setOf(
-    "failed", "failure", "error", "blocked", "stalled", "waiting_approval",
-    "needs_approval", "disconnected", "lost",
-)
+internal val LIVE_WORK_FAILED_STATUSES = setOf("failed", "failure", "error")
 private val LIVE_WORK_COMPLETED_STATUSES = setOf("completed", "succeeded", "success", "done", "finished", "skipped")
 private val LIVE_WORKFLOW_ACTIVE_STATUSES = setOf("running", "queued", "in_progress", "active", "starting", "busy")
 
@@ -283,7 +280,7 @@ internal data class LiveSubagentRecord(
     val toolCallId: String? = null,
 ) {
     val isActive: Boolean get() = status in LIVE_WORK_ACTIVE_STATUSES
-    val hasAttention: Boolean get() = needsAttention || stalled || status in LIVE_WORK_ATTENTION_STATUSES
+    val hasAttention: Boolean get() = needsAttention || stalled
 }
 
 /** Exact transcript launch association. Both IDs come from one tool result, never inference. */
@@ -323,7 +320,7 @@ internal data class LiveWorkflowRecord(
     val stages: List<LiveWorkflowStage> = emptyList(),
 ) {
     val isActive: Boolean get() = status in LIVE_WORKFLOW_ACTIVE_STATUSES
-    val hasFailed: Boolean get() = status in LIVE_WORK_ATTENTION_STATUSES
+    val hasFailed: Boolean get() = status in LIVE_WORK_FAILED_STATUSES
     val isPaused: Boolean get() = status == "paused"
 
     val progressLabel: String?
@@ -428,12 +425,12 @@ internal data class LiveSubagentWorkflow(
     val completions: List<LiveWorkCompletion> = emptyList(),
 ) {
     val isExecuting: Boolean get() = agentsRunning > 0 || workflowsActive > 0
-    val hasAttention: Boolean get() = agentsAttention > 0 || workflowsFailed > 0 || workflowsPaused > 0
+    val hasAttention: Boolean get() = agentsAttention > 0 || workflowsPaused > 0
     val isWorking: Boolean get() = isExecuting || hasAttention
     val activeCount: Int get() = agentsRunning + workflowsActive
 
-    /** Blocked, failed or paused work that needs a human before it moves again. */
-    val pendingCount: Int get() = agentsAttention + workflowsFailed + workflowsPaused
+    /** Blocked or paused work; failed jobs remain display-only history. */
+    val pendingCount: Int get() = agentsAttention + workflowsPaused
     val hasRecords: Boolean get() = agents.isNotEmpty() || workflows.isNotEmpty() || completions.isNotEmpty()
 
     /** Only active/attention work belongs in the status bar. */
@@ -535,7 +532,7 @@ private fun decodeWorkflowRecord(value: JsonObject): LiveWorkflowRecord? {
         stageCount = stages.size,
         taskTotal = tasks.size,
         taskDone = tasks.count { liveWorkStatus(it) in LIVE_WORK_COMPLETED_STATUSES },
-        taskFailed = tasks.count { liveWorkStatus(it) in LIVE_WORK_ATTENTION_STATUSES },
+        taskFailed = tasks.count { liveWorkStatus(it) in LIVE_WORK_FAILED_STATUSES },
         stages = stages,
     )
 }
@@ -698,7 +695,7 @@ private fun fallbackSubagentWorkflow(
             taskTotal = tasks.size.takeIf { it > 0 } ?: previous?.taskTotal ?: 0,
             taskDone = tasks.count { it.str("status")?.trim()?.lowercase() in LIVE_WORK_COMPLETED_STATUSES }
                 .takeIf { tasks.isNotEmpty() } ?: previous?.taskDone ?: 0,
-            taskFailed = tasks.count { it.str("status")?.trim()?.lowercase() in LIVE_WORK_ATTENTION_STATUSES }
+            taskFailed = tasks.count { it.str("status")?.trim()?.lowercase() in LIVE_WORK_FAILED_STATUSES }
                 .takeIf { tasks.isNotEmpty() } ?: previous?.taskFailed ?: 0,
             launches = previous?.launches.orEmpty().let { existing ->
                 if (launch == null) existing

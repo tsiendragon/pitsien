@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.sam.pidash.data.remote.LIVE_WORK_FAILED_STATUSES
 import com.sam.pidash.data.remote.LiveSubagentRecord
 import com.sam.pidash.data.remote.LiveWorkflowLaunch
 import com.sam.pidash.data.remote.LiveWorkflowRecord
@@ -734,7 +735,8 @@ private fun ConversationAgentRow(
         title = agent.label,
         detail = detail,
         stale = stale,
-        failed = completionFailed || (agent.hasAttention && !agent.isActive),
+        failed = completionFailed || agent.status in LIVE_WORK_FAILED_STATUSES ||
+            (agent.stalled && !agent.isActive),
         active = agent.isActive,
         actionLabel = "查看子 Agent：${agent.label}",
         description = listOfNotNull(
