@@ -13,6 +13,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -31,6 +34,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.sam.pidash.ui.theme.PiDashTheme
+import com.sam.pidash.ui.theme.PiType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -59,12 +63,16 @@ class MarkdownTableTest {
     @get:Rule val compose = createComposeRule()
 
     private lateinit var uiContext: Context
+    private lateinit var textMeasurer: TextMeasurer
 
     /* ------------------------------------------------------------------ helpers */
 
     private fun render(scale: Float = 1f, dark: Boolean = false, markdown: String) {
         compose.setContent {
             uiContext = LocalContext.current
+            // A cached measurer retains its first composition's density across tests. This
+            // independent oracle must not change MarkdownBody's own rememberTextMeasurer cache.
+            textMeasurer = rememberTextMeasurer(cacheSize = 0)
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = scale)) {
                 MarkdownPage(dark) { MarkdownBody(markdown) }
             }
@@ -276,6 +284,56 @@ class MarkdownTableTest {
             grid.boundsInRoot.width <= viewport.boundsInRoot.width + 2f,
         )
         compose.onAllNodesWithText("可横向滑动", substring = true).assertCountEquals(0)
+    }
+
+    @Test fun inlineCodeTokensKeepTheirRenderedMonospaceWidth() {
+        val purpose = "Markdown 源码的分段解析与流式增量处理"
+        val existing = "MarkdownParser.kt 与解析状态"
+        render(
+            markdown = """
+                | block | 用途 | 对应现有数据 |
+                | --- | --- | --- |
+                | `confirm` | $purpose | $existing |
+                | `choice` | 选择一个候选项后继续执行 | choices |
+                | `measurement` | 按渲染后的内容测量列宽 | columnWidths |
+            """.trimIndent(),
+        )
+
+        listOf("confirm", "choice", "measurement").forEach { token ->
+            val layout = compose.onNodeWithText(" $token ").textLayoutResult()
+            val codeStyle = PiType.callout.copy(
+                fontFamily = PiType.codeFamily,
+                fontFeatureSettings = PiType.codeFeatureSettings,
+            )
+            val renderedWidth = dp(textMeasurer.measure(
+                AnnotatedString(" $token "), codeStyle, softWrap = false, maxLines = 1,
+            ).size.width.toFloat()).value
+            val width = columnWidth(token)
+            println("inline-code token=$token width=$width rendered=$renderedWidth lines=${layout.lineCount}")
+            assertEquals("行内代码 $token 不应折行", 1, layout.lineCount)
+            assertTrue(
+                "$token 的完整等宽 token 与 padding 必须放进列宽：$width < $renderedWidth + 20",
+                width + 0.5f >= renderedWidth + 20f,
+            )
+            val lastGlyph = layout.getBoundingBox(token.lastIndex + 1)
+            assertTrue(
+                "$token 的完整单行必须放进文字区域：$lastGlyph / ${layout.size}",
+                lastGlyph.right <= layout.size.width + 1f,
+            )
+        }
+
+        val grid = compose.onNodeWithTag(MarkdownTableGridTag).fetchSemanticsNode()
+        val viewport = compose.onNodeWithTag(MarkdownTableScrollTag).fetchSemanticsNode()
+        println(
+            "inline-code table widths: block=${columnWidth("confirm")}, " +
+                "purpose=${columnWidth(purpose)}, existing=${columnWidth(existing)}, " +
+                "grid=${dp(grid.boundsInRoot.width).value}, viewport=${dp(viewport.boundsInRoot.width).value}",
+        )
+        if (grid.boundsInRoot.width > viewport.boundsInRoot.width + 2f) {
+            compose.onNodeWithText("表格共 3 列，可横向滑动").assertExists()
+        } else {
+            compose.onAllNodesWithText("可横向滑动", substring = true).assertCountEquals(0)
+        }
     }
 
     @Test fun overflowingTableKeepsAReadableFloorAndScrolls() {

@@ -560,7 +560,6 @@ private fun TableBlock(block: MdBlock.Table, style: TextStyle, onOpenPath: (Stri
         measureColumnFloors(block, style, bold, measurements, natural)
     }
     val total = natural.fold(0.dp) { sum, width -> sum + width }
-
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val available = maxWidth
         // 表格没有竖线或额外沟槽，网格宽度就是各列宽度之和；是否溢出直接比较正文宽度。
@@ -686,29 +685,31 @@ internal fun interface TokenWidthMeasurer {
  * Cell widths for one table composition. The measurer and density own the cache lifetime;
  * changing either replaces it, so no static cache or stale density can survive.
  */
-internal class TableMeasurements(
-    private val measure: CellWidthMeasurer,
+internal class TableMeasurements private constructor(
+    private val measureText: (AnnotatedString, TextStyle, Boolean) -> Int,
     private val density: Density,
-    private val measureToken: TokenWidthMeasurer,
 ) {
     constructor(measure: CellWidthMeasurer, density: Density) : this(
-        measure, density, TokenWidthMeasurer { text, style -> measure.measure(text, style) },
+        { text, style, _ -> measure.measure(text.text, style) }, density,
+    )
+
+    constructor(measure: CellWidthMeasurer, density: Density, measureToken: TokenWidthMeasurer) : this(
+        { text, style, token ->
+            if (token) measureToken.measure(text.text, style) else measure.measure(text.text, style)
+        },
+        density,
     )
 
     constructor(measurer: TextMeasurer, density: Density) : this(
-        CellWidthMeasurer { text, style ->
-            measurer.measure(text, style, softWrap = false, maxLines = 1).size.width
-        },
-        density,
-        TokenWidthMeasurer { text, style ->
-            // Compose breaks long ASCII at the 240 dp natural-width cap. Measuring the token
-            // without soft wrapping recovers its true single-line width; the column can then
-            // keep a long filename intact and let the table scroll instead of splitting it.
+        { text, style, token ->
+            // Token floors use Compose's no-wrap mode even at accessibility font scales. The
+            // unbounded constraint also prevents a long filename being capped by the viewport.
             measurer.measure(
                 text, style, softWrap = false, maxLines = 1,
-                constraints = Constraints(maxWidth = Constraints.Infinity),
+                constraints = if (token) Constraints(maxWidth = Constraints.Infinity) else Constraints(),
             ).size.width
         },
+        density,
     )
 
     private data class Key(val text: String, val style: TextStyle)
@@ -716,12 +717,51 @@ internal class TableMeasurements(
     private val tokenWidths = mutableMapOf<Key, Int>()
 
     fun measure(text: String, style: TextStyle): Int =
-        widths.getOrPut(Key(text, style)) { measure.measure(text, style) }
+        widths.getOrPut(Key(text, style)) {
+            measureText(inlineTextForMeasurement(MarkdownParser.inline(text)), style, false)
+        }
 
-    fun measureToken(text: String, style: TextStyle): Int =
-        tokenWidths.getOrPut(Key(text, style)) { measureToken.measure(text, style) }
+    fun measureToken(token: String, style: TextStyle): Int =
+        tokenWidths.getOrPut(Key(token, style)) {
+            // Tokens have already been extracted from parsed nodes. Measure them literally so
+            // Markdown-looking characters inside inline code (for example `foo_bar`) stay text.
+            measureText(AnnotatedString(token), style, true)
+        }
 
     fun toDp(px: Int): Dp = with(density) { px.toDp() }
+}
+
+/** The visible text and glyph styles emitted by InlineText, without colours or tap metadata. */
+private fun inlineTextForMeasurement(inlines: List<MdInline>): AnnotatedString = buildAnnotatedString {
+    fun emit(nodes: List<MdInline>, style: SpanStyle?) {
+        nodes.forEach { node ->
+            when (node) {
+                is MdInline.Text -> if (style == null) {
+                    append(node.value)
+                } else {
+                    pushStyle(style); append(node.value); pop()
+                }
+                is MdInline.Code -> {
+                    pushStyle((style ?: SpanStyle()).copy(
+                        fontFamily = PiType.codeFamily,
+                        fontFeatureSettings = PiType.codeFeatureSettings,
+                    ))
+                    append(" "); append(node.value); append(" ")
+                    pop()
+                }
+                is MdInline.Strong -> emit(node.children, (style ?: SpanStyle()).copy(fontWeight = FontWeight.Bold))
+                is MdInline.Em -> emit(node.children, (style ?: SpanStyle()).copy(fontStyle = FontStyle.Italic))
+                is MdInline.Strike -> emit(node.children, (style ?: SpanStyle()).copy(textDecoration = TextDecoration.LineThrough))
+                is MdInline.Link -> emit(node.children, style)
+                // Inline placeholders need layout-owned InlineTextContent. Their source text is
+                // the closest standalone measurement fallback; code and ordinary spans above
+                // exactly match the renderer, including its padding spaces and monospace face.
+                is MdInline.Math -> append(node.tex)
+                is MdInline.Image -> append(node.alt.ifBlank { "图片" })
+            }
+        }
+    }
+    emit(inlines, null)
 }
 
 /** Visible ASCII runs are unbreakable tokens; whitespace and non-ASCII (including CJK) separate them. */
@@ -742,13 +782,50 @@ internal fun measureColumnFloors(
     val tokenWidthPx = (listOf(block.header) + block.rows).maxOf { row ->
         val text = row.getOrNull(column).orEmpty()
         val style = if (row === block.header) headerStyle else cellStyle
-        UnbreakableAsciiToken.findAll(text).maxOfOrNull { token ->
-            measurements.measureToken(token.value, style)
-        } ?: 0
+        widestInlineToken(MarkdownParser.inline(text), style, measurements)
     }
     val tokenFloor = measurements.toDp(tokenWidthPx) + CellPadH * 2
     minOf(clamped[column], maxOf(ColumnComfortMinWidth, tokenFloor))
 }
+
+/** Measure the widest visible ASCII run in the style that InlineText gives that run. */
+private fun widestInlineToken(
+    inlines: List<MdInline>,
+    style: TextStyle,
+    measurements: TableMeasurements,
+): Int = inlines.maxOfOrNull { node ->
+    fun widestText(text: String, tokenStyle: TextStyle): Int =
+        UnbreakableAsciiToken.findAll(text).maxOfOrNull { token ->
+            measurements.measureToken(token.value, tokenStyle)
+        } ?: 0
+
+    when (node) {
+        is MdInline.Text -> widestText(node.value, style)
+        is MdInline.Code -> {
+            val codeStyle = style.copy(
+                fontFamily = PiType.codeFamily,
+                fontFeatureSettings = PiType.codeFeatureSettings,
+            )
+            UnbreakableAsciiToken.findAll(node.value).maxOfOrNull { token ->
+                // Token extraction excludes InlineText's decoration spaces, but its floor must
+                // include them: otherwise a 100 dp content box tries to hold a 117 dp token.
+                measurements.measureToken(" ${token.value} ", codeStyle)
+            } ?: 0
+        }
+        is MdInline.Strong -> widestInlineToken(
+            node.children, style.copy(fontWeight = FontWeight.Bold), measurements,
+        )
+        is MdInline.Em -> widestInlineToken(
+            node.children, style.copy(fontStyle = FontStyle.Italic), measurements,
+        )
+        is MdInline.Strike -> widestInlineToken(
+            node.children, style.copy(textDecoration = TextDecoration.LineThrough), measurements,
+        )
+        is MdInline.Link -> widestInlineToken(node.children, style, measurements)
+        is MdInline.Math -> widestText(node.tex, style)
+        is MdInline.Image -> widestText(node.alt, style)
+    }
+} ?: 0
 
 /**
  * Natural single-line width of every column, measured once per distinct cell text and style.
