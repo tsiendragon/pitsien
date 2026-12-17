@@ -26,6 +26,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -100,6 +101,10 @@ class MarkdownTableTest {
     }
 
     private fun dp(px: Float) = with(compose.density) { px.toDp() }
+
+    /** Text semantics exclude the cell's 10 dp padding on each side. */
+    private fun columnWidth(text: String) =
+        (compose.onAllNodesWithText(text, substring = true).get(0).getUnclippedBoundsInRoot().width + 20.dp).value
 
     private fun copyAction() = compose.onNodeWithText("复制")
 
@@ -224,6 +229,83 @@ class MarkdownTableTest {
         assertEquals(220f, dp(firstNode(wide).boundsInRoot.width).value, 1.5f)
         // 56 dp floor minus padding: a one-character column is still a readable target.
         assertEquals(36f, dp(firstNode("b").boundsInRoot.width).value, 1.5f)
+    }
+
+    @Test fun shrinkToFitSharesOverflowAcrossAllColumnsAboveTheirFloors() {
+        val fitted = shrinkToFit(
+            listOf(56.dp, 240.dp, 220.dp),
+            listOf(56.dp, 150.dp, 120.dp),
+            336.dp,
+        )
+        assertEquals(56f, fitted[0].value, 0.01f)
+        assertEquals(154.73685f, fitted[1].value, 0.01f)
+        assertEquals(125.26315f, fitted[2].value, 0.01f)
+        assertEquals(336f, fitted.sumOf { it.value.toDouble() }.toFloat(), 0.01f)
+
+        val stillOverflowing = shrinkToFit(
+            listOf(240.dp, 220.dp, 180.dp),
+            listOf(150.dp, 120.dp, 120.dp),
+            200.dp,
+        )
+        assertEquals(listOf(150.dp, 120.dp, 120.dp), stillOverflowing)
+    }
+
+    @Test fun aSingleWideColumnIsNotCrushedToFitTheScreen() {
+        val purpose = "Markdown 源码的分段解析与流式增量处理"
+        val existing = "MarkdownParser.kt 与解析状态"
+        render(
+            markdown = """
+                | block | 用途 | 对应现有数据 |
+                | --- | --- | --- |
+                | record | $purpose | $existing |
+            """.trimIndent(),
+        )
+
+        val blockWidth = columnWidth("block")
+        val purposeWidth = columnWidth(purpose)
+        val existingWidth = columnWidth(existing)
+        assertTrue("窄列应保持自然宽度：$blockWidth", blockWidth < 120f)
+        assertTrue("长中文列不应被独自压到 56 dp：$purposeWidth", purposeWidth >= 110f)
+        assertTrue("达到上限的长列应参与收缩：$purposeWidth", purposeWidth < 240f)
+        assertTrue("未到上限的中长列也应参与收缩：$existingWidth", existingWidth < 210f)
+
+        val grid = compose.onNodeWithTag(MarkdownTableGridTag).fetchSemanticsNode()
+        val viewport = compose.onNodeWithTag(MarkdownTableScrollTag).fetchSemanticsNode()
+        assertTrue(
+            "三列应一起放进正文宽度：${dp(grid.boundsInRoot.width)} > ${dp(viewport.boundsInRoot.width)}",
+            grid.boundsInRoot.width <= viewport.boundsInRoot.width + 2f,
+        )
+        compose.onAllNodesWithText("可横向滑动", substring = true).assertCountEquals(0)
+    }
+
+    @Test fun overflowingTableKeepsAReadableFloorAndScrolls() {
+        val headers = (1..5).map { "字段$it" }
+        val body = (1..5).map { "第${it}列包含足够长的中文内容，需要保留可读宽度" }
+        render(
+            markdown = """
+                | ${headers.joinToString(" | ")} |
+                | --- | --- | --- | --- | --- |
+                | ${body.joinToString(" | ")} |
+            """.trimIndent(),
+        )
+
+        headers.forEach { header ->
+            val width = columnWidth(header)
+            assertTrue("$header 应停在可读地板：$width", width >= 120f)
+        }
+        val grid = compose.onNodeWithTag(MarkdownTableGridTag).fetchSemanticsNode()
+        val viewport = compose.onNodeWithTag(MarkdownTableScrollTag).fetchSemanticsNode()
+        assertTrue(
+            "所有列到达地板后仍应保留超宽网格：${grid.size.width} vs ${viewport.size.width}",
+            grid.size.width > viewport.size.width,
+        )
+        compose.onNodeWithText("表格共 5 列，可横向滑动").assertExists()
+
+        val before = grid.boundsInRoot.left
+        compose.onNodeWithTag(MarkdownTableScrollTag).performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        val after = compose.onNodeWithTag(MarkdownTableGridTag).fetchSemanticsNode().boundsInRoot.left
+        assertTrue("横滑后网格应真的左移：$before → $after", after < before - 1f)
     }
 
     @Test fun startCenterAndEndAlignTheirRealGlyphs() {
@@ -390,6 +472,47 @@ class MarkdownTableTest {
                 .fold(TranscriptPreview("", false, 0)) { acc, span -> acc + span }
         ```
     """.trimIndent()
+
+    @Test fun filenamesKeepTheirUnbreakableSingleLineWidth() {
+        render(markdown = gallery())
+        val filenames = listOf("MarkdownParser.kt", "MarkdownBody.kt", "TranscriptPreview.kt")
+        val widths = filenames.map { filename ->
+            val interaction = compose.onNodeWithText(filename)
+            val layout = interaction.textLayoutResult()
+            assertEquals("$filename 不应被拆成两行", 1, layout.lineCount)
+            val lastGlyph = layout.getBoundingBox(filename.lastIndex)
+            assertTrue(
+                "$filename 的完整单行必须放进文字区域：$lastGlyph / ${layout.size}",
+                lastGlyph.right <= layout.size.width + 1f,
+            )
+            assertTrue(
+                "$filename 列宽必须包含完整单行与左右 padding",
+                columnWidth(filename) + 0.5f >= dp(layout.getLineRight(0)).value + 20f,
+            )
+            columnWidth(filename)
+        }
+        assertEquals("同一文件名列必须共享宽度", widths.first(), widths.last(), 0.01f)
+        println("default table widths: file=${widths.first()}, change=${columnWidth("+42")}, description=${columnWidth("说明")}")
+        assertTrue("token 地板应高于纯中文列的 120 dp：${widths.first()}", widths.first() > 120f)
+        compose.onAllNodesWithText("可横向滑动", substring = true).assertCountEquals(0)
+    }
+
+    @Test fun filenamesStayWholeAtLargeFontAndAllowScrolling() {
+        render(scale = 2f, markdown = gallery())
+        listOf("MarkdownParser.kt", "MarkdownBody.kt", "TranscriptPreview.kt").forEach { filename ->
+            val layout = compose.onNodeWithText(filename).textLayoutResult()
+            println("large-font filename=$filename width=${columnWidth(filename)} textWidth=${dp(layout.size.width.toFloat()).value} lines=${layout.lineCount}")
+            assertEquals("大字体下 $filename 仍应保持单行", 1, layout.lineCount)
+        }
+        val grid = compose.onNodeWithTag(MarkdownTableGridTag).fetchSemanticsNode()
+        val viewport = compose.onNodeWithTag(MarkdownTableScrollTag).fetchSemanticsNode()
+        println("large-font table widths: file=${columnWidth("MarkdownParser.kt")}, change=${columnWidth("+42")}, description=${columnWidth("说明")}, grid=${dp(grid.boundsInRoot.width).value}, viewport=${dp(viewport.boundsInRoot.width).value}")
+        if (grid.boundsInRoot.width > viewport.boundsInRoot.width + 2f) {
+            compose.onNodeWithText("表格共 3 列，可横向滑动").assertExists()
+        } else {
+            compose.onAllNodesWithText("可横向滑动", substring = true).assertCountEquals(0)
+        }
+    }
 
     @Test fun tableAndCodeScreenshot() {
         render(markdown = gallery())

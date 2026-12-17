@@ -185,9 +185,10 @@ internal fun blockGap(previous: MdBlock, next: MdBlock): Dp = when {
 private val CellPadH = 10.dp
 private val CellPadV = 10.dp
 
-/** Column bounds: below the minimum a word cannot be read, above the maximum scrolling wins. */
+/** Measurement bounds, plus the readable floor used when an over-wide table has to shrink. */
 private val ColumnMinWidth = 56.dp
 private val ColumnMaxWidth = 240.dp
+private val ColumnComfortMinWidth = 120.dp
 
 /** 文档标题使用半粗体与明确层级，不只是正文等比放大。 */
 internal fun markdownHeadingStyle(style: TextStyle, level: Int): TextStyle {
@@ -536,8 +537,9 @@ private fun alignOf(marker: String?): TextAlign = when {
  * clamped: a column is never narrower than [ColumnMinWidth] and never wider than
  * [ColumnMaxWidth], so one long sentence cannot push the other columns off the screen. Every
  * row — header included — is then laid out with those same widths, which is what makes the
- * header rule and the cell edges line up. When the summed width exceeds the reading column the
- * table scrolls sideways as a whole, and says so, instead of squeezing every column.
+ * header rule and the cell edges line up. When the summed width exceeds the reading column,
+ * every column above its readable floor gives back space proportionally. If the floors still
+ * do not fit, the table scrolls sideways as a whole, and says so.
  */
 @Composable
 private fun TableBlock(block: MdBlock.Table, style: TextStyle, onOpenPath: (String) -> Unit, onOpenUrl: (String) -> Unit) {
@@ -550,7 +552,12 @@ private fun TableBlock(block: MdBlock.Table, style: TextStyle, onOpenPath: (Stri
 
     val measurements = remember(measurer, density) { TableMeasurements(measurer, density) }
     val natural = remember(block, style, measurer, density) {
-        measureColumns(block, style, bold, measurements)
+        // Text grows with accessibility font scale while dp does not. Scale the cap with it so
+        // a filename that fits at 100% is not forced to wrap solely because the font is 200%.
+        measureColumns(block, style, bold, measurements, ColumnMaxWidth * density.fontScale)
+    }
+    val floors = remember(block, style, bold, measurer, density, natural) {
+        measureColumnFloors(block, style, bold, measurements, natural)
     }
     val total = natural.fold(0.dp) { sum, width -> sum + width }
 
@@ -560,11 +567,10 @@ private fun TableBlock(block: MdBlock.Table, style: TextStyle, onOpenPath: (Stri
         val overflowing = total > available
         val widths = when {
             total <= 0.dp || !available.value.isFinite() -> natural
-            // Too wide: give back only what a wrapping column can spare, so a three-column
-            // table on a phone shows all three columns instead of hiding the last one behind
-            // the right edge. Columns sitting on a measured single-line width are left alone —
-            // narrowing those is what used to truncate "MarkdownParser.kt".
-            overflowing -> shrinkToFit(natural, available)
+            // Too wide: every column above its readable floor contributes proportionally, so
+            // one column at the measurement cap cannot be crushed while a slightly narrower
+            // neighbour keeps all its width. Narrow columns and each column's floor stay put.
+            overflowing -> shrinkToFit(natural, floors, available)
             // A column that already sits on a bound is showing the geometry it was measured
             // with; stretching it (or its neighbours) would quietly rewrite the clamp, so the
             // measured grid is kept as-is.
@@ -643,36 +649,36 @@ private fun growToFill(natural: List<Dp>, available: Dp): List<Dp> {
 }
 
 /**
- * Narrow an over-wide table by taking width from the columns that can afford it.
+ * Narrow an over-wide table by sharing the saving between every column that can afford it.
  *
- * A column sitting on [ColumnMaxWidth] is holding a long sentence that already wraps, so
- * shrinking it costs a line and nothing else. A column at its measured single-line width has
- * no slack: shrinking *that* is what sliced "MarkdownParser.kt" down to "ownParser.kt" and hid
- * the 文件 header, so those columns keep their width and the table keeps scrolling instead.
- *
- * The saving is handed out in proportion to each flexible column's slack, which keeps the
- * ratios the measurement produced instead of flattening every column to the same size.
+ * Floors are supplied by [measureColumnFloors], so an already narrow column does not move and
+ * an unbreakable filename or identifier is not split merely to avoid horizontal scrolling.
+ * Wider columns give back their slack in proportion, including columns below [ColumnMaxWidth]:
+ * reaching the measurement cap must not make one column absorb the whole overflow. If the
+ * saving exceeds all slack, every column stops at its floor and the remaining overflow is
+ * handled by the table's horizontal viewport.
  */
-private fun shrinkToFit(clamped: List<Dp>, available: Dp): List<Dp> {
+internal fun shrinkToFit(clamped: List<Dp>, floors: List<Dp>, available: Dp): List<Dp> {
+    require(clamped.size == floors.size) { "Each column needs a floor" }
     val total = clamped.fold(0.dp) { sum, width -> sum + width }
-    var excess = total - available
+    val excess = total - available
     if (excess <= 0.dp) return clamped
-    val widths = clamped.toMutableList()
-    val flexible = widths.indices.filter { widths[it] >= ColumnMaxWidth && widths[it] > ColumnMinWidth }
-    if (flexible.isEmpty()) return clamped
-    val slack = flexible.sumOf { (widths[it] - ColumnMinWidth).value.toDouble() }
-    if (slack <= 0.0) return clamped
-    val factor = (excess.value.toDouble() / slack).coerceAtMost(1.0)
-    flexible.forEach { index ->
-        val give = (widths[index] - ColumnMinWidth).value.toDouble() * factor
-        widths[index] = (widths[index].value.toDouble() - give).dp
+    val slack = clamped.mapIndexed { index, width -> width - floors[index].coerceAtMost(width) }
+    val totalSlack = slack.fold(0.dp) { sum, width -> sum + width }
+    if (totalSlack <= 0.dp) return clamped
+    val factor = (excess.value.toDouble() / totalSlack.value.toDouble()).coerceAtMost(1.0)
+    return clamped.mapIndexed { index, width ->
+        (width.value.toDouble() - slack[index].value.toDouble() * factor).dp
     }
-    excess = widths.fold(0.dp) { sum, width -> sum + width } - available
-    return widths
 }
 
 /** Text measurement abstraction, kept internal so tests can count real cell measurements. */
 internal fun interface CellWidthMeasurer {
+    fun measure(text: String, style: TextStyle): Int
+}
+
+/** Unbroken-token measurement uses Compose's no-wrap mode even at accessibility font scales. */
+internal fun interface TokenWidthMeasurer {
     fun measure(text: String, style: TextStyle): Int
 }
 
@@ -683,21 +689,65 @@ internal fun interface CellWidthMeasurer {
 internal class TableMeasurements(
     private val measure: CellWidthMeasurer,
     private val density: Density,
+    private val measureToken: TokenWidthMeasurer,
 ) {
+    constructor(measure: CellWidthMeasurer, density: Density) : this(
+        measure, density, TokenWidthMeasurer { text, style -> measure.measure(text, style) },
+    )
+
     constructor(measurer: TextMeasurer, density: Density) : this(
         CellWidthMeasurer { text, style ->
             measurer.measure(text, style, softWrap = false, maxLines = 1).size.width
         },
         density,
+        TokenWidthMeasurer { text, style ->
+            // Compose breaks long ASCII at the 240 dp natural-width cap. Measuring the token
+            // without soft wrapping recovers its true single-line width; the column can then
+            // keep a long filename intact and let the table scroll instead of splitting it.
+            measurer.measure(
+                text, style, softWrap = false, maxLines = 1,
+                constraints = Constraints(maxWidth = Constraints.Infinity),
+            ).size.width
+        },
     )
 
     private data class Key(val text: String, val style: TextStyle)
     private val widths = mutableMapOf<Key, Int>()
+    private val tokenWidths = mutableMapOf<Key, Int>()
 
     fun measure(text: String, style: TextStyle): Int =
         widths.getOrPut(Key(text, style)) { measure.measure(text, style) }
 
+    fun measureToken(text: String, style: TextStyle): Int =
+        tokenWidths.getOrPut(Key(text, style)) { measureToken.measure(text, style) }
+
     fun toDp(px: Int): Dp = with(density) { px.toDp() }
+}
+
+/** Visible ASCII runs are unbreakable tokens; whitespace and non-ASCII (including CJK) separate them. */
+private val UnbreakableAsciiToken = Regex("[\\x21-\\x7E]+")
+
+/**
+ * Readable lower bound for each clamped column. The widest unbreakable token keeps filenames
+ * and identifiers on one line; CJK prose contributes no token floor because it may wrap between
+ * characters. The same cell cache serves both this and the natural-width measurement.
+ */
+internal fun measureColumnFloors(
+    block: MdBlock.Table,
+    cellStyle: TextStyle,
+    headerStyle: TextStyle,
+    measurements: TableMeasurements,
+    clamped: List<Dp>,
+): List<Dp> = block.header.indices.map { column ->
+    val tokenWidthPx = (listOf(block.header) + block.rows).maxOf { row ->
+        val text = row.getOrNull(column).orEmpty()
+        val style = if (row === block.header) headerStyle else cellStyle
+        UnbreakableAsciiToken.findAll(text).maxOfOrNull { token ->
+            measurements.measureToken(token.value, style)
+        } ?: 0
+    }
+    val tokenFloor = measurements.toDp(tokenWidthPx) + CellPadH * 2
+    minOf(clamped[column], maxOf(ColumnComfortMinWidth, tokenFloor))
 }
 
 /**
@@ -712,6 +762,7 @@ internal fun measureColumns(
     cellStyle: TextStyle,
     headerStyle: TextStyle,
     measurements: TableMeasurements,
+    maxWidth: Dp = ColumnMaxWidth,
 ): List<Dp> = block.header.indices.map { column ->
     val widestPx = (listOf(block.header) + block.rows).maxOf { row ->
         val text = row.getOrNull(column).orEmpty()
@@ -724,7 +775,7 @@ internal fun measureColumns(
     // a column below the floor is raised (text then has slack) and a column above the cap is
     // lowered (text wraps instead of being clipped), which is what keeps one long sentence
     // from pushing its neighbours off the screen.
-    measurements.toDp(widestPx).plus(CellPadH * 2).coerceIn(ColumnMinWidth, ColumnMaxWidth)
+    measurements.toDp(widestPx).plus(CellPadH * 2).coerceIn(ColumnMinWidth, maxWidth)
 }
 
 /**
