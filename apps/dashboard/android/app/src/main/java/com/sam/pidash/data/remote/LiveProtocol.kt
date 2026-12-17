@@ -286,6 +286,23 @@ fun projectLiveTimeline(detail: LiveDetail): List<LiveTimelineItem> {
         val type = entry.str("type") ?: return@forEachIndexed
         val data = entry.obj("data") ?: buildJsonObject {}
         val message = messageOf(entry)
+        if (type == "custom_message") {
+            val completion = workCompletion(entry) ?: return@forEachIndexed
+            put(
+                LiveTimelineItem(
+                    id = "completion-${completion.workId}-${entry.str("sequence") ?: "entry-$index"}",
+                    role = "completion",
+                    text = preview(completion.output.orEmpty()),
+                    timestamp = timestamp(
+                        entry["timestamp"] ?: data["timestamp"] ?: data.obj("message")?.get("timestamp"),
+                    ),
+                    status = "done",
+                    isError = false,
+                    completion = completion,
+                )
+            )
+            return@forEachIndexed
+        }
         if (message != null) {
             val role = message.str("role") ?: return@forEachIndexed
             val content = message["content"]

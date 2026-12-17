@@ -41,7 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sam.pidash.data.remote.LiveSubagentRecord
 import com.sam.pidash.data.remote.LiveSubagentWorkflow
-import com.sam.pidash.data.remote.LiveWorkCompletion
+import com.sam.pidash.domain.model.LiveWorkCompletion
 import com.sam.pidash.data.remote.LiveWorkflowRecord
 import com.sam.pidash.data.remote.liveWorkStatusLabel
 import com.sam.pidash.ui.common.FailureGlyph
@@ -57,7 +57,7 @@ import com.sam.pidash.ui.theme.Tints
 /** Tag on the sheet's scrolling body, so tests can scroll it and read what it lists. */
 internal const val WorkSummarySheetTag = "work-summary-sheet"
 
-/** The one title used by the conversation line, the sheet and the session menu. */
+/** The one title used by the sheet and the session menu. */
 internal const val WorkSummaryTitle = "子 Agent / 工作流"
 
 /**
@@ -92,9 +92,6 @@ internal data class LiveWorkItem(
     val failed: Boolean = false,
 )
 
-/** Longest result excerpt the one-line summary may show; the sheet has the whole body. */
-private const val WORK_RESULT_EXCERPT = 48
-
 /**
  * Real counts for one Workbench snapshot, derived once so the conversation line and the sheet
  * can never disagree.
@@ -119,8 +116,6 @@ internal data class LiveWorkSummary(
     val runningItems: List<LiveWorkItem> = emptyList(),
     /** Work that needs a human, never overlapping [runningItems]. */
     val pendingItems: List<LiveWorkItem> = emptyList(),
-    /** First line of the newest completion that really carried a result body. */
-    val latestResult: String? = null,
 ) {
     val running: Int get() = agentsRunning + workflowsActive
     val pending: Int get() = agentsPending + workflowsPending
@@ -137,37 +132,7 @@ internal data class LiveWorkSummary(
 
     val headline: String? get() = parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 
-    /** The one item a reader needs first: running work, else the work waiting for them. */
-    val focus: LiveWorkItem? get() = runningItems.firstOrNull() ?: pendingItems.firstOrNull()
 
-    /**
-     * Whether the focused record really reported a failure. Only then may the summary line show
-     * the red cross: work that merely waits for a human (`待处理`) keeps the quiet dot, because a
-     * cross there would claim something broke when nothing did.
-     */
-    val focusFailed: Boolean get() = focus?.failed == true
-
-    /**
-     * The single line the conversation draws.
-     *
-     * Priority is what is happening *now*: the real label of the running work (one item names
-     * itself, several become `名称 等 N 项`), the state word, and a workflow's own progress. With
-     * nothing active, a settled snapshot collapses to how many results were recorded, so the
-     * door stays one line instead of listing history nobody asked for.
-     */
-    val primaryLine: String?
-        get() {
-            val first = focus
-            return when {
-                first != null -> listOfNotNull(
-                    if (active > 1) "${first.label} 等 $active 项" else first.label,
-                    if (runningItems.isNotEmpty()) "运行中" else "待处理",
-                    first.progress,
-                ).joinToString(" · ")
-                completed > 0 -> "$completed 项结果记录"
-                else -> null
-            }
-        }
 }
 
 internal fun liveWorkSummary(work: LiveSubagentWorkflow?): LiveWorkSummary {
@@ -194,115 +159,40 @@ internal fun liveWorkSummary(work: LiveSubagentWorkflow?): LiveWorkSummary {
         pendingItems = work.agents.filter { it.hasAttention && !it.isActive }.map { LiveWorkItem(it.label) } +
             work.workflows.filter { (it.hasFailed || it.isPaused) && !it.isActive }
                 .map { LiveWorkItem(it.label, it.progressLabel, it.hasFailed) },
-        latestResult = work.completions.lastOrNull { !it.output.isNullOrBlank() }?.output
-            ?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.let { line ->
-                if (line.length > WORK_RESULT_EXCERPT) line.take(WORK_RESULT_EXCERPT - 1) + "…" else line
-            },
     )
 }
 
 /**
- * The conversation's lightweight summary line: same grey block shape as the tool-run summary,
- * one door.
- *
- * It exists only while the snapshot has something to say (see [liveWorkSummary]); a session
- * with no subagent/workflow record renders no row at all, so no empty chrome is added.
- *
- * The breathing dot is the only motion, and it never carries the state by itself: the line
- * beside it names the real job and says `运行中` / `待处理` in words, so a screenshot, a greyscale
- * render or TalkBack reads the same thing.
+ * Focus the read-only sheet without losing the clicked completion to the snapshot's list limit.
+ * Other entry points pass no completion and keep their original agent/workflow filtering.
  */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun WorkSummaryRow(
-    summary: LiveWorkSummary,
-    stale: Boolean,
-    onOpen: () -> Unit,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val description = remember(summary, stale) {
-        buildList {
-            add("查看$WorkSummaryTitle")
-            summary.primaryLine?.let(::add)
-            if (summary.primaryLine == null) addAll(summary.parts)
-            if (stale) add("上次同步，只读")
-        }.joinToString("，")
+internal fun focusedWork(
+    work: LiveSubagentWorkflow,
+    subagentSelected: String?,
+    selectedCompletion: LiveWorkCompletion?,
+): LiveSubagentWorkflow {
+    val id = subagentSelected ?: return work
+    val selected = selectedCompletion?.takeIf { it.workId == id }
+    val completion = selected ?: work.completions.firstOrNull { it.workId == id }
+    val agents = work.agents.filter { it.id == id }
+    val workflows = work.workflows.filter { workflow ->
+        workflow.id == id || workflow.id == completion?.workflowId ||
+            workflow.launches.any { it.workId == id }
     }
-    Row(
-        Modifier.fillMaxWidth()
-            .testTag(WorkSummaryRowTag)
-            .clip(Radii.chip)
-            .background(scheme.surfaceVariant.copy(alpha = Tints.Block))
-            .clickable(onClickLabel = "查看$WorkSummaryTitle", role = Role.Button, onClick = onOpen)
-            .semantics(mergeDescendants = true) { contentDescription = description }
-            .heightIn(min = 48.dp)
-            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-    ) {
-        when {
-            // Something is happening: breathe, whatever else the snapshot also reports. The tag
-            // is the motion's test hook — the state word beside it carries the meaning.
-            // A kept (stale) snapshot is real history, so it stays visible, but motion is the one
-            // signal that reads as "now": it gets the quiet dot and the line below says
-            // 上次同步 · 只读 instead of claiming the work is running.
-            summary.running > 0 -> if (stale) {
-                StatusDot(scheme.onSurfaceVariant, size = 6.dp)
-            } else {
-                PulsingDot(
-                    scheme.primary,
-                    modifier = Modifier.testTag(WorkSummaryRunningTag),
-                )
-            }
-            // A record that really reported a failure gets the shared red cross, exactly like a
-            // failed tool run; work that merely waits keeps the quiet dot.
-            summary.focusFailed -> FailureGlyph()
-            summary.pending > 0 -> StatusDot(scheme.error, size = 6.dp)
-            else -> SuccessGlyph()
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.xxs)) {
-            Text(
-                WorkSummaryTitle,
-                style = PiType.footnote.copy(fontWeight = FontWeight.SemiBold),
-                color = scheme.onSurface,
-            )
-            summary.primaryLine?.let { line ->
-                Text(
-                    line,
-                    style = PiType.caption,
-                    color = when {
-                        summary.running > 0 -> scheme.onSurfaceVariant
-                        summary.pending > 0 -> scheme.error
-                        else -> scheme.onSurfaceVariant
-                    },
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            // Only a settled snapshot has room for the result itself, and only when the record
-            // really carried a body; the sheet still holds the whole text.
-            if (summary.active == 0) summary.latestResult?.let { result ->
-                Text(
-                    "最近结果：$result",
-                    style = PiType.monoMicro,
-                    color = scheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (stale) Text(
-                "上次同步 · 只读",
-                style = PiType.micro.copy(fontWeight = FontWeight.SemiBold),
-                color = scheme.onSurfaceVariant,
-            )
-        }
-        Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            modifier = Modifier.size(16.dp),
-            tint = scheme.onSurfaceVariant,
-        )
-    }
+    return work.copy(
+        agents = agents,
+        agentsTotal = agents.size,
+        agentsRunning = agents.count { it.isActive },
+        agentsAttention = agents.count { it.hasAttention },
+        workflows = workflows,
+        workflowsTotal = workflows.size,
+        workflowsActive = workflows.count { it.isActive },
+        workflowsFailed = workflows.count { it.hasFailed },
+        workflowsPaused = workflows.count { it.isPaused },
+        completions = if (selected != null) {
+            listOf(selected) + work.completions.filter { it.workId != selected.workId }
+        } else work.completions.filter { it.workId == id },
+    )
 }
 
 /**

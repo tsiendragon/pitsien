@@ -35,6 +35,21 @@ class ActivityDetailGroupingTest {
         assertTrue(rows[4] is ActivityDetailRow.Message)
     }
 
+    @Test fun completionRecordsProduceNoRowsAndDoNotSplitAdjacentTraces() {
+        val completion = LiveTimelineItem(
+            "completion-work-a-1", "completion", "原始完成正文",
+            completion = LiveWorkCompletion("work-a", "workflow", "completed", output = "原始完成正文"),
+        )
+        val rows = groupActivityDetail(listOf(user("before"), thought("t1"), completion, tool("c1"), user("after")))
+        assertEquals(listOf("before", "t1", "c1", "after"), rows.flatMap { when (it) {
+            is ActivityDetailRow.Message -> listOf(it.item.id)
+            is ActivityDetailRow.Trace -> it.items.map(LiveTimelineItem::id)
+        } })
+        assertEquals(3, rows.size)
+        assertEquals(listOf("t1", "c1"), (rows[1] as ActivityDetailRow.Trace).items.map { it.id })
+        assertTrue(groupActivityDetail(listOf(completion)).isEmpty())
+    }
+
     @Test fun failureRunningAndUnknownAreReportedWithoutInventingSuccess() {
         val trace = groupActivityDetail(listOf(tool("a", error = true), thought("b", "running"), tool("c", "unknown"))).single() as ActivityDetailRow.Trace
         assertEquals(1, trace.failedCount)

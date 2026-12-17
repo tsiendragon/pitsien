@@ -146,6 +146,88 @@ class LiveProtocolTest {
         assertTrue(items.any { it.toolCallId == "c1" && it.toolArgsOmitted })
     }
 
+    @Test fun nestedCompletionProjectsAtItsRealPositionWithMetadataAndTimestamp() {
+        val items = projectLiveTimeline(detail(
+            """{"type":"message","id":"before","message":{"role":"user","content":"开始","timestamp":1000}}""",
+            """{"type":"custom_message","sequence":42,"timestamp":"1970-01-01T00:00:02Z","data":{"customType":"subagent-workbench-completion","content":"完成正文","details":{"workId":"work-a","kind":"workflow","status":"completed","workflowId":"wf-a","sessionId":"session-a","runId":"run-a","output":"正文优先"}}}""",
+            """{"type":"message","id":"after","message":{"role":"assistant","content":"结束","timestamp":3000}}""",
+        ))
+
+        assertEquals(listOf("user", "completion", "assistant"), items.map { it.role })
+        val item = items[1]
+        assertEquals("completion-work-a-42", item.id)
+        assertEquals("完成正文", item.text)
+        assertEquals(2000, item.timestamp)
+        assertEquals("done", item.status)
+        assertFalse(item.isError)
+        assertNull(item.toolName)
+        assertNull(item.toolCallId)
+        assertFalse(item.forkable)
+        assertEquals("work-a", item.completion?.workId)
+        assertEquals("workflow", item.completion?.kind)
+        assertEquals("completed", item.completion?.status)
+        assertEquals("wf-a", item.completion?.workflowId)
+        assertEquals("session-a", item.completion?.sessionId)
+        assertEquals("run-a", item.completion?.runId)
+        assertEquals("完成正文", item.completion?.output)
+        assertEquals(item, projectLiveTimeline(detail(
+            """{"type":"message","id":"before","message":{"role":"user","content":"开始","timestamp":1000}}""",
+            """{"type":"custom_message","sequence":42,"timestamp":"1970-01-01T00:00:02Z","data":{"customType":"subagent-workbench-completion","content":"完成正文","details":{"workId":"work-a","kind":"workflow","status":"completed","workflowId":"wf-a","sessionId":"session-a","runId":"run-a","output":"正文优先"}}}""",
+            """{"type":"message","id":"after","message":{"role":"assistant","content":"结束","timestamp":3000}}""",
+        ))[1])
+    }
+
+    @Test fun legacyCompletionReadsDetailsBodyAndDataMessageTime() {
+        val item = projectLiveTimeline(detail(
+            """{"type":"custom_message","customType":"subagent-workbench-completion","data":{"message":{"timestamp":4321}},"details":{"workId":"work-old","kind":"agent","status":"failed","result":"工具结果"}}""",
+        )).single()
+        assertEquals("工具结果", item.text)
+        assertEquals("工具结果", item.completion?.output)
+        assertEquals(4321, item.timestamp)
+        assertFalse(item.isError)
+    }
+
+    @Test fun completionWithoutBodyStaysEmptyAndLongBodyUsesSharedPreview() {
+        val empty = projectLiveTimeline(detail(
+            """{"type":"custom_message","data":{"customType":"subagent-workbench-completion","details":{"workId":"work-empty","status":"completed"}}}""",
+        )).single()
+        assertEquals("", empty.text)
+        assertNull(empty.completion?.output)
+
+        val long = "x".repeat(65_537)
+        val item = projectLiveTimeline(detail(
+            """{"type":"custom_message","data":{"customType":"subagent-workbench-completion","content":${JsonPrimitive(long)},"details":{"workId":"work-long","status":"completed"}}}""",
+        )).single()
+        assertEquals("x".repeat(65_536) + "\n（长内容已截断；完整内容请使用 WebUI）", item.text)
+        assertEquals(long, item.completion?.output)
+    }
+
+    @Test fun completionsWithTheSameWorkIdKeepDistinctStableSourceIds() {
+        val input = detail(
+            """{"type":"custom_message","data":{"customType":"subagent-workbench-completion","content":"第一次","details":{"workId":"work-a","status":"completed"}}}""",
+            """{"type":"custom_message","data":{"customType":"subagent-workbench-completion","content":"第二次","details":{"workId":"work-a","status":"failed"}}}""",
+        )
+        val first = projectLiveTimeline(input)
+        assertEquals(listOf("completion-work-a-entry-0", "completion-work-a-entry-1"), first.map { it.id })
+        assertEquals(first.map { it.id }, projectLiveTimeline(input).map { it.id })
+        assertNotEquals(first[0].id, first[1].id)
+    }
+
+    @Test fun customMessagesAreIgnoredOrAddedWithoutChangingToolsOrMessages() {
+        val call = """{"type":"message","id":"call","message":{"role":"assistant","content":[{"type":"text","text":"调用工具"},{"type":"toolCall","id":"tool-1","name":"read","arguments":{"path":"a"}}]}}"""
+        val result = """{"type":"message","id":"result","message":{"role":"toolResult","toolCallId":"tool-1","toolName":"read","content":"读取结果"}}"""
+        val other = """{"type":"custom_message","data":{"customType":"background-command-completion","content":"不显示","details":{"workId":"work-other","status":"completed"}}}"""
+        val completion = """{"type":"custom_message","sequence":9,"data":{"customType":"subagent-workbench-completion","content":"完成","details":{"workId":"work-a","status":"completed"}}}"""
+        val items = projectLiveTimeline(detail(call, other, completion, result))
+
+        // The later tool result still replaces its call at the call's original position.
+        assertEquals(listOf("call", "tool-call-tool-1", "completion-work-a-9"), items.map { it.id })
+        assertEquals(projectLiveTimeline(detail(call, result)), items.filterNot { it.role == "completion" })
+        assertEquals("调用工具", items[0].text)
+        assertEquals("读取结果", items[1].text)
+        assertTrue(items.none { it.text == "不显示" })
+    }
+
     @Test fun summaryKeepsTheServerScrubbedGitRemote() {
         val summary = pidashJson.decodeFromString<LiveSummary>(
             """{"processInstanceId":"p","sessionId":"s","cwd":"/work","canonicalCwd":"/work","git":{"root":"/work","branch":"main","remoteUrl":"https://github.com/acme/app.git"}}"""

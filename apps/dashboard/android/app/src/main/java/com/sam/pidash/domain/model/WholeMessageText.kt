@@ -2,6 +2,7 @@ package com.sam.pidash.domain.model
 
 /** Text export only: no images/base64, UI requests, session metadata, or synthetic completion text. */
 internal fun wholeMessageText(item: LiveTimelineItem): String {
+    if (item.completion != null) return ""
     val tool = item.toolName != null || item.role == "tool" || item.role == "toolResult"
     if (!tool && item.images.isEmpty() && !item.isError) return item.text
     return buildList {

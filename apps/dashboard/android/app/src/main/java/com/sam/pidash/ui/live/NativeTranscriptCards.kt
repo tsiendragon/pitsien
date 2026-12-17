@@ -53,12 +53,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import com.sam.pidash.domain.model.wholeMessageText
 import com.sam.pidash.domain.model.LiveTimelineItem
@@ -438,63 +442,67 @@ internal fun NativeMessageCard(
         Column(Modifier.fillMaxWidth().animateContentSize()) {
             if (hasContent) {
                 val hasMenu = long || whole.isNotEmpty()
-                // A 336 dp reading column must not become 288 dp just to park a 48 dp
-                // button beside it: prose keeps the full row and the ⋮ gets its own row below.
-                Column(
-                    Modifier.fillMaxWidth().testTag(MessageBodyTag),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-                ) {
-                    TimelineImages(item, onLoadImages)
-                    if (item.text.isNotBlank()) MarkdownBody(
-                        // Clipped on block boundaries: a table or a fence is either whole or
-                        // absent. No trailing "…": the door below is the way to the rest, so
-                        // the ellipsis is neither the only signal nor something to hit.
-                        visible,
-                        onOpenPath = onOpenPath,
-                        onOpenUrl = onOpenUrl,
-                        style = PiType.body.copy(color = if (item.isError) scheme.error else scheme.onSurface),
-                    )
-                    if (omission != null) OmittedBlockNotice(omission) { sheetItemId = item.id }
-                    // Outside the MoreVert menu and under the clipped body: a long reply
-                    // always says in words how to read all of it.
-                    if (long && !expanded) MessageExpandAction(
-                        lineCount = preview.lineCount,
-                        onClick = { sheetItemId = item.id },
-                    )
-                    if (item.isError && item.text.isBlank()) Text("出错了", style = PiType.meta, color = scheme.error)
-                }
-                if (hasMenu) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    MessageMenuButton(
-                        // One stable label: the menu holds "复制整条消息" and the expand door,
-                        // so TalkBack needs the same name whether or not this reply is clipped.
-                        // A changing label also breaks exact-match lookups.
-                        contentDescription = "回复操作",
-                        tint = scheme.onSurfaceVariant,
-                        menuOpen = menuOpen,
-                        onOpen = { menuOpen = true },
-                        onDismiss = { menuOpen = false },
-                    ) {
-                        if (whole.isNotEmpty()) DropdownMenuItem(text = { Text("复制整条消息") },
-                            onClick = { menuOpen = false; copy(whole) })
-                        if (item.text.isNotBlank()) DropdownMenuItem(
-                            text = { Text("复制正文") }, onClick = { menuOpen = false; copy(item.text) },
-                        )
-                        // Same destination as the inline door; the menu is no longer the
-                        // only way out of a clipped reply.
-                        if (long) DropdownMenuItem(
-                            text = { Text("查看全文（${preview.lineCount} 行）") },
-                            onClick = { menuOpen = false; sheetItemId = item.id },
-                        )
-                        if (onQuote != null && item.text.isNotBlank()) DropdownMenuItem(
-                            text = { Text("引用") }, enabled = enabled,
-                            onClick = { menuOpen = false; onQuote(item) },
-                        )
-                        if (onAnnotate != null && item.text.isNotBlank()) DropdownMenuItem(
-                            text = { Text("批注") }, enabled = enabled,
-                            onClick = { menuOpen = false; onAnnotate(item) },
-                        )
-                    }
-                }
+                AssistantReplyWithMenu(
+                    modifier = Modifier.fillMaxWidth(),
+                    hasMenu = hasMenu,
+                    body = {
+                        Column(
+                            Modifier.fillMaxWidth().testTag(MessageBodyTag),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        ) {
+                            TimelineImages(item, onLoadImages)
+                            if (item.text.isNotBlank()) MarkdownBody(
+                                // Clipped on block boundaries: a table or a fence is either whole or
+                                // absent. No trailing "…": the door below is the way to the rest, so
+                                // the ellipsis is neither the only signal nor something to hit.
+                                visible,
+                                onOpenPath = onOpenPath,
+                                onOpenUrl = onOpenUrl,
+                                style = PiType.body.copy(color = if (item.isError) scheme.error else scheme.onSurface),
+                            )
+                            if (omission != null) OmittedBlockNotice(omission) { sheetItemId = item.id }
+                            // Outside the MoreVert menu and under the clipped body: a long reply
+                            // always says in words how to read all of it.
+                            if (long && !expanded) MessageExpandAction(
+                                lineCount = preview.lineCount,
+                                onClick = { sheetItemId = item.id },
+                            )
+                            if (item.isError && item.text.isBlank()) Text("出错了", style = PiType.meta, color = scheme.error)
+                        }
+                    },
+                    menu = {
+                        MessageMenuButton(
+                            // One stable label: the menu holds "复制整条消息" and the expand door,
+                            // so TalkBack needs the same name whether or not this reply is clipped.
+                            // A changing label also breaks exact-match lookups.
+                            contentDescription = "回复操作",
+                            tint = scheme.onSurfaceVariant,
+                            menuOpen = menuOpen,
+                            onOpen = { menuOpen = true },
+                            onDismiss = { menuOpen = false },
+                        ) {
+                            if (whole.isNotEmpty()) DropdownMenuItem(text = { Text("复制整条消息") },
+                                onClick = { menuOpen = false; copy(whole) })
+                            if (item.text.isNotBlank()) DropdownMenuItem(
+                                text = { Text("复制正文") }, onClick = { menuOpen = false; copy(item.text) },
+                            )
+                            // Same destination as the inline door; the menu is no longer the
+                            // only way out of a clipped reply.
+                            if (long) DropdownMenuItem(
+                                text = { Text("查看全文（${preview.lineCount} 行）") },
+                                onClick = { menuOpen = false; sheetItemId = item.id },
+                            )
+                            if (onQuote != null && item.text.isNotBlank()) DropdownMenuItem(
+                                text = { Text("引用") }, enabled = enabled,
+                                onClick = { menuOpen = false; onQuote(item) },
+                            )
+                            if (onAnnotate != null && item.text.isNotBlank()) DropdownMenuItem(
+                                text = { Text("批注") }, enabled = enabled,
+                                onClick = { menuOpen = false; onAnnotate(item) },
+                            )
+                        }
+                    },
+                )
             } else if (hasThinking) {
                 ThinkingLabel(item.thinkingCount)
             }
@@ -545,8 +553,8 @@ internal fun NativeMessageCard(
  * * height — a filled bubble paints its own surface and is exactly as tall as its text; the row is
  *   48 dp tall for the target and the bubble is centred in it, so the extra height becomes the
  *   gap between messages instead of a blank strip under a one-line message. Prose has no surface,
- *   so its content starts at the top of that row. Compact replies do not use this rail: their
- *   prose owns the full row and their menu sits underneath.
+ *   so its content starts at the top of that row. Compact assistant replies use
+ *   [AssistantReplyWithMenu] instead, preserving the prose width without reserving another row.
  */
 @Composable
 private fun MessageWithMenu(
@@ -560,6 +568,47 @@ private fun MessageWithMenu(
     Row(modifier, verticalAlignment = menuAlignment) {
         Box(Modifier.weight(1f, fill = fillBody)) { body() }
         if (hasMenu) Box(Modifier.size(MessageMenuTarget), contentAlignment = Alignment.Center) { menu() }
+    }
+}
+
+/**
+ * Full-width assistant prose with its 48 dp menu target floating at the lower-right corner.
+ *
+ * The target sits inside the body bounds, so the body keeps its reading width and the message
+ * does not grow a row. A reply shorter than one touch target is centred in the 48 dp target.
+ */
+@Composable
+private fun AssistantReplyWithMenu(
+    modifier: Modifier,
+    hasMenu: Boolean,
+    body: @Composable () -> Unit,
+    menu: @Composable () -> Unit,
+) {
+    Layout(
+        modifier = modifier,
+        content = {
+            body()
+            if (hasMenu) Box(Modifier.size(MessageMenuTarget), contentAlignment = Alignment.Center) { menu() }
+        },
+    ) { measurables, constraints ->
+        val bodyPlaceable = measurables[0].measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val menuPlaceable = if (hasMenu) {
+            measurables[1].measure(
+                Constraints.fixed(MessageMenuTarget.roundToPx(), MessageMenuTarget.roundToPx()),
+            )
+        } else null
+        val width = constraints.constrainWidth(maxOf(bodyPlaceable.width, menuPlaceable?.width ?: 0))
+        if (menuPlaceable == null) return@Layout layout(width, bodyPlaceable.height) {
+            bodyPlaceable.placeRelative(0, 0)
+        }
+        val target = menuPlaceable.height
+        val shift = ((target - bodyPlaceable.height) / 2).coerceAtLeast(0)
+        val height = constraints.constrainHeight(maxOf(bodyPlaceable.height + shift, target))
+        val menuTop = height - target
+        layout(width, height) {
+            bodyPlaceable.placeRelative(0, shift)
+            menuPlaceable.placeRelative(width - menuPlaceable.width, menuTop)
+        }
     }
 }
 

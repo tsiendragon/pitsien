@@ -39,9 +39,6 @@ import com.sam.pidash.ui.live.ConversationStatusLineTag
 import com.sam.pidash.ui.live.ConversationTail
 import com.sam.pidash.ui.live.ConversationListTag
 import com.sam.pidash.ui.live.ConversationTimeline
-import com.sam.pidash.ui.live.WorkSummaryRowTag
-import com.sam.pidash.ui.live.WorkSummaryRunningTag
-import com.sam.pidash.ui.live.WorkSummarySheetTag
 import com.sam.pidash.ui.live.WorkSummaryTitle
 import com.sam.pidash.ui.live.backgroundOutsideTimeline
 import com.sam.pidash.ui.live.backgroundSummary
@@ -67,8 +64,7 @@ import org.robolectric.annotation.Config
  *   timed_out / cancelled / a newer producer's state), failures first, and never a duration or
  *   an exit code the protocol did not send;
  * - the status line disappears when a running tool summary already says the same thing;
- * - subagent work has one door, the work row inside the appended tail item; workflows never
- *   create that row and remain visible as timeline rows and in the status bar / session menu;
+ * - delegated work is an original transcript row or inline result, never a tail summary;
  * - the appended tail is one list item, and `conversationItemCount` counts exactly the items the
  *   list lays out (the transcript rows plus at most one tail item), so the screen's
  *   `visibleCount` — used by the empty state and the scroll follower — agrees with the list.
@@ -248,19 +244,12 @@ class ConversationTailTest {
     @Test
     fun itemCountMatchesTheListShapeForEveryCombination() {
         val rows = groupConversation(messages("一", "二"))
-        val work = LiveSubagentWorkflow(agentsRunning = 1)
         val tail = ConversationTail(background = backgroundSummary(snapshot(task("a", "running"))))
-        // Two rows + one tail item. The work line is a row of that tail item, so it never adds
-        // an item of its own — that is the whole point of folding it into the tail.
-        assertEquals(3, conversationItemCount(rows, work, tail))
-        assertEquals(3, conversationItemCount(rows, null, tail))
-        assertEquals(3, conversationItemCount(rows, work, ConversationTail()))
-        assertEquals(2, conversationItemCount(rows, null, ConversationTail()))
-        // A snapshot with nothing to say adds no row either.
-        assertEquals(2, conversationItemCount(rows, LiveSubagentWorkflow(), ConversationTail()))
-        // The screen's empty state uses this count, so an empty session with work is not "empty".
-        assertEquals(1, conversationItemCount(emptyList(), work, ConversationTail()))
-        assertEquals(0, conversationItemCount(emptyList(), null, ConversationTail()))
+        // Work snapshots do not participate: two rows plus one real background tail item.
+        assertEquals(3, conversationItemCount(rows, tail))
+        assertEquals(2, conversationItemCount(rows, ConversationTail()))
+        assertEquals(1, conversationItemCount(emptyList(), tail))
+        assertEquals(0, conversationItemCount(emptyList(), ConversationTail()))
     }
 
     /* ---------------------------------------------------------------- compose */
@@ -295,7 +284,6 @@ class ConversationTailTest {
                         ),
                         state = h.listState,
                         contentPadding = PaddingValues(12.dp),
-                        work = h.work.value,
                         workStale = h.workStale.value,
                         background = h.background.value,
                         backgroundStale = h.backgroundStale.value,
@@ -336,7 +324,6 @@ class ConversationTailTest {
                 h.background.value?.tasks.orEmpty(),
                 h.work.value?.agents.orEmpty(),
             ),
-            h.work.value,
             h.tail.value,
             background = h.background.value,
         )
@@ -445,14 +432,14 @@ class ConversationTailTest {
         )
         compose.onNodeWithTag(AgentRowTag).assertIsDisplayed()
         compose.onNodeWithText("子 Agent · 运行中").assertExists()
-        compose.onNodeWithTag(WorkSummaryRowTag).assertDoesNotExist()
+        compose.onAllNodesWithText(WorkSummaryTitle).assertCountEquals(0)
         assertListMatchesVisibleCount(h)
         compose.onNodeWithTag(AgentRowTag).performClick()
         assertEquals("work-a", h.agentOpened)
     }
 
     @Test
-    fun agentWithoutItsCallIdKeepsTheBottomFallback() {
+    fun agentWithoutItsCallIdHasNoBottomFallback() {
         val h = harness()
         h.push(
             items = listOf(tool("agent", "subagent_start")),
@@ -463,7 +450,8 @@ class ConversationTailTest {
             ),
         )
         compose.onNodeWithTag(AgentRowTag).assertDoesNotExist()
-        compose.onNodeWithTag(WorkSummaryRowTag).assertExists()
+        compose.onAllNodesWithText(WorkSummaryTitle).assertCountEquals(0)
+        assertEquals(1, h.listState.layoutInfo.totalItemsCount)
         assertListMatchesVisibleCount(h)
     }
 
@@ -587,114 +575,23 @@ class ConversationTailTest {
     }
 
     @Test
-    fun subagentWorkIsOneDoorInsideTheTailAndSitsAtTheEnd() {
-        val h = harness()
-        h.push(
-            work = LiveSubagentWorkflow(agentsRunning = 1),
-            tail = ConversationTail(background = backgroundSummary(snapshot(task("a", "running")))),
+    fun everyKindOfWorkSnapshotLeavesTheTailShapeUnchanged() {
+        val snapshots = listOf(
+            LiveSubagentWorkflow(agents = listOf(LiveSubagentRecord("a", "Agent", "running")), agentsRunning = 1),
+            progressiveWorkflow(),
+            failedWorkflow(),
+            progressiveWorkflow().copy(agents = listOf(LiveSubagentRecord("a", "Agent", "blocked"))),
+            LiveSubagentWorkflow(completions = listOf(
+                com.sam.pidash.domain.model.LiveWorkCompletion("only-result", "workflow", "completed"),
+            )),
         )
-        // Exactly one subagent line, exactly one background card: the work row is a row of the
-        // tail item, not a second door next to it.
-        compose.onAllNodesWithText(WorkSummaryTitle).assertCountEquals(1)
-        compose.onAllNodesWithText("后台 1 个运行中").assertCountEquals(1)
-        // 2 transcript rows + 1 tail item, and the screen's visibleCount agrees.
-        assertEquals(
-            3,
-            conversationItemCount(groupConversation(conversation), h.work.value, h.tail.value),
-        )
-        assertListMatchesVisibleCount(h)
-        // The work line is inside the last item: nothing but the tail can follow it.
-        compose.onNodeWithTag(ConversationListTag, useUnmergedTree = true)
-            .performScrollToNode(hasTestTag(WorkSummaryRowTag))
-        compose.onNodeWithTag(WorkSummaryRowTag).assertIsDisplayed()
-    }
-
-    @Test
-    fun runningWorkNamesItselfAndBreathes() {
         val h = harness()
-        h.push(work = LiveSubagentWorkflow(
-            agents = listOf(LiveSubagentRecord("agent-1", "核对登录流程", "running")),
-            agentsTotal = 1,
-            agentsRunning = 1,
-        ))
-        // The state is written out, so greyscale and a screenshot read the same thing.
-        compose.onNodeWithTag(ConversationListTag, useUnmergedTree = true)
-            .performScrollToNode(hasTestTag(WorkSummaryRowTag))
-        compose.onNodeWithText("运行中", substring = true).assertExists()
-        compose.onNodeWithTag(WorkSummaryRunningTag, useUnmergedTree = true).assertExists()
-    }
-
-    @Test
-    fun aRunningWorkflowDoesNotPrintItsProgressAtTheBottom() {
-        val h = harness()
-        h.push(work = progressiveWorkflow())
-        // Stage and task counts remain available in the workflow's own surfaces, not this tail.
-        compose.onNodeWithTag(WorkSummaryRowTag).assertDoesNotExist()
-        compose.onAllNodesWithText("阶段 1/3 · 任务 1/4 完成", substring = true).assertCountEquals(0)
-        assertListMatchesVisibleCount(h)
-    }
-
-    @Test
-    fun aReallyFailedWorkflowDoesNotCreateABottomRow() {
-        val h = harness()
-        h.push(work = failedWorkflow())
-        compose.onNodeWithTag(WorkSummaryRowTag).assertDoesNotExist()
-        compose.onAllNodesWithTag(FailureGlyphTag, useUnmergedTree = true).assertCountEquals(0)
-        assertListMatchesVisibleCount(h)
-    }
-
-    @Test
-    fun aStaleSnapshotStaysVisibleButNeverReadsAsLive() {
-        val h = harness()
-        h.push(work = LiveSubagentWorkflow(agentsRunning = 1), workStale = true)
-        compose.onNodeWithTag(ConversationListTag, useUnmergedTree = true)
-            .performScrollToNode(hasTestTag(WorkSummaryRowTag))
-        // Kept, not dropped: the records are real and the reader must still find them.
-        compose.onNodeWithText(WorkSummaryTitle).assertExists()
-        compose.onNodeWithText("上次同步 · 只读").assertExists()
-        // But motion is gone: a kept snapshot is history, not work that is happening now.
-        compose.onNodeWithTag(WorkSummaryRunningTag, useUnmergedTree = true).assertDoesNotExist()
-    }
-
-    @Test
-    fun tappingTheWorkLineOpensOneSheetAndStreamingKeepsItOpen() {
-        val h = harness()
-        h.push(work = LiveSubagentWorkflow(
-            agents = listOf(LiveSubagentRecord("agent-1", "核对登录流程", "running")),
-            agentsTotal = 1,
-            agentsRunning = 1,
-        ))
-        compose.onNodeWithTag(ConversationListTag, useUnmergedTree = true)
-            .performScrollToNode(hasTestTag(WorkSummaryRowTag))
-        compose.onNodeWithTag(WorkSummaryRowTag).performClick()
-        compose.waitForIdle()
-        compose.onNodeWithTag(WorkSummarySheetTag).assertExists()
-
-        // A streamed snapshot (one more agent, one more completion) updates the open sheet
-        // instead of closing it: the reader tapped the work, not one snapshot of it.
-        h.push(
-            work = LiveSubagentWorkflow(
-                agents = listOf(
-                    LiveSubagentRecord("a-1", "核对登录流程", "running"),
-                    LiveSubagentRecord("a-2", "核对支付流程", "running"),
-                ),
-                agentsTotal = 2,
-                agentsRunning = 2,
-            ),
-        )
-        compose.onNodeWithTag(WorkSummarySheetTag).assertExists()
-        compose.onNodeWithText("核对支付流程").assertExists()
-        compose.onNodeWithText("核对登录流程 等 2 项 · 运行中").assertExists()
-    }
-
-    @Test
-    fun anEmptyWorkSnapshotDrawsNeitherWorkLineNorTail() {
-        val h = harness()
-        // The protocol saying "nothing is delegated" is not a reason to add chrome.
-        h.push(work = LiveSubagentWorkflow())
-        compose.onNodeWithTag(WorkSummaryRowTag).assertDoesNotExist()
-        assertEquals(2, h.listState.layoutInfo.totalItemsCount)
-        assertListMatchesVisibleCount(h)
+        snapshots.forEach { work ->
+            h.push(work = work, workStale = true)
+            compose.onAllNodesWithText(WorkSummaryTitle).assertCountEquals(0)
+            assertEquals(2, h.listState.layoutInfo.totalItemsCount)
+            assertListMatchesVisibleCount(h)
+        }
     }
 
     @Test

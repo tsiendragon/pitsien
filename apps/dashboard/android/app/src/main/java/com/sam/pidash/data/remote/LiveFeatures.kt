@@ -3,6 +3,7 @@ package com.sam.pidash.data.remote
 import com.sam.pidash.domain.model.LiveDetail
 import com.sam.pidash.domain.model.LiveBackgroundSnapshot
 import com.sam.pidash.domain.model.LiveBackgroundTask
+import com.sam.pidash.domain.model.LiveWorkCompletion
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -339,23 +340,6 @@ internal data class LiveWorkflowRecord(
         }
 }
 
-/**
- * One `subagent-workbench-completion` record from the transcript.
- *
- * The extension publishes result *metadata* only (`workId / kind / status` and, when it has
- * them, `sessionId / runId`); the summary line it also sends is not part of the persisted
- * record. A body is therefore kept only when the record really carries one, so a reader is
- * told "接口未提供输出正文" instead of being shown an invented result.
- */
-internal data class LiveWorkCompletion(
-    val workId: String,
-    val kind: String? = null,
-    val status: String,
-    val sessionId: String? = null,
-    val runId: String? = null,
-    val output: String? = null,
-)
-
 /** Real result-body fields a completion record may carry; anything else is metadata. */
 private val LIVE_COMPLETION_BODY_KEYS = listOf("output", "result", "error")
 
@@ -400,6 +384,24 @@ private fun completionBodyText(value: JsonElement?): String? {
         else -> null
     }
     return text?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+/** Read one completion record without deduplicating or limiting its transcript position. */
+internal fun workCompletion(entry: JsonObject): LiveWorkCompletion? {
+    val payload = completionPayload(entry) ?: return null
+    val details = payload["details"] as? JsonObject
+    val workId = details?.workText("workId") ?: return null
+    val output = completionBodyText(payload["content"])
+        ?: LIVE_COMPLETION_BODY_KEYS.firstNotNullOfOrNull { key -> details.workText(key) }
+    return LiveWorkCompletion(
+        workId = workId,
+        kind = details.workText("kind"),
+        status = details.workText("status") ?: "unknown",
+        workflowId = details.workText("workflowId"),
+        sessionId = details.workText("sessionId"),
+        runId = details.workText("runId"),
+        output = output,
+    )
 }
 
 /** Only the newest few completions are worth a row; the transcript keeps the rest. */
@@ -457,7 +459,7 @@ internal fun liveWorkStatusLabel(status: String): String = when (status) {
     "blocked" -> "需处理"
     "failed", "error" -> "失败"
     "paused" -> "已暂停"
-    "completed", "succeeded", "success", "done", "finished", "exited" -> "已完成"
+    "completed", "succeeded", "success", "done", "finished", "exited", "skipped" -> "已完成"
     "starting" -> "启动中"
     "timed_out" -> "已超时"
     "idle" -> "空闲"
@@ -774,8 +776,10 @@ private fun fallbackSubagentWorkflow(
                             settled.remove(id)
                             settled[id] = LiveWorkCompletion(
                                 workId = id,
-                                kind = item.str("kind")?.trim()?.takeIf { it.isNotEmpty() },
+                                kind = item.workText("kind"),
                                 status = status,
+                                workflowId = item.workText("workflowId")
+                                    ?: workflowByWorkId[id]?.takeIf { item.str("kind") == "workflow" },
                             )
                         } else {
                             // Picked up again, so an older completion no longer describes it.
@@ -797,7 +801,10 @@ private fun fallbackSubagentWorkflow(
 
     completions.forEach { completion ->
         settled.remove(completion.workId)
-        settled[completion.workId] = completion
+        settled[completion.workId] = completion.copy(
+            workflowId = completion.workflowId
+                ?: workflowByWorkId[completion.workId]?.takeIf { completion.kind == "workflow" },
+        )
     }
     val agentList = agents.values.toList()
     val workflowList = workflows.values.toList()
@@ -829,26 +836,10 @@ private fun workCompletions(detail: LiveDetail?): List<LiveWorkCompletion> {
     detail?.entries?.forEach { raw ->
         val entry = raw as? JsonObject ?: return@forEach
         if (entry.str("type") != "custom_message") return@forEach
-        val payload = completionPayload(entry) ?: return@forEach
-        val details = payload["details"] as? JsonObject
-        val workId = details?.str("workId")?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
-        // The projection puts the real body in `content`; a body is kept only when present.
-        val output = completionBodyText(payload["content"])
-            ?: details?.let { values ->
-                LIVE_COMPLETION_BODY_KEYS.firstNotNullOfOrNull { key ->
-                    values.str(key)?.trim()?.takeIf { it.isNotEmpty() }
-                }
-            }
+        val completion = workCompletion(entry) ?: return@forEach
         // The latest record for the same job wins, and re-inserting keeps recency order.
-        ordered.remove(workId)
-        ordered[workId] = LiveWorkCompletion(
-            workId = workId,
-            kind = details.str("kind")?.trim()?.takeIf { it.isNotEmpty() },
-            status = details.str("status")?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown",
-            sessionId = details.str("sessionId")?.trim()?.takeIf { it.isNotEmpty() },
-            runId = details.str("runId")?.trim()?.takeIf { it.isNotEmpty() },
-            output = output,
-        )
+        ordered.remove(completion.workId)
+        ordered[completion.workId] = completion
     }
     return ordered.values.toList().takeLast(LIVE_COMPLETION_LIMIT)
 }

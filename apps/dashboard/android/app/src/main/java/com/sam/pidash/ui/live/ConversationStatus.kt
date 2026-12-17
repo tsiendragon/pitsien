@@ -138,10 +138,9 @@ internal fun conversationStatusLine(operationText: String?, runningStepRows: Int
 /**
  * Everything appended after the last conversation row, in reading order.
  *
- * Subagent work is not a field here: `ConversationTimeline` renders its [WorkSummaryRow] door
- * in this appended item, and a second line would describe one job twice. Workflows never make
- * that bottom row appear; they remain in timeline rows, the status bar and the session menu
- * (docs/conversation-unified-view-plan.md).
+ * Subagent work is not a field here: exact launches and completion records are rendered at
+ * their real transcript positions. Only the main agent, background commands and proof jobs may
+ * append this tail (docs/conversation-unified-view-plan.md).
  */
 internal data class ConversationTail(
     val statusLine: String? = null,
@@ -271,7 +270,7 @@ internal fun ConversationBackgroundCard(
     }
 }
 
-/** One door to work that lives outside the transcript (subagents, proof jobs). */
+/** One door to proof-job work that lives outside the transcript. */
 @Composable
 internal fun ConversationWorkRow(
     text: String,

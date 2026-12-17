@@ -305,6 +305,8 @@ data class LiveTimelineItem(
     val toolOutputOmitted: Boolean = false,
     /** Compact sync omitted inline images; load full record on demand. */
     val imagesOmitted: Boolean = false,
+    /** Real Workbench result carried at this transcript position. */
+    val completion: LiveWorkCompletion? = null,
 )
 
 data class LiveActivity(val id: String, val title: String, val state: String, val items: List<LiveTimelineItem>)

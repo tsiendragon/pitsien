@@ -35,6 +35,7 @@ internal fun groupActivityDetail(items: List<LiveTimelineItem>): List<ActivityDe
         }
     }
     items.forEach { item ->
+        if (item.completion != null) return@forEach
         if (isDetailTool(item) || isDetailThinking(item)) trace += item
         else {
             flush()

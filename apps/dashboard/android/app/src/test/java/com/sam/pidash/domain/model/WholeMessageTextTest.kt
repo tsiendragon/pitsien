@@ -23,6 +23,15 @@ class WholeMessageTextTest {
             "【工具：bash】\n\n状态：done\n\n【参数】\n{\"command\":\"pwd\"}\n\n【输出】\n  输出\n尾行 \n\n" +
             "【助手消息】\n最终回复", wholeActivityText(items))
     }
+    @Test fun completionRecordsAreNeverExportedAsRawMessageText() {
+        val completion = item("原始完成正文", "completion").copy(
+            completion = LiveWorkCompletion("work-a", "agent", "completed", output = "原始完成正文"),
+        )
+        assertEquals("", wholeMessageText(completion))
+        assertEquals("【用户请求】\n请求\n\n【助手消息】\n回复", wholeActivityText(listOf(
+            item("请求", "user"), completion, item("回复"),
+        )))
+    }
     @Test fun hugeParametersAndHiddenTailAreNotTruncated() {
         val args = "x".repeat(70000) + "TAIL"
         val text = wholeMessageText(item("output", "tool").copy(toolArgs = args, toolName = "write"))

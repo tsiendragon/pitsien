@@ -25,7 +25,7 @@ import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.sam.pidash.data.remote.LiveSubagentRecord
 import com.sam.pidash.data.remote.LiveSubagentWorkflow
-import com.sam.pidash.data.remote.LiveWorkCompletion
+import com.sam.pidash.domain.model.LiveWorkCompletion
 import com.sam.pidash.data.remote.LiveWorkflowLaunch
 import com.sam.pidash.data.remote.LiveWorkflowRecord
 import com.sam.pidash.data.remote.LiveWorkflowStage
@@ -53,7 +53,6 @@ import com.sam.pidash.ui.live.MessageBubbleTag
 import com.sam.pidash.ui.live.MessageContentSheetTag
 import com.sam.pidash.ui.live.MessageContentTitle
 import com.sam.pidash.ui.live.StepListTag
-import com.sam.pidash.ui.live.WorkSummaryRowTag
 import com.sam.pidash.ui.live.WorkSummaryTitle
 import com.sam.pidash.ui.live.WorkflowDetailSheetTag
 import com.sam.pidash.ui.live.WorkflowRowRunningTag
@@ -63,7 +62,6 @@ import com.sam.pidash.ui.live.conversationRowGap
 import com.sam.pidash.ui.live.groupConversation
 import com.sam.pidash.ui.live.toolArgumentPreview
 import com.sam.pidash.ui.live.toolOperationSummary
-import com.sam.pidash.ui.live.workOutsideTimeline
 import com.sam.pidash.ui.live.workflowTimelineStatus
 import com.sam.pidash.ui.markdown.charIndexOf
 import com.sam.pidash.ui.markdown.tapCharAt
@@ -302,35 +300,20 @@ class ConversationTimelineTest {
     }
 
     @Test
-    fun representedWorkflowAndItsCompletionLeaveOnlyTheBottomSummary() {
+    fun onlyAnExactLaunchCallCreatesAnOriginalWorkflowRow() {
         val represented = workflow()
         val unassociated = workflow(callId = "call-none", id = "wf-other").copy(label = "独立流程", launches = emptyList())
-        val agent = LiveSubagentRecord("agent-1", "独立 Agent", "running")
-        val work = LiveSubagentWorkflow(
-            agents = listOf(agent),
-            workflows = listOf(represented, unassociated),
-            agentsTotal = 1,
-            agentsRunning = 1,
-            workflowsTotal = 2,
-            workflowsActive = 2,
-            completions = listOf(
-                LiveWorkCompletion("work-wf", "workflow", "completed"),
-                LiveWorkCompletion("work-other", "workflow", "completed"),
-            ),
+        val rows = groupConversation(
+            listOf(step("wf", "subagent_workflow", "", "accepted")),
+            listOf(represented, unassociated),
         )
-        val rows = groupConversation(listOf(step("wf", "subagent_workflow", "", "accepted")), listOf(represented))
-        val remaining = workOutsideTimeline(work, rows)!!
-        assertEquals(listOf("wf-other"), remaining.workflows.map { it.id })
-        assertEquals(listOf("agent-1"), remaining.agents.map { it.id })
-        assertEquals(listOf("work-other"), remaining.completions.map { it.workId })
-        assertEquals(1, remaining.workflowsTotal)
-        assertEquals(1, remaining.workflowsActive)
-        // No actual row means no removal, even if an association exists elsewhere in the projection.
-        assertEquals(work, workOutsideTimeline(work, groupConversation(conversation())))
+        assertEquals("wf-1", rows.filterIsInstance<ConversationRow.Workflow>().single().workflow.id)
+        // A published record without its real launch is not guessed into a timeline position.
+        assertTrue(groupConversation(conversation(), listOf(represented)).none { it is ConversationRow.Workflow })
     }
 
     @Test
-    fun everyLaunchOfOneWorkflowKeepsItsOwnPositionAndPartialHistoryKeepsSummary() {
+    fun everyLaunchOfOneWorkflowKeepsItsOwnPosition() {
         val repeated = workflow().copy(launches = listOf(
             LiveWorkflowLaunch("call-wf", "work-first", "wf-1"),
             LiveWorkflowLaunch("call-retry", "work-retry", "wf-1"),
@@ -342,13 +325,8 @@ class ConversationTimelineTest {
         val rows = groupConversation(items, listOf(repeated))
         assertEquals(listOf("call-wf", "call-retry"), rows.filterIsInstance<ConversationRow.Workflow>().map { it.launch.toolCallId })
         assertEquals(listOf("work-first", "work-retry"), rows.filterIsInstance<ConversationRow.Workflow>().map { it.launch.workId })
-        val allRepresented = workOutsideTimeline(LiveSubagentWorkflow(workflows = listOf(repeated), workflowsTotal = 1), rows)!!
-        assertTrue(allRepresented.workflows.isEmpty())
-        val partial = workOutsideTimeline(
-            LiveSubagentWorkflow(workflows = listOf(repeated), workflowsTotal = 1),
-            groupConversation(items.take(1), listOf(repeated)),
-        )!!
-        assertEquals(listOf("wf-1"), partial.workflows.map { it.id })
+        assertEquals(2, rows.size)
+        assertEquals(1, groupConversation(items.take(1), listOf(repeated)).size)
     }
 
     @Test
@@ -560,93 +538,43 @@ class ConversationTimelineTest {
     }
 
     @Test
-    fun workflowsNeverCreateTheBottomSummaryButAgentsStillDo() {
+    fun workSnapshotsNeverCreateAnAdditionalTailItem() {
         val launch = step("wf", "subagent_workflow", "", "accepted")
         val rows = groupConversation(listOf(launch), listOf(workflow()))
-        val workflowOnly = LiveSubagentWorkflow(
-            workflows = listOf(workflow()),
-            workflowsTotal = 1,
-            workflowsActive = 1,
-            completions = listOf(LiveWorkCompletion("work-wf", "workflow", "completed")),
-        )
-        val agent = LiveSubagentRecord("agent-1", "核对登录流程", "running")
-        val mixed = workflowOnly.copy(
-            agents = listOf(agent),
-            agentsTotal = 1,
-            agentsRunning = 1,
-            completions = workflowOnly.completions +
-                LiveWorkCompletion("agent-result", "agent", "completed"),
-        )
-
-        val filtered = workOutsideTimeline(mixed, rows)!!
-        assertEquals(listOf(agent), filtered.agents)
-        assertEquals(1, filtered.agentsTotal)
-        assertEquals(1, filtered.agentsRunning)
-        assertTrue(filtered.workflows.isEmpty())
-        assertEquals(0, filtered.workflowsTotal)
-        assertEquals(0, filtered.workflowsActive)
-        assertEquals(0, filtered.workflowsFailed)
-        assertEquals(0, filtered.workflowsPaused)
-        assertEquals(listOf("agent-result"), filtered.completions.map { it.workId })
-
         val listState = LazyListState()
-        val workState = mutableStateOf(workflowOnly)
+        val tail = mutableStateOf(ConversationTail())
         compose.setContent {
             PiDashTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    ConversationTimeline(rows = rows, work = workState.value, state = listState)
+                    ConversationTimeline(rows = rows, state = listState, tail = tail.value, workStale = true)
                 }
             }
         }
-        // An unassociated workflow would previously have stayed at the bottom forever. Its real
-        // timeline row remains, but the work summary and the otherwise-empty tail do not exist.
         compose.onNodeWithTag(WorkflowRowTag).assertExists()
-        compose.onNodeWithTag(WorkSummaryRowTag).assertDoesNotExist()
+        compose.onAllNodesWithText(WorkSummaryTitle).assertCountEquals(0)
         assertEquals(rows.size, listState.layoutInfo.totalItemsCount)
-        assertEquals(rows.size, conversationItemCount(rows, workState.value, ConversationTail()))
-
-        // Agents alone still own the bottom line; its merged TalkBack text contains no workflow.
-        compose.runOnIdle { workState.value = LiveSubagentWorkflow(
-            agents = listOf(agent),
-            agentsTotal = 1,
-            agentsRunning = 1,
-        ) }
+        assertEquals(rows.size, conversationItemCount(rows, ConversationTail()))
+        // A status line still owns exactly one tail item, independently of delegated work.
+        compose.runOnIdle { tail.value = ConversationTail(statusLine = "正在思考…") }
         compose.waitForIdle()
-        compose.onNodeWithTag(WorkSummaryRowTag).assertExists()
-        compose.onNodeWithContentDescription("核对登录流程 · 运行中", substring = true).assertExists()
+        assertEquals(rows.size + 1, conversationItemCount(rows, ConversationTail(statusLine = "正在思考…")))
         assertEquals(rows.size + 1, listState.layoutInfo.totalItemsCount)
-        assertEquals(rows.size + 1, conversationItemCount(rows, workState.value, ConversationTail()))
-
-        // Mixed work counts only the agent and the agent's own completion, never the workflow.
-        compose.runOnIdle { workState.value = mixed }
-        compose.waitForIdle()
-        compose.onNodeWithTag(WorkflowRowTag).assertExists()
-        compose.onNodeWithContentDescription("查看$WorkSummaryTitle，核对登录流程 · 运行中").assertExists()
-        compose.onAllNodesWithText("发布检查 等", substring = true).assertCountEquals(0)
-        assertEquals(rows.size + 1, listState.layoutInfo.totalItemsCount)
-        assertEquals(rows.size + 1, conversationItemCount(rows, workState.value, ConversationTail()))
     }
 
     @Test
-    fun workflowRowOpensFocusedStageAndTaskDetailWithoutBottomDuplicate() {
+    fun workflowRowOpensFocusedStageAndTaskDetail() {
         val launch = step("wf", "subagent_workflow", "", "accepted")
         val rows = groupConversation(listOf(user("u", "发布"), launch, reply("a", "已启动")), listOf(workflow()))
-        val work = LiveSubagentWorkflow(
-            workflows = listOf(workflow()),
-            workflowsTotal = 1,
-            workflowsActive = 1,
-            completions = listOf(LiveWorkCompletion("work-wf", "workflow", "completed")),
-        )
         compose.setContent {
             PiDashTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    ConversationTimeline(rows = rows, work = work)
+                    ConversationTimeline(rows = rows)
                 }
             }
         }
         compose.onNodeWithTag(WorkflowRowTag).assertIsDisplayed()
         compose.onNodeWithContentDescription("查看工作流详情：发布检查", substring = true).assertExists()
-        compose.onNodeWithTag(WorkSummaryRowTag).assertDoesNotExist()
+        compose.onAllNodesWithText(WorkSummaryTitle).assertCountEquals(0)
         compose.onAllNodesWithText("subagent_workflow", substring = true).assertCountEquals(0)
 
         compose.onNodeWithTag(WorkflowRowTag).performClick()
@@ -1197,7 +1125,7 @@ class ConversationTimelineTest {
         // and no tail item is laid out for this snapshot. Counted as items (the layout's own
         // total), not as semantics leaves: a merged card is one item with many leaves.
         assertEquals(
-            conversationItemCount(rows, null, ConversationTail(), ConversationHistoryHeader()),
+            conversationItemCount(rows, ConversationTail(), ConversationHistoryHeader()),
             listState.layoutInfo.totalItemsCount,
         )
         assertEquals(rows.size, listState.layoutInfo.totalItemsCount)
@@ -1210,7 +1138,7 @@ class ConversationTimelineTest {
         compose.onNodeWithText(HistoryLoadLabel).assertIsDisplayed()
         // One more item, the header, and no other change to the rows underneath.
         assertEquals(
-            conversationItemCount(rows, null, ConversationTail(), history.value),
+            conversationItemCount(rows, ConversationTail(), history.value),
             listState.layoutInfo.totalItemsCount,
         )
         assertEquals(rows.size + 1, listState.layoutInfo.totalItemsCount)
@@ -1356,12 +1284,12 @@ class ConversationTimelineTest {
         // The row is one item of the list, so the screen's count is one larger than the rows.
         assertEquals(
             groupConversation(conversation()).size + 1,
-            conversationItemCount(groupConversation(conversation()), null, ConversationTail(), history),
+            conversationItemCount(groupConversation(conversation()), ConversationTail(), history),
         )
         // Without it the count is exactly the rows.
         assertEquals(
             groupConversation(conversation()).size,
-            conversationItemCount(groupConversation(conversation()), null, ConversationTail(), ConversationHistoryHeader()),
+            conversationItemCount(groupConversation(conversation()), ConversationTail(), ConversationHistoryHeader()),
         )
     }
 
@@ -1399,29 +1327,51 @@ class ConversationTimelineTest {
     }
 
     /**
-     * Reply prose gets the list's whole content width, and the ⋮ sits below it rather than in a
-     * 48 dp side rail: on a 360 dp screen the old rail changed a 336 dp reading column to 288 dp.
+     * Assistant prose keeps the whole reading width while the 48 dp menu target floats at its
+     * lower-right corner without adding a row: the message height stays the body's own height.
      */
     @Test
-    fun replyProseSpansTheFullWidthAndTheMenuSitsBelowIt() {
+    fun replyProseSpansTheFullWidthAndMenuFloatsAtItsCorner() {
         fixture(items = listOf(
-            reply("a1", (1..40).joinToString(" ") { "第 $it 词" }),
+            reply("a1", (1..4).joinToString("\n") { "第 $it 词" }),
             step("s1", "bash", "", "完成"),
         ))
         scrollTo(hasText("第 1 词", substring = true))
         val menuNode = compose.onAllNodesWithContentDescription("回复操作", substring = true).onFirst()
         val menu = menuNode.getUnclippedBoundsInRoot()
-        val body = compose.onAllNodesWithTag(MessageBodyTag).onFirst().getUnclippedBoundsInRoot()
+        val bodyNode = compose.onAllNodesWithTag(MessageBodyTag).onFirst()
+        val body = bodyNode.getUnclippedBoundsInRoot()
         val list = list().getUnclippedBoundsInRoot()
         assertEquals("正文应从列表内容左边界开始", (list.left + 12.dp).value, body.left.value, 1f)
         assertEquals("正文应占满列表内容右边界，不得留下 ⋮ 侧栏", (list.right - 12.dp).value, body.right.value, 1f)
         assertEquals("⋮ 的宽度就是它的 48 dp 触控目标", 48f, (menu.right - menu.left).value, 0.5f)
         menuNode.assertHeightIsAtLeast(48.dp)
-        assertTrue("⋮ 应在正文下方，而不是正文右侧", menu.top >= body.bottom - 1.dp)
-        assertTrue("正文与 ⋮ 之间不应额外堆叠行距", menu.top - body.bottom <= 4.dp)
-        assertEquals("⋮ 应在正文下方右对齐", body.right.value, menu.right.value, 1f)
+        assertTrue("⋮ 应叠在正文末尾，而不是另起一行", menu.bottom <= body.bottom + 13.dp)
+        assertTrue("⋮ 应覆盖正文最后一行的高度", menu.top < body.bottom - 24.dp)
+        assertEquals("⋮ 应在正文右下角", body.right.value, menu.right.value, 1f)
+
+        val lastText = compose.onNodeWithText("第 4 词", substring = true)
+        val textBounds = lastText.getUnclippedBoundsInRoot()
+        val textLayout = lastText.textLayoutResult()
+        val lastCharacter = textLayout.charIndexOf("第 4 词") + "第 4 词".lastIndex
+        val lastGlyphRight = textBounds.left +
+            with(compose.density) { textLayout.getBoundingBox(lastCharacter).right.toDp() }
+        assertTrue(
+            "短末行的最后一个字不应被 ⋮ 字形盖住：字形右缘=$lastGlyphRight，字形左缘=${menu.left + 14.dp}",
+            lastGlyphRight <= menu.left + 14.dp + 1.dp,
+        )
+
         val tools = compose.onNodeWithTag(ConversationToolSummaryTag).getUnclippedBoundsInRoot()
-        assertEquals("消息菜单与工具摘要间仅保留一个消息边界间距", 12f, (tools.top - menu.bottom).value, 1f)
+        assertEquals("消息与工具摘要间仅保留一个消息边界间距", 12f, (tools.top - body.bottom).value, 1f)
+    }
+
+    @Test
+    fun singleLineReplyStaysOneMenuTargetTall() {
+        fixture(items = listOf(reply("short", "短回复")))
+        val shortMenu = compose.onNodeWithContentDescription("回复操作").getUnclippedBoundsInRoot()
+        val shortBody = compose.onNodeWithTag(MessageBodyTag).getUnclippedBoundsInRoot()
+        assertTrue("单行回复的菜单应与正文重叠，而非占用独立的 48dp 行", shortMenu.top < shortBody.bottom)
+        assertTrue("单行回复整体高度不应明显超过 48dp", shortMenu.bottom - shortBody.top <= 60.dp)
     }
 
     @Test

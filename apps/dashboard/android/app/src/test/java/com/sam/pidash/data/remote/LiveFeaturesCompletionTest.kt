@@ -55,11 +55,37 @@ class LiveFeaturesCompletionTest {
         assertEquals("completed", completion.status)
         assertEquals("sess-1", completion.sessionId)
         assertEquals("run-1", completion.runId)
+        assertNull(completion.workflowId)
         assertEquals("Subagent agent completed: 核对登录流程 (work-a).", completion.output)
         assertTrue(work.hasRecords)
         // The completion record names the job's own status; it does not invent a running agent.
         assertEquals("completed", work.agents.single().status)
         assertFalse(work.isExecuting)
+    }
+
+    @Test fun workflowIdFromCompletionDetailsIsRetained() {
+        val completion = subagentWorkflow(detail(nested(
+            workId = "work-wf",
+            kind = "workflow",
+            extra = """, "workflowId":"workflow-real" """,
+        )))!!.completions.single()
+        assertEquals("workflow-real", completion.workflowId)
+    }
+
+    @Test fun fallbackFillsWorkflowIdFromLaunchOrWorkId() {
+        val launch = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_workflow","details":{"workId":"work-wf","workflowId":"workflow-real","status":"running"}}}}"""
+        val launched = subagentWorkflow(detail(launch, nested(workId = "work-wf", kind = "workflow")))!!
+        assertEquals("workflow-real", launched.completions.single().workflowId)
+
+        val direct = subagentWorkflow(detail(nested(workId = "work-direct", kind = "workflow")))!!
+        assertEquals("work-direct", direct.completions.single().workflowId)
+
+        val agent = subagentWorkflow(detail(launch, nested(workId = "work-wf", kind = "agent")))!!
+        assertNull(agent.completions.single().workflowId)
+
+        val results = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_results","details":{"pending":[],"completed":[{"workId":"work-settled","kind":"workflow","status":"completed"}]}}}}"""
+        val settled = subagentWorkflow(detail(results))!!
+        assertEquals("work-settled", settled.completions.single().workflowId)
     }
 
     @Test fun legacyTopLevelShapeStaysReadable() {

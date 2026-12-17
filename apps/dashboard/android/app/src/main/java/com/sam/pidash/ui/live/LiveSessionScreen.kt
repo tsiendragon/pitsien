@@ -104,6 +104,7 @@ import com.sam.pidash.domain.model.selectionLabel
 import com.sam.pidash.data.repo.PiDashRepository
 import com.sam.pidash.data.repo.LiveHistoryState
 import com.sam.pidash.domain.model.LiveTimelineItem
+import com.sam.pidash.domain.model.LiveWorkCompletion
 import com.sam.pidash.domain.model.operationLabel
 import com.sam.pidash.domain.model.runningOperationStatus
 import com.sam.pidash.domain.model.SessionKey
@@ -200,6 +201,7 @@ fun LiveSessionScreen(
     var showSubagentWorkflow by remember(sessionKey) { mutableStateOf(false) }
     var backgroundSelected by remember(sessionKey) { mutableStateOf<String?>(null) }
     var subagentSelected by remember(sessionKey) { mutableStateOf<String?>(null) }
+    var selectedCompletion by remember(sessionKey) { mutableStateOf<LiveWorkCompletion?>(null) }
     // Read-only file preview: text (HTML/Markdown/plain) or rendered PDF pages.
     var preview by remember(sessionKey) { mutableStateOf<LivePreviewState?>(null) }
     var previewError by remember(sessionKey) { mutableStateOf<String?>(null) }
@@ -514,9 +516,8 @@ fun LiveSessionScreen(
         proofJobs = proofJobList,
         subagentWorkflow = subagentWorkList,
     )
-    // The conversation line and the sheet read the same projection, reduced by the same "is this
-    // snapshot live" rule as the status bar: a cached or reconnecting session keeps its records
-    // but must not present them as current.
+    // The original workflow rows and sheet read the same projection, reduced by the same "is
+    // this snapshot live" rule: cached or reconnecting records never present themselves as current.
     val visibleWork = workState.subagentWorkflow
     val workStale = visibleWork != null && !workState.isLive
     val goalState = remember(goal) { goalSummary(goal) }
@@ -573,16 +574,14 @@ fun LiveSessionScreen(
     val runningStepRows = conversationRows.count { it is ConversationRow.Tools && it.running > 0 }
     val backgroundTail = remember(background) { backgroundSummary(background) }
     val backgroundStale = backgroundTail != null && !workState.isLive
-    // The subagent line is rendered by ConversationTimeline itself (`work`/`workStale`), the one
-    // door for that snapshot; the tail must not repeat it.
+    // Delegated work belongs to transcript rows, never to this appended tail.
     val conversationTail = ConversationTail(
         statusLine = conversationStatusLine(operationText, runningStepRows),
         background = backgroundTail,
         backgroundStale = backgroundStale,
         proofJobs = workState.proofJobsLabel,
     )
-    // One row per conversation row plus the top history item plus the single tail item. The
-    // counter applies the timeline's own bottom-work projection, so scrolling agrees with it.
+    // One row per conversation row plus the top history item plus the optional single tail item.
     val historyHeader = conversationHistoryHeader(
         state = historyState,
         offline = cachedSnapshot != null,
@@ -590,7 +589,6 @@ fun LiveSessionScreen(
     )
     val visibleCount = conversationItemCount(
         conversationRows,
-        visibleWork,
         conversationTail,
         historyHeader,
         background,
@@ -976,7 +974,12 @@ fun LiveSessionScreen(
                                     )
                                 },
                                 enabled = subagentWorkList != null,
-                                onClick = { menu = false; notice = null; showSubagentWorkflow = true },
+                                onClick = {
+                                    menu = false; notice = null
+                                    subagentSelected = null
+                                    selectedCompletion = null
+                                    showSubagentWorkflow = true
+                                },
                             )
                             DropdownMenuItem(
                                 text = { Text(if (goal == null) "目标（未设置）…" else "目标（${goalState?.statusLabel ?: "已设置"}）…") },
@@ -1313,6 +1316,17 @@ fun LiveSessionScreen(
                     style = PiType.caption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                workStatusStrip(visibleWork, workStale)?.let { model ->
+                    WorkStatusStrip(
+                        model = model,
+                        onOpen = {
+                            subagentSelected = null
+                            selectedCompletion = null
+                            showSubagentWorkflow = true
+                        },
+                        modifier = Modifier.padding(horizontal = Spacing.sm),
+                    )
+                }
                 val canSend = !busy && !uploadingFile && cachedSnapshot == null && summary != null &&
                     voiceState.phase == VoiceInputPhase.Idle &&
                     (draft.isNotBlank() || attachments.isNotEmpty() || files.isNotEmpty() ||
@@ -1528,7 +1542,6 @@ fun LiveSessionScreen(
                     onLoadFullDetail = ::loadFullDetail,
                     history = historyHeader,
                     onLoadOlder = ::loadOlder,
-                    work = visibleWork,
                     workStale = workStale,
                     background = background,
                     backgroundStale = backgroundStale,
@@ -1537,7 +1550,13 @@ fun LiveSessionScreen(
                         showBackground = true
                     },
                     onOpenAgent = { workId ->
+                        selectedCompletion = null
                         subagentSelected = workId
+                        showSubagentWorkflow = true
+                    },
+                    onOpenCompletion = { completion ->
+                        selectedCompletion = completion
+                        subagentSelected = completion.workId
                         showSubagentWorkflow = true
                     },
                     tail = conversationTail,
@@ -1716,27 +1735,15 @@ fun LiveSessionScreen(
         }
         if (showSubagentWorkflow && subagentWorkList != null) {
             val current = visibleWork ?: subagentWorkList
-            val focused = subagentSelected?.let { id ->
-                current.copy(
-                    agents = current.agents.filter { it.id == id },
-                    agentsTotal = current.agents.count { it.id == id },
-                    agentsRunning = current.agents.count { it.id == id && it.isActive },
-                    agentsAttention = current.agents.count { it.id == id && it.hasAttention },
-                    workflows = emptyList(),
-                    workflowsTotal = 0,
-                    workflowsActive = 0,
-                    workflowsFailed = 0,
-                    workflowsPaused = 0,
-                    completions = current.completions.filter { it.workId == id },
-                )
-            } ?: current
-            // Same sheet as the conversation's summary line and the status bar: one job, one view.
+            val focused = focusedWork(current, subagentSelected, selectedCompletion)
+            // Same sheet as the status bar and inline completion cards: one job, one view.
             SubagentWorkflowDialog(
                 work = focused,
                 stale = !workState.isLive,
                 onDismiss = {
                     showSubagentWorkflow = false
                     subagentSelected = null
+                    selectedCompletion = null
                 },
             )
         }

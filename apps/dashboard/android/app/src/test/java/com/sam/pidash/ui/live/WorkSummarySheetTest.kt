@@ -29,7 +29,7 @@ import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import com.sam.pidash.data.remote.LiveSubagentRecord
 import com.sam.pidash.data.remote.LiveSubagentWorkflow
-import com.sam.pidash.data.remote.LiveWorkCompletion
+import com.sam.pidash.domain.model.LiveWorkCompletion
 import com.sam.pidash.data.remote.LiveWorkflowRecord
 import com.sam.pidash.ui.theme.PiDashTheme
 import java.io.File
@@ -142,8 +142,36 @@ class WorkSummarySheetTest {
         // work-a is already listed as an agent row, so the completed count stays one per job:
         // work-a settles the agent row, work-b is the one completion not listed above.
         assertEquals(1, liveWorkSummary(work(withBody = true)).completed)
-        assertEquals("核对登录流程 · 运行中", liveWorkSummary(work(withBody = true)).primaryLine)
-        assertEquals("2 项结果记录", liveWorkSummary(work(settledOnly = true)).primaryLine)
+        assertEquals(2, liveWorkSummary(work(settledOnly = true)).completed)
+    }
+
+    @Test
+    fun clickedCompletionOutsideTheSnapshotLimitKeepsItsBodyInTheSheet() {
+        val completions = (1..6).map { index ->
+            LiveWorkCompletion(
+                workId = "work-$index",
+                kind = "workflow",
+                status = "completed",
+                output = "第 $index 条真实结果正文",
+            )
+        }
+        val current = LiveSubagentWorkflow(completions = completions.takeLast(5))
+        val clicked = completions.first()
+        val focused = focusedWork(current, clicked.workId, clicked)
+        assertEquals(clicked, focused.completions.first())
+        assertTrue(focused.completions.any { it.workId == clicked.workId })
+        open(focused)
+        compose.onNodeWithTag(WorkSummarySheetTag)
+            .performScrollToNode(hasText("第 1 条真实结果正文"))
+        compose.onNodeWithText("第 1 条真实结果正文").assertExists()
+    }
+
+    @Test
+    fun agentFocusKeepsItsOriginalFilteringWithoutACompletionSelection() {
+        val current = work()
+        val focused = focusedWork(current, "work-a", selectedCompletion = null)
+        assertEquals(listOf("work-a"), focused.agents.map { it.id })
+        assertEquals(listOf("work-a"), focused.completions.map { it.workId })
     }
 
     @Test
