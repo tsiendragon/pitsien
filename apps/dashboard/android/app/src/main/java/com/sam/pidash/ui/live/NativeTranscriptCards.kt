@@ -85,6 +85,7 @@ import com.sam.pidash.ui.common.fileKindColor
 import com.sam.pidash.ui.common.toolKind
 import com.sam.pidash.ui.common.toolPathArgument
 import com.sam.pidash.ui.markdown.MarkdownBody
+import com.sam.pidash.ui.markdown.TappableText
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.codeTextStyle
 import com.sam.pidash.ui.theme.Tints
@@ -383,7 +384,15 @@ internal fun NativeMessageCard(
                     if (item.text.isNotBlank()) SelectionContainer {
                         // No trailing "…": the preview ends on a block boundary, and an ellipsis
                         // after a fence would read as part of the code.
-                        Text(visible, style = PiType.userMessage, color = scheme.onPrimaryContainer)
+                        TappableText(
+                            visible,
+                            style = PiType.userMessage,
+                            color = scheme.onPrimaryContainer,
+                            onOpenPath = onOpenPath,
+                            onOpenUrl = onOpenUrl,
+                            tokenLinkColor = null,
+                            tokenPathColor = null,
+                        )
                     }
                 }
             }
@@ -405,7 +414,15 @@ internal fun NativeMessageCard(
             ) {
                 TimelineImages(item, onLoadImages)
                 if (item.text.isNotBlank()) SelectionContainer {
-                    Text(visible, style = PiType.userMessage, color = scheme.onPrimary)
+                    TappableText(
+                        visible,
+                        style = PiType.userMessage,
+                        color = scheme.onPrimary,
+                        onOpenPath = onOpenPath,
+                        onOpenUrl = onOpenUrl,
+                        tokenLinkColor = null,
+                        tokenPathColor = null,
+                    )
                 }
                 if (long) MetaAction(
                     if (expanded) "收起" else "展开全部（${preview.lineCount} 行）",

@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
@@ -57,7 +56,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -218,9 +216,9 @@ private fun Block(block: MdBlock, style: TextStyle, onOpenPath: (String) -> Unit
         is MdBlock.Image -> MarkdownImageBlock(block.alt, block.url, style)
         is MdBlock.MathBlock -> MathBlockContent(block.tex, style)
         is MdBlock.Code -> if (block.language.equals("mermaid", ignoreCase = true)) {
-            MermaidView(block.code, style) { CodeBlock(block) }
+            MermaidView(block.code, style) { CodeBlock(block, onOpenPath, onOpenUrl) }
         } else {
-            CodeBlock(block)
+            CodeBlock(block, onOpenPath, onOpenUrl)
         }
         is MdBlock.Bullets -> Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
             block.items.forEachIndexed { index, item ->
@@ -474,7 +472,7 @@ private fun ImageFailure(alt: String, url: String, message: String, style: TextS
  * screen-high column with no exit.
  */
 @Composable
-private fun CodeBlock(block: MdBlock.Code) {
+private fun CodeBlock(block: MdBlock.Code, onOpenPath: (String) -> Unit, onOpenUrl: (String) -> Unit) {
     val dark = isSystemInDarkTheme()
     val scheme = MaterialTheme.colorScheme
     var expanded by remember(block.code) { mutableStateOf(false) }
@@ -491,6 +489,9 @@ private fun CodeBlock(block: MdBlock.Code) {
             }
             if (cursor < block.code.length) append(block.code.substring(cursor))
         }
+    }
+    val tappable = remember(highlighted, scheme.primary, scheme.tertiary) {
+        tappableText(highlighted, scheme.primary, scheme.tertiary)
     }
     val lineCount = remember(block.code) { if (block.code.isEmpty()) 0 else block.code.count { it == '\n' } + 1 }
     val collapsed = lineCount > 14
@@ -540,7 +541,13 @@ private fun CodeBlock(block: MdBlock.Code) {
                     .testTag(MarkdownCodeBodyTag)
                     .padding(horizontal = Spacing.md, vertical = 10.dp),
             ) {
-                Text(highlighted, style = body)
+                TappableText(
+                    tappable = tappable,
+                    style = body,
+                    onOpenPath = onOpenPath,
+                    onOpenUrl = onOpenUrl,
+                    softWrap = false,
+                )
             }
         }
     }
@@ -988,11 +995,6 @@ private fun codeColor(kind: CodeTokenKind, dark: Boolean): Color {
     }
 }
 
-private class TapSpan(val start: Int, val end: Int, val url: String?, val path: String?)
-
-private val PATH_TOKEN = Regex("(?:~|\\.{0,2})?/[\\w.@~+-]+(?:/[\\w.@~+-]+)*\\.[A-Za-z0-9]{1,8}")
-private val URL_TOKEN = Regex("https?://[^\\s<>()\\[\\]]+")
-
 /**
  * Android's inter-word justification has nothing to stretch in continuous CJK prose. Distribute
  * its remaining space after CJK glyphs and at ordinary word spaces, never inside an ASCII word.
@@ -1123,14 +1125,7 @@ private fun InlineText(
         }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val tapModifier = if (taps.isEmpty()) Modifier else Modifier.pointerInput(annotated) {
-        detectTapGestures { offset ->
-            val result = layout ?: return@detectTapGestures
-            val index = result.getOffsetForPosition(offset)
-            val span = taps.firstOrNull { index in it.start until it.end } ?: return@detectTapGestures
-            span.url?.let(onOpenUrl) ?: span.path?.let(onOpenPath)
-        }
-    }
+    val tapModifier = Modifier.tapSpans(taps, annotated, { layout }, onOpenPath, onOpenUrl)
     val textStyle = withoutFixedLineHeightForInlineMath(
         style,
         hasInlineMath = inlineContent.keys.any { it.startsWith(MATH_PLACEHOLDER) },
@@ -1259,7 +1254,9 @@ private fun buildInline(
                         fontFeatureSettings = PiType.codeFeatureSettings,
                         background = codeBackground,
                     ))
-                    append(' '); append(node.value); append(' ')
+                    append(' ')
+                    appendTappable(node.value, taps, linkColor, pathColor)
+                    append(' ')
                     pop()
                 }
                 is MdInline.Strong -> emit(node.children, (style ?: SpanStyle()).copy(fontWeight = FontWeight.Bold))
@@ -1276,30 +1273,4 @@ private fun buildInline(
         }
     }
     emit(inlines, null)
-}
-
-/** Bare URLs and file paths stay tappable without changing the visible text. */
-private fun AnnotatedString.Builder.appendTappable(
-    text: String,
-    taps: MutableList<TapSpan>,
-    linkColor: Color,
-    pathColor: Color,
-) {
-    val matches = mutableListOf<Triple<Int, Int, Pair<String, Boolean>>>()
-    URL_TOKEN.findAll(text).forEach { matches += Triple(it.range.first, it.range.last + 1, it.value to true) }
-    PATH_TOKEN.findAll(text).forEach { match ->
-        if (URL_TOKEN.find(match.value) == null) matches += Triple(match.range.first, match.range.last + 1, match.value to false)
-    }
-    var cursor = 0
-    matches.sortedBy { it.first }.forEach { (start, end, value) ->
-        if (start < cursor) return@forEach
-        append(text.substring(cursor, start))
-        val base = length
-        pushStyle(SpanStyle(color = if (value.second) linkColor else pathColor, textDecoration = TextDecoration.Underline))
-        append(text.substring(start, end))
-        pop()
-        taps += if (value.second) TapSpan(base, length, value.first, null) else TapSpan(base, length, null, value.first)
-        cursor = end
-    }
-    append(text.substring(cursor))
 }

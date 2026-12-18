@@ -33,6 +33,7 @@ import com.sam.pidash.domain.model.LiveTimelineItem
 import com.sam.pidash.ui.common.CopyTextAction
 import com.sam.pidash.ui.common.FailureGlyph
 import com.sam.pidash.ui.common.MetaAction
+import com.sam.pidash.ui.markdown.TappableText
 import com.sam.pidash.ui.theme.Hairline
 import com.sam.pidash.ui.theme.PiType
 import com.sam.pidash.ui.theme.Radii
@@ -112,6 +113,8 @@ internal fun StepDetailDialog(
     val links = remember(item) { stepDetailLinks(item) }
     val fileLinks = links.filterNot { it.url }
     val urlLinks = links.filter { it.url }
+    val openPath: (String) -> Unit = { path -> onOpenPath?.invoke(path) }
+    val openUrl: (String) -> Unit = { url -> onOpenUrl?.invoke(url) }
 
     DetailShell(
         title = "步骤详情",
@@ -131,13 +134,13 @@ internal fun StepDetailDialog(
                 color = if (item.isError || item.status == "error") scheme.error else scheme.onSurfaceVariant,
             )
         }
-        if (description != null) DetailSection("说明", description, code = false)
+        if (description != null) DetailSection("说明", description, openPath, openUrl, code = false)
         if (item.toolArgsOmitted) {
             Text("完整命令/参数尚未加载；请先点会话顶部的「加载完整记录」。", style = PiType.footnote, color = scheme.onSurfaceVariant)
-        } else if (command != null) DetailSection("命令", command) else if (rawArgs.isNotBlank()) {
-            DetailSection("参数", rawArgs)
+        } else if (command != null) DetailSection("命令", command, openPath, openUrl) else if (rawArgs.isNotBlank()) {
+            DetailSection("参数", rawArgs, openPath, openUrl)
         }
-        if (otherArgs != null) DetailSection("其他参数", otherArgs)
+        if (otherArgs != null) DetailSection("其他参数", otherArgs, openPath, openUrl)
         // One entry per real target: the file the tool was pointed at, and any absolute path or web
         // link its arguments/output literally contain. Both reuse the screen's existing openers.
         if (fileLinks.isNotEmpty() && onOpenPath != null) StepDetailLinks(
@@ -152,7 +155,7 @@ internal fun StepDetailDialog(
             prefix = "打开链接：",
             onOpen = onOpenUrl,
         )
-        if (output.isNotBlank()) DetailSection("输出", output)
+        if (output.isNotBlank()) DetailSection("输出", output, openPath, openUrl)
         if (command == null && rawArgs.isBlank() && output.isBlank()) {
             Text("没有可显示的命令或输出。", style = PiType.footnote, color = scheme.onSurfaceVariant)
         }
@@ -203,17 +206,24 @@ private fun StepDetailLinks(
 /** Full thinking text for the selected one-line thinking row. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ThinkingDetailDialog(text: String, onDismiss: () -> Unit) {
+internal fun ThinkingDetailDialog(
+    text: String,
+    onDismiss: () -> Unit,
+    onOpenPath: (String) -> Unit = {},
+    onOpenUrl: (String) -> Unit = {},
+) {
     DetailShell(
         title = "思考详情",
         subtitle = null,
         onDismiss = onDismiss,
     ) {
         SelectionContainer {
-            Text(
+            TappableText(
                 text,
                 style = codeTextStyle(PiType.mono),
                 color = MaterialTheme.colorScheme.onSurface,
+                onOpenPath = onOpenPath,
+                onOpenUrl = onOpenUrl,
             )
         }
         FlowRow(
@@ -283,14 +293,22 @@ private fun DetailShell(
 }
 
 @Composable
-private fun DetailSection(label: String, text: String, code: Boolean = true) {
+private fun DetailSection(
+    label: String,
+    text: String,
+    onOpenPath: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    code: Boolean = true,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
         Text(label, style = PiType.caption, color = MaterialTheme.colorScheme.onSurfaceVariant)
         SelectionContainer {
-            Text(
+            TappableText(
                 detailText(text),
                 style = if (code) codeTextStyle(PiType.mono) else PiType.subhead,
                 color = MaterialTheme.colorScheme.onSurface,
+                onOpenPath = onOpenPath,
+                onOpenUrl = onOpenUrl,
             )
         }
     }
