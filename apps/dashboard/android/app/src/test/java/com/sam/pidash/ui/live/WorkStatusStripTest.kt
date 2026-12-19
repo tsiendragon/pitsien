@@ -121,6 +121,20 @@ class WorkStatusStripTest {
     }
 
     @Test
+    fun idleSessionHidesOnlyQueuedWorkWithoutRunningEvidence() {
+        val queued = LiveSubagentWorkflow(
+            agents = listOf(LiveSubagentRecord("agent", "历史受理", "queued")),
+            agentsTotal = 1,
+            agentsRunning = 1,
+        )
+        assertNull(workStatusStrip(queued, stale = false, sessionRunning = false))
+        assertTrue(workStatusStrip(queued, stale = false, sessionRunning = true) != null)
+
+        val publishedRunning = runningWork().copy(hasRunningEvidence = true)
+        assertTrue(workStatusStrip(publishedRunning, stale = false, sessionRunning = false) != null)
+    }
+
+    @Test
     fun oneRunningWorkflowNamesItsRealProgress() {
         val model = model(runningWork())
         assertEquals("发布检查", model.focusText)

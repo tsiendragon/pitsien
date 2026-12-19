@@ -284,10 +284,12 @@ fun projectLiveTimeline(detail: LiveDetail): List<LiveTimelineItem> {
     visible.forEachIndexed { index, raw ->
         val entry = raw as? JsonObject ?: return@forEachIndexed
         val type = entry.str("type") ?: return@forEachIndexed
+        if (entry.bool("pinned") == true) return@forEachIndexed
         val data = entry.obj("data") ?: buildJsonObject {}
         val message = messageOf(entry)
-        if (type == "custom_message") {
-            val completion = workCompletion(entry) ?: return@forEachIndexed
+        if (type == "custom_message" ||
+            (type == "message_end" && message?.str("role") == "custom")) {
+            val completion = workCompletion(message ?: entry) ?: return@forEachIndexed
             put(
                 LiveTimelineItem(
                     id = "completion-${completion.workId}-${entry.str("sequence") ?: "entry-$index"}",

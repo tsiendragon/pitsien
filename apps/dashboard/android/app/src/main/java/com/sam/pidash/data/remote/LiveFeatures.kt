@@ -401,6 +401,15 @@ internal fun workCompletion(entry: JsonObject): LiveWorkCompletion? {
     )
 }
 
+/** Read a projected custom message or Pi's role=custom message_end without making it chat. */
+private fun entryWorkCompletion(entry: JsonObject): LiveWorkCompletion? = when (entry.str("type")) {
+    "custom_message" -> workCompletion(entry)
+    "message_end" -> entry.obj("data")?.obj("message")
+        ?.takeIf { it.str("role") == "custom" }
+        ?.let(::workCompletion)
+    else -> null
+}
+
 /** Only the newest few completions are worth a row; the transcript keeps the rest. */
 internal const val LIVE_COMPLETION_LIMIT = 5
 
@@ -423,6 +432,8 @@ internal data class LiveSubagentWorkflow(
     val workflowsPaused: Int = 0,
     /** Completed jobs the transcript still carries; metadata only unless a body exists. */
     val completions: List<LiveWorkCompletion> = emptyList(),
+    /** A snapshot or tool result explicitly says work is running, not merely accepted. */
+    val hasRunningEvidence: Boolean = false,
 ) {
     val isExecuting: Boolean get() = agentsRunning > 0 || workflowsActive > 0
     val hasAttention: Boolean get() = agentsAttention > 0 || workflowsPaused > 0
@@ -632,6 +643,10 @@ internal fun decodeSubagentWorkflow(snapshot: JsonObject): LiveSubagentWorkflow?
         workflowsFailed = if (hasWorkflowItems) workflowRecords.count { it.hasFailed }
             else workflows?.int("failed") ?: 0,
         workflowsPaused = if (hasWorkflowItems) workflowRecords.count { it.isPaused } else 0,
+        hasRunningEvidence = agents.any { it.status == "running" } ||
+            workflowRecords.any { it.status == "running" } ||
+            (!hasConversationItems && (conversations?.int("running") ?: 0) > 0) ||
+            (!hasWorkflowItems && (workflows?.int("running") ?: 0) > 0),
     )
 }
 
@@ -718,15 +733,12 @@ private fun fallbackSubagentWorkflow(
 
     entries.forEach { raw ->
         val entry = raw as? JsonObject ?: return@forEach
-        if (entry.str("type") == "custom_message") {
-            val payload = completionPayload(entry)
-            if (payload != null) {
-                val details = payload["details"] as? JsonObject
-                val id = details?.str("workId")?.trim()?.takeIf { it.isNotEmpty() }
-                if (id != null) job(id, details.str("kind"), null, details.str("status"))
-            }
+        val completion = entryWorkCompletion(entry)
+        if (completion != null) {
+            job(completion.workId, completion.kind, null, completion.status)
             return@forEach
         }
+        if (entry.str("type") == "custom_message") return@forEach
         val message = liveEntryMessage(raw) ?: return@forEach
         if (message.str("role") != "toolResult") return@forEach
         val toolName = message.str("toolName") ?: return@forEach
@@ -818,6 +830,8 @@ private fun fallbackSubagentWorkflow(
         workflowsFailed = workflowList.count { it.hasFailed },
         workflowsPaused = workflowList.count { it.isPaused },
         completions = completedList,
+        hasRunningEvidence = agentList.any { it.status == "running" } ||
+            workflowList.any { it.status == "running" },
     )
 }
 
@@ -832,8 +846,7 @@ private fun workCompletions(detail: LiveDetail?): List<LiveWorkCompletion> {
     val ordered = LinkedHashMap<String, LiveWorkCompletion>()
     detail?.entries?.forEach { raw ->
         val entry = raw as? JsonObject ?: return@forEach
-        if (entry.str("type") != "custom_message") return@forEach
-        val completion = workCompletion(entry) ?: return@forEach
+        val completion = entryWorkCompletion(entry) ?: return@forEach
         // The latest record for the same job wins, and re-inserting keeps recency order.
         ordered.remove(completion.workId)
         ordered[completion.workId] = completion

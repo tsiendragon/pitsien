@@ -1386,7 +1386,7 @@ fun LiveSessionScreen(
                     style = PiType.caption,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                workStatusStrip(visibleWork, workStale)?.let { model ->
+                workStatusStrip(visibleWork, workStale, sessionRunning)?.let { model ->
                     WorkStatusStrip(
                         model = model,
                         onOpen = {

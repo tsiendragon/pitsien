@@ -25,6 +25,13 @@ const PROJECTED_CUSTOM_TYPES = new Set(["goal-state"]);
 /** Subset of the projected types that must survive snapshot trimming. */
 const PINNED_CUSTOM_TYPES = PROJECTED_CUSTOM_TYPES;
 
+/** State records, not transcript text. Keep them available to status projections only. */
+export const PROJECTED_COMPLETION_TYPES = new Set([
+  "subagent-workbench-completion",
+  "background-command-completion",
+]);
+const SNAPSHOT_COMPLETION_LIMIT = 5;
+
 const REDACTED = "[redacted]";
 const SENSITIVE_KEY = /(^|_)(api[_-]?key|authorization|credential|env|environment|password|secret|token)($|_)/i;
 const DEFAULT_STRING_LIMIT_BYTES = 512 * 1024;
@@ -93,6 +100,19 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** Extract the two hidden custom messages that are live-state records rather than chat. */
+export function projectedCompletionMessage(message: unknown): Record<string, unknown> | undefined {
+  const source = record(message);
+  if (source?.role !== "custom" || source.display !== false ||
+    typeof source.customType !== "string" || !PROJECTED_COMPLETION_TYPES.has(source.customType)) return undefined;
+  return {
+    customType: source.customType,
+    content: source.content,
+    display: false,
+    details: source.details,
+  };
+}
+
 function projectedEntry(entry: unknown): ProjectedSessionEntry | undefined {
   const source = record(entry);
   if (!source || typeof source.type !== "string") return undefined;
@@ -132,8 +152,10 @@ function projectedEntry(entry: unknown): ProjectedSessionEntry | undefined {
     return output as ProjectedSessionEntry;
   }
 
-  if (source.type === "custom_message" && source.display === true) {
-    const projected = sanitizeJson({
+  if (source.type === "custom_message") {
+    const completion = projectedCompletionMessage({ ...source, role: "custom" });
+    if (source.display !== true && completion === undefined) return undefined;
+    const projected = sanitizeJson(completion ?? {
       customType: source.customType,
       content: source.content,
       display: true,
@@ -157,6 +179,12 @@ function isPinnedEntry(entry: ProjectedSessionEntry): boolean {
   return entry.type === "custom" && typeof customType === "string" && PINNED_CUSTOM_TYPES.has(customType);
 }
 
+function completionEntry(entry: ProjectedSessionEntry): boolean {
+  if (entry.type !== "custom_message") return false;
+  const data = record(entry.data);
+  return typeof data?.customType === "string" && PROJECTED_COMPLETION_TYPES.has(data.customType);
+}
+
 export function projectBranchEntries(entries: readonly unknown[], entryLimit: number): ProjectedSessionEntry[] {
   const projected = entries
     .map(projectedEntry)
@@ -167,6 +195,12 @@ export function projectBranchEntries(entries: readonly unknown[], entryLimit: nu
   // session — while snapshots only carry the tail. Without this the dashboard's 目标
   // panel would stay empty for every session longer than the entry window. The latest
   // pinned entry rides at the end, which reads as "current state, as of now".
+  // A completion can settle a queued launch after both have left the normal transcript window.
+  const retained = projected.filter(completionEntry).slice(-SNAPSHOT_COMPLETION_LIMIT);
+  for (const entry of retained) {
+    if (!window.includes(entry)) window.push({ ...entry, pinned: true });
+  }
+
   let latestPinned: ProjectedSessionEntry | undefined;
   for (const entry of projected) {
     if (isPinnedEntry(entry)) latestPinned = entry;

@@ -228,6 +228,27 @@ class LiveProtocolTest {
         assertTrue(items.none { it.text == "不显示" })
     }
 
+    @Test fun pinnedCompletionIsHiddenFromTimelineButFeedsWorkflowState() {
+        val state = detail(
+            """{"type":"custom_message","pinned":true,"data":{"customType":"subagent-workbench-completion","display":false,"content":"旧结果","details":{"workId":"work-old","kind":"agent","status":"completed"}}}""",
+        )
+        assertTrue(projectLiveTimeline(state).isEmpty())
+        val workflow = subagentWorkflow(state)!!
+        assertEquals("completed", workflow.agents.single().status)
+        assertTrue(workflow.completions.any { it.workId == "work-old" })
+    }
+
+    @Test fun hiddenCompletionEventsSettleWorkAndHiddenContextStaysInvisible() {
+        var state = reduce(detail(), 1, "message_end", """{"message":{"role":"toolResult","toolName":"subagent_start","details":{"workId":"work-a","status":"queued"}}}""")
+        state = reduce(state, 2, "custom_message", """{"customType":"subagent-workbench-completion","display":false,"content":"真实完成","details":{"workId":"work-a","kind":"agent","status":"completed"}}""")
+        state = reduce(state, 3, "message_end", """{"message":{"role":"custom","customType":"goal-context","display":false,"content":"私有上下文"}}""")
+        val work = subagentWorkflow(state)!!
+        assertFalse(work.isExecuting)
+        assertEquals("completed", work.agents.single().status)
+        assertEquals("真实完成", projectLiveTimeline(state).single().text)
+        assertTrue(projectLiveTimeline(state).none { it.text.contains("私有上下文") })
+    }
+
     @Test fun summaryKeepsTheServerScrubbedGitRemote() {
         val summary = pidashJson.decodeFromString<LiveSummary>(
             """{"processInstanceId":"p","sessionId":"s","cwd":"/work","canonicalCwd":"/work","git":{"root":"/work","branch":"main","remoteUrl":"https://github.com/acme/app.git"}}"""

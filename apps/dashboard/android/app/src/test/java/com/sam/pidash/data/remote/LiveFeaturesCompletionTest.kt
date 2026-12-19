@@ -3,6 +3,7 @@ package com.sam.pidash.data.remote
 import com.sam.pidash.domain.model.LiveDetail
 import com.sam.pidash.domain.model.LiveSummary
 import com.sam.pidash.ui.live.liveWorkSummary
+import com.sam.pidash.ui.live.workStatusStrip
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -63,6 +64,32 @@ class LiveFeaturesCompletionTest {
         assertFalse(work.isExecuting)
     }
 
+    @Test fun liveCompletionSettlesAnEarlierQueuedLaunchWithoutASnapshot() {
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_start","details":{"workId":"work-a","status":"queued"}}}}"""
+        val work = subagentWorkflow(detail(start, nested()))!!
+        assertEquals("completed", work.agents.single().status)
+        assertEquals(0, work.agentsRunning)
+        assertFalse(work.isExecuting)
+        assertFalse(work.hasRunningEvidence)
+        assertEquals("work-a", work.completions.single().workId)
+        assertNull(workStatusStrip(work, stale = false, sessionRunning = false))
+
+        val roleCustom = """{"type":"message_end","data":{"message":{"role":"custom","customType":"subagent-workbench-completion","display":false,"content":"完成","details":{"workId":"work-a","kind":"agent","status":"completed","workflowId":"wf-1"}}}}"""
+        val fromMessageEnd = subagentWorkflow(detail(start, roleCustom))!!
+        assertEquals("completed", fromMessageEnd.agents.single().status)
+        assertEquals("wf-1", fromMessageEnd.completions.single().workflowId)
+        assertFalse(fromMessageEnd.isExecuting)
+    }
+
+    @Test fun workflowCompletionOverridesItsEarlierQueuedLaunch() {
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_workflow","details":{"workId":"work-w","workflowId":"wf-1","status":"queued"}}}}"""
+        val work = subagentWorkflow(detail(start, nested(workId = "work-w", kind = "workflow", status = "failed")))!!
+        assertEquals("failed", work.workflows.single().status)
+        assertEquals(0, work.workflowsActive)
+        assertFalse(work.isExecuting)
+        assertEquals("failed", work.completions.single().status)
+    }
+
     @Test fun workflowIdFromCompletionDetailsIsRetained() {
         val completion = subagentWorkflow(detail(nested(
             workId = "work-wf",
@@ -117,6 +144,15 @@ class LiveFeaturesCompletionTest {
         val noDetails = """{"type":"custom_message","data":{"customType":"subagent-workbench-completion","content":"正文"}}"""
         assertNull(subagentWorkflow(detail(other)))
         assertNull(subagentWorkflow(detail(noDetails)))
+    }
+
+    @Test fun subagentRateDoesNotSettleAQueuedLaunch() {
+        val start = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_start","details":{"workId":"work-rated","status":"queued"}}}}"""
+        val rate = """{"type":"message_end","data":{"message":{"role":"toolResult","toolName":"subagent_rate","details":{"record":{"workId":"work-rated","kind":"agent","status":"completed"}}}}}"""
+        val work = subagentWorkflow(detail(start, rate))!!
+        assertEquals("queued", work.agents.single().status)
+        assertTrue(work.completions.isEmpty())
+        assertTrue(work.isExecuting)
     }
 
     @Test fun latestRecordPerJobWinsAndTheListStaysBounded() {

@@ -17,7 +17,7 @@ import { GOAL_STATE_CHANGED_EVENT } from "pi-tsien-shared/src/lib/goal-events.ts
 import { LiveSessionClient, type LiveSessionClientOptions } from "./client.ts";
 import { LeaseError, LeaseManager, type LeaseSnapshot } from "./lease.ts";
 import { messageDelta, slimEventPayload, type MessageDelta } from "./payload.ts";
-import { SnapshotProjector } from "./projector.ts";
+import { SnapshotProjector, projectedCompletionMessage } from "./projector.ts";
 import { buildContextView, contextViewJson, CONTEXT_TOTAL_TEXT_BUDGET, type ContextView, type ContextViewInput } from "./context-view.ts";
 import { dispatchLiveFeatureCommand, liveFeatureSnapshots, subscribeLiveFeatures } from "pi-tsien-shared/src/lib/live-observer.ts";
 import {
@@ -1457,6 +1457,13 @@ export function registerLiveSessionExtension(
   };
 
   pi.on("message_end", (event, ctx) => {
+    // Pi emits message_end for display:false custom messages too. Keep completion
+    // records in the state stream without turning them into visible chat messages.
+    const completion = projectedCompletionMessage(event.message);
+    if (completion) {
+      publish("custom_message", completion, ctx);
+      return;
+    }
     if (!isVisibleMessage(event.message)) return;
     const record = event.message as unknown as Record<string, unknown>;
     const completedInput = record.role === "user" ? activeInput : undefined;

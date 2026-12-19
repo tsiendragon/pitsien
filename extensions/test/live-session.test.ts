@@ -325,6 +325,37 @@ test("Live Session extension does not publish hidden goal context messages", asy
   await harness.handlers.get("session_shutdown")?.[0]({ reason: "quit" }, ctx);
 });
 
+test("Live Session forwards hidden work completions as state, not chat messages", async () => {
+  const harness = extensionHarness();
+  const published: EventMessage[] = [];
+  registerLiveSessionExtension(harness.pi, {
+    identity: { processInstanceId: "process-completions", startedAt: 1 },
+    createClient: () => ({ start() {}, publish: message => published.push(message), sendSnapshot() {}, stop() {} }),
+  });
+  const ctx = context({ idle: true, aborted: false, notifications: [] });
+  await harness.handlers.get("session_start")?.[0]({}, ctx);
+
+  for (const [customType, details] of [
+    ["subagent-workbench-completion", { workId: "work-a", kind: "agent", status: "completed" }],
+    ["background-command-completion", { taskId: "bash-a", state: "exited" }],
+  ] as const) {
+    const message = { role: "custom", customType, display: false, content: "done", details };
+    await harness.handlers.get("message_start")?.[0]({ message }, ctx);
+    await harness.handlers.get("message_end")?.[0]({ message }, ctx);
+  }
+  await harness.handlers.get("message_end")?.[0]({
+    message: { role: "custom", customType: "goal-context", display: false, content: "private" },
+  }, ctx);
+
+  assert.deepEqual(published.map(message => message.event.type), ["custom_message", "custom_message"]);
+  assert.deepEqual(published.map(message => message.event.data?.customType), [
+    "subagent-workbench-completion", "background-command-completion",
+  ]);
+  assert.ok(published.every(message => message.event.data?.display === false));
+  assert.equal(published.some(message => message.event.type === "message_end"), false);
+  await harness.handlers.get("session_shutdown")?.[0]({ reason: "quit" }, ctx);
+});
+
 test("Live Session extension echoes the input channel on injected user messages", async () => {
   const harness = extensionHarness();
   const published: EventMessage[] = [];
@@ -511,6 +542,37 @@ test("projectBranchEntries pins the latest goal state outside the entry window",
   assert.equal(inside.length, 5);
   assert.equal(inside.filter(entry => entry.customType === "goal-state").length, 1);
   assert.equal((inside[inside.length - 1] as any).pinned, undefined, "窗口内的原始记录不打标记");
+});
+
+test("projectBranchEntries retains recent hidden completions beyond the transcript window", () => {
+  const completions = Array.from({ length: 7 }, (_item, index) => ({
+    type: "custom_message",
+    id: `completion-${index}`,
+    customType: index === 0 ? "background-command-completion" : "subagent-workbench-completion",
+    display: false,
+    content: `done ${index}`,
+    details: { workId: `work-${index}`, status: "completed" },
+  }));
+  const hidden = { type: "custom_message", customType: "goal-context", display: false, content: "private" };
+  const filler = Array.from({ length: 30 }, (_item, index) => ({
+    type: "message", id: `m${index}`, message: { role: "assistant", content: `msg ${index}` },
+  }));
+
+  const entries = projectBranchEntries([...completions, hidden, ...filler], 5);
+  const retained = entries.filter(entry => entry.type === "custom_message");
+  assert.equal(entries.length, 10);
+  assert.deepEqual(retained.map(entry => entry.id), ["completion-2", "completion-3", "completion-4", "completion-5", "completion-6"]);
+  assert.ok(retained.every(entry => (entry.data as { display?: boolean }).display === false));
+  assert.ok(retained.every(entry => entry.pinned === true), "window-external completions are pinned snapshots");
+  assert.equal(entries.some(entry => entry.id === undefined && entry.type === "custom_message"), false);
+  assert.equal(JSON.stringify(entries).includes("private"), false);
+
+  const inWindow = projectBranchEntries([...filler, completions[6], hidden], 5);
+  const kept = inWindow.filter(entry => entry.type === "custom_message");
+  assert.equal(inWindow.length, 5);
+  assert.deepEqual(kept.map(entry => entry.id), ["completion-6"]);
+  assert.equal((kept[0] as { pinned?: boolean }).pinned, undefined, "in-window completion stays in its original form");
+  assert.equal(JSON.stringify(inWindow).includes("private"), false);
 });
 
 test("Live Session extension projects extension_ui requests and their close signal", async () => {

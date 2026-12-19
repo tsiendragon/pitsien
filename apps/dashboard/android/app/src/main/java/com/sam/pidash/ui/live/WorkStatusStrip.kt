@@ -47,10 +47,16 @@ internal data class WorkStatusStripModel(
  * Project only current running work; attention/failed history stays in the read-only sheet.
  * Aggregate counts remain authoritative when an older snapshot omitted the matching item list.
  */
-internal fun workStatusStrip(work: LiveSubagentWorkflow?, stale: Boolean): WorkStatusStripModel? {
+internal fun workStatusStrip(
+    work: LiveSubagentWorkflow?,
+    stale: Boolean,
+    sessionRunning: Boolean = true,
+): WorkStatusStripModel? {
     if (work == null || stale) return null
     val summary = liveWorkSummary(work)
-    if (summary.running == 0) return null
+    // An accepted queued launch is not proof that work survived an idle session.
+    // Keep explicit running snapshots/results: background work may outlive the main turn.
+    if (summary.running == 0 || (!sessionRunning && !work.hasRunningEvidence)) return null
 
     val focusedRunning = summary.runningItems.firstOrNull()
     val focusText = focusedRunning?.label ?: "${summary.running} 项进行中"
